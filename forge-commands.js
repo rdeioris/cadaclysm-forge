@@ -1971,6 +1971,7 @@ function writeParams(d, cmd) {
     if (!isMap(set)) fail("params: `set` is not a map of parameters");
     const rows = orElse(get(cmd, "values"), []);
     if (!Array.isArray(rows)) fail("params: `values` is not a list");
+    knownNames(d, "params", [...Object.values(set), ...rows.map((row) => get(row, "expr"))], set);
     for (const [name, v] of Object.entries(set)) if (v !== null) d.param(name, kept(v));
     for (const row of rows) {
         const n = idOf(get(row, "id"));
@@ -1989,6 +1990,21 @@ function writeParams(d, cmd) {
         if (users.length) fail(`${name} is used by ${users.map((c) => nameText(c.name)).join(", ")}`);
         d.param(name, null);
     }
+}
+
+/// Every name the expressions `texts` refer to is a parameter the document has, one `set`
+/// gives it (`set`: a command's map, a null taking one away), or a node: refused in so many
+/// words otherwise. Without it the kernel refuses the node the text is written into, and the
+/// command's retry makes its item a stand-in.
+function knownNames(d, op, texts, set = {}) {
+    const exprs = texts.filter((e) => typeof e === "string" && e.startsWith("="));
+    if (!exprs.length) return;
+    const have = new Set(Object.keys(JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc))));
+    for (const [name, v] of Object.entries(set)) {
+        if (v === null) have.delete(name);
+        else have.add(name);
+    }
+    for (const e of exprs) for (const name of references(e)) if (!have.has(name) && !d.has(name)) fail(`${op}: \`${name}\` is not a parameter`);
 }
 
 /// `exprs` with `patch`'s keys over it, a null one taken out; undefined when none is left
@@ -3174,6 +3190,7 @@ function build(model, cmd, env, broken) {
             const n = idOf(get(cmd, "id"));
             if (n === undefined || !d.item(n) || !isMap(cmd)) break;
             if (get(cmd, "airfoil") !== undefined && get(cmd, "airfoil") !== null) { airfoilEdit(d, n, cmd); break; }
+            if (isMap(get(cmd, "exprs"))) knownNames(d, "set", Object.values(cmd.exprs));
             const c = readItem(d, n);
             for (const [k, v] of Object.entries(cmd)) {
                 if (k === "op" || k === "id" || k === "sketchConstraints" || k === "sketchEdits" || RUNTIME_KEYS.includes(k)) continue;
@@ -3458,6 +3475,11 @@ function build(model, cmd, env, broken) {
             d.bump(n);
             const c = { id: n, name: d.nameFor("pattern"), kind: "pattern", sources };
             for (const k of PLACEMENT_KEYS) if (k !== "across" && get(cmd, k) !== undefined) c[k] = kept(cmd[k]);
+            // The dialog's fields typed as expressions (`set`'s `exprs`).
+            if (isMap(get(cmd, "exprs"))) {
+                knownNames(d, op, Object.values(cmd.exprs));
+                c.exprs = mergeExprs(undefined, kept(cmd.exprs));
+            }
             c.instances = idsOf(get(cmd, "instances"));
             c.hidden = false;
             writeGroup(d, n, c);

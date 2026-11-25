@@ -111,6 +111,11 @@
     #dialog input[type=range] { width: 100%; }
     #dialog input[type=text] { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 2px 5px; font: inherit; }
     #dialog input[aria-invalid="true"] { border-color: var(--error); outline: 1px solid var(--error); }
+    /* A field holding an expression shows its value, marked ƒx (its text in the row's tooltip);
+       focus shows the expression. */
+    #dialog .row.expr { position: relative; }
+    #dialog .row.expr::after { content: "ƒx"; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); color: var(--blue); font-size: 10px; font-style: italic; pointer-events: none; }
+    #dialog .row.expr:focus-within::after { display: none; }
     #dialog input[type=color] { width: 44px; height: 22px; padding: 0 2px; background: var(--bg); border: 1px solid var(--edge); border-radius: 0; cursor: pointer; }
     #dialog button { background: var(--hover); color: inherit; border: 1px solid var(--edge); border-radius: 0; padding: 2px 6px; font: inherit; }
     #dialog button:hover { background: var(--lit); }
@@ -506,11 +511,11 @@
                     <button id="image-flip-x" title="mirror left to right">flip ↔</button>
                     <button id="image-flip-y" title="mirror top to bottom">flip ↕</button>
                 </div>
-                <label class="row" data-for="extrusion solid prism press">distance <input type="number" id="height" value="20" min="-500" max="500" step="1"></label>
-                <label class="row" data-for="extrusion solid">taper° <input type="number" id="taper" value="0" min="-89" max="89" step="1"></label>
-                <label class="row" data-for="revolution axis">angle° <input type="number" id="angle" value="360" min="1" max="360" step="1"></label>
-                <label class="row" data-for="shell shellmode thicken">thickness <input type="number" id="thickness" value="2" min="-500" max="500" step="0.5"></label>
-                <label class="row" data-for="fillet refillet rechamfer"><span id="radius-label">radius</span> <input type="number" id="radius" value="2" min="0.01" max="500" step="0.5"></label>
+                <label class="row" data-for="extrusion solid prism press">distance <input type="text" inputmode="decimal" id="height" value="20" data-min="-500" data-max="500"></label>
+                <label class="row" data-for="extrusion solid">taper° <input type="text" inputmode="decimal" id="taper" value="0" data-min="-89" data-max="89"></label>
+                <label class="row" data-for="revolution axis">angle° <input type="text" inputmode="decimal" id="angle" value="360" data-min="1" data-max="360"></label>
+                <label class="row" data-for="shell shellmode thicken">thickness <input type="text" inputmode="decimal" id="thickness" value="2" data-min="-500" data-max="500"></label>
+                <label class="row" data-for="fillet refillet rechamfer"><span id="radius-label">radius</span> <input type="text" inputmode="decimal" id="radius" value="2" data-min="0.01" data-max="500"></label>
                 <div class="row" data-for="picks"><span id="picks-label">picked</span><span id="picks"></span></div>
                 <div class="row buttons three" data-for="split-pick">
                     <button data-split-plane="top">Top</button>
@@ -521,18 +526,18 @@
                     <button id="pattern-circular" aria-pressed="true" title="copies round a centre">circular</button>
                     <button id="pattern-rectangular" aria-pressed="false" title="copies along one or two directions">rectangular</button>
                 </div>
-                <label class="row" data-for="pattern-circular">count <input type="number" id="pattern-count" value="6" min="2" max="500" step="1"></label>
-                <label class="row" data-for="pattern-circular">angle° <input type="number" id="pattern-angle" value="360" min="1" max="360" step="1"></label>
+                <label class="row" data-for="pattern-circular">count <input type="text" inputmode="decimal" id="pattern-count" value="6" data-min="2" data-max="500"></label>
+                <label class="row" data-for="pattern-circular">angle° <input type="text" inputmode="decimal" id="pattern-angle" value="360" data-min="1" data-max="360"></label>
                 <div class="row" data-for="pattern-circular">centre <span style="display:flex;gap:6px;align-items:center"><button id="pattern-centre-origin" aria-pressed="true" title="the sketch's origin">origin</button><button id="pattern-centre-pick" aria-pressed="false" title="then click a point of the sketch: an end, a corner, a vertex or a centre">pick</button><span id="pattern-centre"></span></span></div>
                 <div class="row" data-for="pattern-rectangular">direction 1 <span style="display:flex;gap:6px;align-items:center"><button data-pattern-dir="1" data-axis="x" aria-pressed="true">x</button><button data-pattern-dir="1" data-axis="y" aria-pressed="false">y</button></span></div>
-                <label class="row" data-for="pattern-rectangular">count 1 <input type="number" id="pattern-count1" value="3" min="1" max="500" step="1"></label>
-                <label class="row" data-for="pattern-rectangular">spacing 1 <input type="number" id="pattern-spacing1" value="10" min="-500" max="500" step="1"></label>
+                <label class="row" data-for="pattern-rectangular">count 1 <input type="text" inputmode="decimal" id="pattern-count1" value="3" data-min="1" data-max="500"></label>
+                <label class="row" data-for="pattern-rectangular">spacing 1 <input type="text" inputmode="decimal" id="pattern-spacing1" value="10" data-min="-500" data-max="500"></label>
                 <div class="row" data-for="pattern-rectangular">direction 2 <span style="display:flex;gap:6px;align-items:center"><button data-pattern-dir="2" data-axis="x" aria-pressed="false">x</button><button data-pattern-dir="2" data-axis="y" aria-pressed="true">y</button></span></div>
-                <label class="row" data-for="pattern-rectangular">count 2 <input type="number" id="pattern-count2" value="1" min="1" max="500" step="1"></label>
-                <label class="row" data-for="pattern-rectangular">spacing 2 <input type="number" id="pattern-spacing2" value="10" min="-500" max="500" step="1"></label>
-                <label class="row" data-for="sketch-move">x <input type="number" id="sketch-move-x" value="0" min="-5000" max="5000" step="1"></label>
-                <label class="row" data-for="sketch-move">y <input type="number" id="sketch-move-y" value="0" min="-5000" max="5000" step="1"></label>
-                <label class="row" data-for="sketch-move">angle° <input type="number" id="sketch-move-angle" value="0" min="-360" max="360" step="15"></label>
+                <label class="row" data-for="pattern-rectangular">count 2 <input type="text" inputmode="decimal" id="pattern-count2" value="1" data-min="1" data-max="500"></label>
+                <label class="row" data-for="pattern-rectangular">spacing 2 <input type="text" inputmode="decimal" id="pattern-spacing2" value="10" data-min="-500" data-max="500"></label>
+                <label class="row" data-for="sketch-move">x <input type="text" inputmode="decimal" id="sketch-move-x" value="0" data-min="-5000" data-max="5000"></label>
+                <label class="row" data-for="sketch-move">y <input type="text" inputmode="decimal" id="sketch-move-y" value="0" data-min="-5000" data-max="5000"></label>
+                <label class="row" data-for="sketch-move">angle° <input type="text" inputmode="decimal" id="sketch-move-angle" value="0" data-min="-360" data-max="360"></label>
                 <div class="row" data-for="sketch-move">pivot <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span id="sketch-move-pivot"></span><button id="sketch-move-pivot-set" aria-pressed="false" title="then click where the pivot goes: it snaps (Alt: no snap) -- or Ctrl-click the manipulator's centre">set</button><button id="sketch-move-pivot-reset" title="the middle of the curves' box">reset</button></span></div>
                 <label class="row" data-for="sketch-move">copy <input type="checkbox" id="sketch-move-copy" title="move copies of the curves, the curves left where they are"></label>
                 <div class="row" data-for="sketch-move">moving <span id="sketch-move-what"></span></div>
@@ -548,17 +553,17 @@
                     <button data-solid-type="along" aria-pressed="false" title="copies along a curve">along path</button>
                 </div>
                 <div class="row" data-for="solid-circular">axis <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button data-solid-axis="x" aria-pressed="false">X</button><button data-solid-axis="y" aria-pressed="false">Y</button><button data-solid-axis="z" aria-pressed="true">Z</button><button id="solid-axis-pick" aria-pressed="false" title="then click a sketch line or a straight edge of a body">pick</button><span id="solid-axis"></span></span></div>
-                <label class="row" data-for="solid-circular solid-along">count <input type="number" id="solid-count" value="6" min="2" max="500" step="1"></label>
-                <label class="row" data-for="solid-circular">angle° <input type="number" id="solid-angle" value="360" min="1" max="360" step="1"></label>
+                <label class="row" data-for="solid-circular solid-along">count <input type="text" inputmode="decimal" id="solid-count" value="6" data-min="2" data-max="500"></label>
+                <label class="row" data-for="solid-circular">angle° <input type="text" inputmode="decimal" id="solid-angle" value="360" data-min="1" data-max="360"></label>
                 <label class="row" data-for="solid-circular">symmetric <input type="checkbox" id="solid-symmetric" title="the angle spread to both sides of the source"></label>
                 <div class="row" data-for="solid-rectangular">direction 1 <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button data-solid-dir="1" data-axis="x" aria-pressed="true">X</button><button data-solid-dir="1" data-axis="y" aria-pressed="false">Y</button><button data-solid-dir="1" data-axis="z" aria-pressed="false">Z</button></span></div>
-                <label class="row" data-for="solid-rectangular">count 1 <input type="number" id="solid-count1" value="3" min="1" max="500" step="1"></label>
-                <label class="row" data-for="solid-rectangular">spacing 1 <input type="number" id="solid-spacing1" value="30" min="-5000" max="5000" step="1"></label>
+                <label class="row" data-for="solid-rectangular">count 1 <input type="text" inputmode="decimal" id="solid-count1" value="3" data-min="1" data-max="500"></label>
+                <label class="row" data-for="solid-rectangular">spacing 1 <input type="text" inputmode="decimal" id="solid-spacing1" value="30" data-min="-5000" data-max="5000"></label>
                 <div class="row" data-for="solid-rectangular">direction 2 <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button data-solid-dir="2" data-axis="x" aria-pressed="false">X</button><button data-solid-dir="2" data-axis="y" aria-pressed="true">Y</button><button data-solid-dir="2" data-axis="z" aria-pressed="false">Z</button></span></div>
-                <label class="row" data-for="solid-rectangular">count 2 <input type="number" id="solid-count2" value="1" min="1" max="500" step="1"></label>
-                <label class="row" data-for="solid-rectangular">spacing 2 <input type="number" id="solid-spacing2" value="30" min="-5000" max="5000" step="1"></label>
+                <label class="row" data-for="solid-rectangular">count 2 <input type="text" inputmode="decimal" id="solid-count2" value="1" data-min="1" data-max="500"></label>
+                <label class="row" data-for="solid-rectangular">spacing 2 <input type="text" inputmode="decimal" id="solid-spacing2" value="30" data-min="-5000" data-max="5000"></label>
                 <div class="row" data-for="solid-along">path <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button id="solid-path-pick" aria-pressed="false" title="then click the curve to copy along">pick</button><span id="solid-path"></span></span></div>
-                <label class="row" data-for="solid-along">spacing <input type="number" id="solid-spacing" placeholder="the whole path" min="0" max="5000" step="1"></label>
+                <label class="row" data-for="solid-along">spacing <input type="text" inputmode="decimal" id="solid-spacing" placeholder="the whole path" data-min="0" data-max="5000"></label>
                 <label class="row" data-for="solid-along">orient <select id="solid-orient"><option value="fixed">fixed</option><option value="path">along the path</option></select></label>
                 <div class="row" data-for="solid-mirror">plane <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button data-solid-plane="top" aria-pressed="false">Top</button><button data-solid-plane="front" aria-pressed="false">Front</button><button data-solid-plane="right" aria-pressed="true">Right</button><button id="solid-plane-pick" aria-pressed="false" title="then click a flat face of a body, or a sketch (a curve of it, or its row)">pick</button><span id="solid-plane"></span></span></div>
                 <label class="row" data-for="solid-join-op">operation <select id="solid-operation"><option value="new">new body</option><option value="join">join</option></select></label>
@@ -569,12 +574,12 @@
                     <button data-move-type="rotate" aria-pressed="false" title="turn only: the rings">rotate</button>
                     <button data-move-type="points" aria-pressed="false" title="point to point: click a point, then where it goes -- both snap">points</button>
                 </div>
-                <label class="row" data-for="move-t">X <input type="number" id="move-x" value="0" min="-5000" max="5000" step="1"></label>
-                <label class="row" data-for="move-t">Y <input type="number" id="move-y" value="0" min="-5000" max="5000" step="1"></label>
-                <label class="row" data-for="move-t">Z <input type="number" id="move-z" value="0" min="-5000" max="5000" step="1"></label>
-                <label class="row" data-for="move-r">X° <input type="number" id="move-rx" value="0" min="-360" max="360" step="15"></label>
-                <label class="row" data-for="move-r">Y° <input type="number" id="move-ry" value="0" min="-360" max="360" step="15"></label>
-                <label class="row" data-for="move-r">Z° <input type="number" id="move-rz" value="0" min="-360" max="360" step="15"></label>
+                <label class="row" data-for="move-t">X <input type="text" inputmode="decimal" id="move-x" value="0" data-min="-5000" data-max="5000"></label>
+                <label class="row" data-for="move-t">Y <input type="text" inputmode="decimal" id="move-y" value="0" data-min="-5000" data-max="5000"></label>
+                <label class="row" data-for="move-t">Z <input type="text" inputmode="decimal" id="move-z" value="0" data-min="-5000" data-max="5000"></label>
+                <label class="row" data-for="move-r">X° <input type="text" inputmode="decimal" id="move-rx" value="0" data-min="-360" data-max="360"></label>
+                <label class="row" data-for="move-r">Y° <input type="text" inputmode="decimal" id="move-ry" value="0" data-min="-360" data-max="360"></label>
+                <label class="row" data-for="move-r">Z° <input type="text" inputmode="decimal" id="move-rz" value="0" data-min="-360" data-max="360"></label>
                 <div class="row" data-for="move-r">axes <span style="display:flex;gap:6px;align-items:center"><button data-move-axes="world" aria-pressed="true" title="the angles about the world's X, Y, Z">world</button><button data-move-axes="object" aria-pressed="false" title="the angles about the first body's own axes">object</button></span></div>
                 <div class="row" data-for="move">pivot <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span id="move-pivot"></span><button id="move-pivot-set" aria-pressed="false" title="then click where the pivot goes: it snaps (Alt: no snap) -- or Ctrl-click the manipulator's centre">set</button><button id="move-pivot-reset" title="the middle of the bodies' box">reset</button></span></div>
                 <label class="row" data-for="move">copy <input type="checkbox" id="move-copy" title="move copies of the bodies, the bodies left where they are"></label>
@@ -584,8 +589,8 @@
                 <span id="sketch-tools" data-for="sketch" style="display: contents">
                     <label class="row">plane <select id="mode"><option value="offset">offset</option><option value="angle">at angle</option><option value="path">along path</option><option value="face">on face</option><option value="mid">midplane</option><option value="points">3 points</option></select></label>
                     <label class="row" id="base-field">from <select id="base"><option value="top">Top</option><option value="front">Front</option><option value="right">Right</option></select></label>
-                    <label class="row" id="offset-field">offset <input type="number" id="offset" value="0" min="-500" max="500" step="1"></label>
-                    <label class="row" id="tilt-field">tilt° <input type="number" id="tilt" value="0" min="-180" max="180" step="1"></label>
+                    <label class="row" id="offset-field">offset <input type="text" inputmode="decimal" id="offset" value="0" data-min="-500" data-max="500"></label>
+                    <label class="row" id="tilt-field">tilt° <input type="text" inputmode="decimal" id="tilt" value="0" data-min="-180" data-max="180"></label>
                     <div class="row buttons three">
                         <button id="pick-hinge" aria-pressed="false">hinge</button>
                         <button id="pick-path" aria-pressed="false">path</button>

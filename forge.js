@@ -35,6 +35,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
     return `cadaclysm ${b.version} · ${b.branch} ${b.commit} · ${b.time.replace("T", " ").replace(/Z$/, " UTC")}`;
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
+import { parseTyped, badName, evaluate as evaluateExprs } from "./forge-exprs.js";
 import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
@@ -833,7 +834,10 @@ function apply(cmd, merge = false) {
     if (merge) {
         joinable = null;   // a merged run's images are a step of their own, the run committed later
         const p = pendingRun?.cmd;
-        const folds = p && (merge === "replace" || (merge === true && p.op === "set" && rest.op === "set" && p.id === rest.id && Object.keys(p).join() === Object.keys(rest).join()));
+        // `exprs` aside: a typed field's run folds whether its keystrokes were numbers or expressions.
+        const keys = (k) => Object.keys(k).filter((x) => x !== "exprs").join();
+        const folds = p && (merge === "replace" || (merge === true && p.op === "set" && rest.op === "set" && p.id === rest.id && keys(p) === keys(rest)));
+        if (folds && merge === true && p.exprs && !rest.exprs) rest.exprs = p.exprs;
         if (!folds) flushPending();
         pendingRun = { cmd: rest };
         applyInPlace(rest);
@@ -945,10 +949,20 @@ function applyInPlace(cmd) {
     if (!c) return;
     for (const [k, v] of Object.entries(cmd)) {
         if (k === "op" || k === "id" || k === "sketchConstraints" || k === "sketchEdits") continue;
-        c[k] = structuredClone(v);
+        c[k] = k === "exprs" ? mergedExprs(c.exprs, v) : structuredClone(v);
     }
     if (isSketch(c)) { for (const k of curves) if (k.plane === c.id) k.dirty = true; }
     else if (!("name" in cmd && Object.keys(cmd).length === 3) && !("hidden" in cmd && Object.keys(cmd).length === 3) && !("look" in cmd && Object.keys(cmd).length === 3)) c.dirty = true;
+}
+// `exprs` with `patch`'s keys over it, a null one taken out (forge-commands.js's `set`).
+function mergedExprs(cur, patch) {
+    if (patch === null) return undefined;
+    const out = { ...(cur ?? {}) };
+    for (const [k, v] of Object.entries(patch ?? {})) {
+        if (v === null || v === undefined) delete out[k];
+        else out[k] = v;
+    }
+    return Object.keys(out).length ? out : undefined;
 }
 // An `edit`'s items, `{ id, ...fields }`, set on their items.
 function editItems(items) {
@@ -2096,7 +2110,7 @@ thickenEl.addEventListener("click", () => {
     if (picked.length === 1 && isSheet(picked[0])) newThicken(picked[0]);
     else armSketchPick("thicken");
 });
-const thicknessOf = () => { const t = +thicknessEl.value; return thicknessEl.value === "" || !Number.isFinite(t) || t === 0 ? null : t; };
+const thicknessOf = () => { const t = fieldNumber(thicknessEl); return !Number.isFinite(t) || t === 0 ? null : t; };
 
 // The trim: a sheet (a surface, a curve's sweep) cut along a solid's boundary into
 // pieces, and the pieces chosen thrown away -- a surface trim. The tool is a solid,
@@ -2240,7 +2254,7 @@ function filletHint() {
     const bevel = filletMode.body.style === "chamfer";
     return `click an edge of ${filletMode.body.name}'s solid to ${bevel ? "cut it back" : "round it"} · click again to leave one square · ${bevel ? "distance" : "radius"} ${filletMode.body.radius} · OK, Enter or ${bevel ? "chamfer" : "fillet"} again makes it · Esc cancels`;
 }
-const radiusOf = () => { const r = +radiusEl.value; return radiusEl.value === "" || !Number.isFinite(r) || r <= 0 ? null : r; };
+const radiusOf = () => { const r = fieldNumber(radiusEl); return !Number.isFinite(r) || r <= 0 ? null : r; };
 // What the fillet button rounds among curves: two lines meeting at a corner, or one
 // rectangle, polyline or polycurve (every line-line corner of it).
 // Read off the shapes, not the built Béziers: the toolbar is synced when a new curve is
@@ -2537,8 +2551,8 @@ function armRevolve() {
 
 // The angle field in degrees, or a full turn while it is mid-edit or out of range.
 function angleOf() {
-    const a = +angleEl.value;
-    return angleEl.value !== "" && Number.isFinite(a) && a > 0 && a <= 360 ? a : 360;
+    const a = fieldNumber(angleEl);
+    return Number.isFinite(a) && a > 0 && a <= 360 ? a : 360;
 }
 
 // A body's source-space point under its in-plane transform (the plane's coordinates), and a
@@ -2820,14 +2834,14 @@ function aimCamera(view) {
 // The toolbar's height, or twenty while the field is mid-edit (empty, a lone minus) or
 // says zero, which is no extrusion.
 function heightOf() {
-    const h = +heightEl.value;
-    return heightEl.value !== "" && Number.isFinite(h) && h !== 0 ? h : 20;
+    const h = fieldNumber(heightEl);
+    return Number.isFinite(h) && h !== 0 ? h : 20;
 }
 // The draft angle for a solid, degrees: the walls lean out by it as they rise (in
 // when negative); nothing when the field is empty or nonsense.
 function taperOf() {
-    const t = +taperEl.value;
-    return taperEl.value !== "" && Number.isFinite(t) && Math.abs(t) < 90 ? t : 0;
+    const t = fieldNumber(taperEl);
+    return Number.isFinite(t) && Math.abs(t) < 90 ? t : 0;
 }
 
 // The surface's pivot as it is now: where its transform has taken it.
@@ -3317,35 +3331,39 @@ baseEl.addEventListener("change", () => {
 tiltEl.addEventListener("input", () => {
     const c = current();
     if (!isSketch(c) || c.mode !== "angle") return;
-    const t = +tiltEl.value;
-    if (tiltEl.value === "" || !Number.isFinite(t)) return;
-    if (copying(c)) { setCopyPlane({ tilt: t }); return; }
-    run({ op: "set", id: c.id, tilt: t }, true);   // the rebuild sees the frame change and moves everything on the sketch
+    const t = liveTyped(tiltEl);
+    if (!t) return;
+    if (copying(c)) { setCopyPlane({ tilt: t.value }); return; }
+    runField(c, "tilt", t);   // the rebuild sees the frame change and moves everything on the sketch
 });
+wireExpr(tiltEl, { target: () => { const c = current(); return isSketch(c) && c.mode === "angle" && !copying(c) ? { c, key: "tilt" } : null; } });
 lookAtEl.addEventListener("click", () => { const c = current(); if (isSketch(c)) lookAt(c); });
 offsetEl.addEventListener("input", () => {
     const c = current();
     if (!isSketch(c)) return;
-    const o = +offsetEl.value;
-    if (offsetEl.value === "" || !Number.isFinite(o)) return;
-    if (copying(c)) { setCopyPlane({ offset: o }); return; }
-    run({ op: "set", id: c.id, offset: o }, true);
+    const t = liveTyped(offsetEl);
+    if (!t) return;
+    if (copying(c)) { setCopyPlane({ offset: t.value }); return; }
+    runField(c, "offset", t);
 });
+wireExpr(offsetEl, { target: () => { const c = current(); return isSketch(c) && !copying(c) ? { c, key: "offset" } : null; } });
 angleEl.addEventListener("input", () => {
     const c = current();
     if (c?.kind !== "revolution") return;
-    const a = +angleEl.value;
-    if (angleEl.value === "" || !Number.isFinite(a) || a <= 0 || a > 360) return;
-    run({ op: "set", id: c.id, angle: a }, true);
+    const t = liveTyped(angleEl);
+    if (!t || t.value <= 0 || t.value > 360) return;
+    runField(c, "angle", t);
     renderList();
 });
+wireExpr(angleEl, { target: () => { const c = current(); return c?.kind === "revolution" ? { c, key: "angle" } : null; } });
 // The height field is the active extrusion's while one is active (a change rebuilds
 // it), and otherwise the height the next extrusion gets.
 heightEl.addEventListener("input", () => {
     const c = dialogItem();
     if (c?.kind !== "extrusion" && c?.kind !== "solid" && c?.kind !== "prism" && c?.kind !== "press") return;
-    const h = +heightEl.value;
-    if (heightEl.value === "" || !Number.isFinite(h) || h === 0) return;
+    const t = liveTyped(heightEl);
+    if (!t || t.value === 0) return;
+    const h = t.value;
     // A solid's own face pulled in past zero cuts, and pushed back out joins, as a
     // face extrude switches: the session re-run at the new distance.
     const want = h < 0 ? "cut" : "join";
@@ -3354,17 +3372,19 @@ heightEl.addEventListener("input", () => {
         renderDialog();
         return;
     }
-    run({ op: "set", id: c.id, height: h }, true);
+    runField(c, "height", t);
     renderList();   // the row's tag says the height
 });
+wireExpr(heightEl, { target: () => { const c = dialogItem(); return ["extrusion", "solid", "prism", "press"].includes(c?.kind) ? { c, key: "height" } : null; } });
 taperEl.addEventListener("input", () => {
     const c = dialogItem();
     if (c?.kind !== "solid" && c?.kind !== "extrusion") return;
-    const t = +taperEl.value;
-    if (taperEl.value === "" || !Number.isFinite(t) || Math.abs(t) >= 90) return;
-    run({ op: "set", id: c.id, taper: t }, true);
+    const t = liveTyped(taperEl);
+    if (!t || Math.abs(t.value) >= 90) return;
+    runField(c, "taper", t);
     renderList();
 });
+wireExpr(taperEl, { target: () => { const c = dialogItem(); return c?.kind === "solid" || c?.kind === "extrusion" ? { c, key: "taper" } : null; } });
 // Join: two or more solids selected join at once; one arms the pick for the rest.
 joinEl.addEventListener("click", () => {
     if (sketchPick?.kind === "join") { pressedAgain(pickReady("join")); return; }
@@ -3380,12 +3400,13 @@ filletEl.addEventListener("click", () => {
 radiusEl.addEventListener("input", () => {
     const c = current();
     if (c?.kind !== "fillet" && c?.kind !== "refillet" && c?.kind !== "rechamfer") return;
-    const r = radiusOf();
-    if (r === null) return;
-    run({ op: "set", id: c.id, radius: r }, true);
+    const t = liveTyped(radiusEl);
+    if (!t || t.value <= 0) return;
+    runField(c, "radius", t);
     if (filletMode) hintEl.textContent = filletHint();
     renderDialog();
 });
+wireExpr(radiusEl, { target: () => { const c = current(); return c?.kind === "fillet" || c?.kind === "refillet" || c?.kind === "rechamfer" ? { c, key: "radius" } : null; } });
 trimEl.addEventListener("click", () => {
     if (sketchPick?.kind === "trim") { disarmSketchPick(true); return; }
     if (trimMode) { setTrimMode(null); return; }
@@ -3411,10 +3432,11 @@ shellEl.addEventListener("click", () => act(async () => {
 thicknessEl.addEventListener("input", () => {
     const c = current();
     if (c?.kind !== "shell" && c?.kind !== "thicken") return;
-    const t = thicknessOf();
-    if (t === null) return;
-    run({ op: "set", id: c.id, thickness: t }, true);
+    const t = liveTyped(thicknessEl);
+    if (!t || t.value === 0) return;
+    runField(c, "thickness", t);
 });
+wireExpr(thicknessEl, { target: () => { const c = current(); return c?.kind === "shell" || c?.kind === "thicken" ? { c, key: "thickness" } : null; } });
 renameEl.addEventListener("click", () => { if (selected !== null) startRename(selected); });
 deleteEl.addEventListener("click", () => { const chosen = selectedDimension(); if (chosen) deleteConstraint(chosen.sketch.id, chosen.k.id); else deleteCurve(); });
 
@@ -3456,23 +3478,30 @@ function syncToolbar() {
     filletEl.disabled = !filletMode && !(c?.kind === "fillet" && selection.length === 1) && !(selectedCurves().length === 1 && isSolid(c));
     sketchFilletEl.setAttribute("aria-pressed", String(sketchPick?.kind === "fillet"));
     chamferEl.disabled = !filletMode && !(c?.kind === "fillet" && c.style === "chamfer" && selection.length === 1) && !(selectedCurves().length === 1 && isSolid(c));
-    if (c?.kind === "fillet" || c?.kind === "refillet" || c?.kind === "rechamfer") radiusEl.value = c.radius;
+    if (c?.kind === "fillet" || c?.kind === "refillet" || c?.kind === "rechamfer") showValue(radiusEl, c.radius, c.exprs?.radius);
+    else dropExpr(radiusEl);
     radiusLabelEl.textContent = (c?.kind === "fillet" && c.style === "chamfer") || c?.kind === "rechamfer" ? "distance" : "radius";
     removeEl.setAttribute("aria-pressed", String(sketchPick?.kind === "remove"));
     removeEl.disabled = sketchPick?.kind !== "remove" && !selectedCurves().some((k) => isSolid(k) && k.gpu && visible(k));
     trimEl.disabled = !trimMode && sketchPick?.kind !== "trim" && !(c?.kind === "trim" && selection.length === 1)
         && !(selectedCurves().length === 2 && selectedCurves().some(isSheet) && selectedCurves().some(isTool))
         && !(selectedCurves().length === 1 && (isSheet(selectedCurves()[0]) || isTool(selectedCurves()[0])));
-    if (c?.kind === "shell" || c?.kind === "thicken") thicknessEl.value = c.thickness;
+    if (c?.kind === "shell" || c?.kind === "thicken") showValue(thicknessEl, c.thickness, c.exprs?.thickness);
+    else dropExpr(thicknessEl);
     const d = dialogItem();
-    if (d?.kind === "extrusion" || d?.kind === "solid" || d?.kind === "prism" || d?.kind === "press") heightEl.value = d.height;
-    if (d?.kind === "solid" || d?.kind === "extrusion") taperEl.value = d.taper ?? 0;
-    if (c?.kind === "revolution") angleEl.value = c.angle;
+    if (d?.kind === "extrusion" || d?.kind === "solid" || d?.kind === "prism" || d?.kind === "press") showValue(heightEl, d.height, d.exprs?.height);
+    else dropExpr(heightEl);
+    if (d?.kind === "solid" || d?.kind === "extrusion") showValue(taperEl, d.taper ?? 0, d.exprs?.taper);
+    else dropExpr(taperEl);
+    if (c?.kind === "revolution") showValue(angleEl, c.angle, c.exprs?.angle);
+    else dropExpr(angleEl);
     // The sketch tools' fields are its mode's.
     if (isSketch(c)) {
         // A copy to a plane's mode chosen and waiting for its pick shows as chosen.
         const mode = copying(c) ? (tool.copy.pendingMode ?? c.mode) : c.mode;
-        modeEl.value = mode; baseEl.value = c.base; offsetEl.value = c.offset; tiltEl.value = c.tilt;
+        modeEl.value = mode; baseEl.value = c.base;
+        showValue(offsetEl, c.offset, copying(c) ? undefined : c.exprs?.offset);
+        showValue(tiltEl, c.tilt, copying(c) ? undefined : c.exprs?.tilt);
         baseField.hidden = offsetField.hidden = mode !== "offset";
         pickHingeEl.hidden = tiltField.hidden = mode !== "angle";
         pickPathEl.hidden = mode !== "path";
@@ -3523,7 +3552,7 @@ function fieldsOf(c) {
     if (isImage(c)) return [];
     if (isBody(c)) {
         const t = c.transform;
-        const dims = (DIMS[c.kind]?.labels ?? []).map((label, k) => ({ label, get: () => c.dims[k],
+        const dims = (DIMS[c.kind]?.labels ?? []).map((label, k) => ({ label, key: `dims.${k}`, get: () => c.dims[k],
             set: (v) => { c.dims[k] = label === "sides" ? Math.max(3, Math.min(64, Math.round(v))) : Math.max(label === "wall" ? 0 : 0.01, v); } }));
         return [
             ...dims,
@@ -3531,10 +3560,10 @@ function fieldsOf(c) {
             // -- its plane's point (moved in the plane by an older document's in-plane
             // transform, which nothing edits any more) plus the world offset, which is
             // what a typed value sets -- and its turns about the world axes.
-            ...["X", "Y", "Z"].map((a, i) => ({ label: a, get: () => embed3(c.plane, pivotOf(c))[i] + placeOf(c).offset[i],
+            ...["X", "Y", "Z"].map((a, i) => ({ label: a, key: a, get: () => embed3(c.plane, pivotOf(c))[i] + placeOf(c).offset[i],
                                                 set: (v) => { c.place = placeOf(c); c.place.offset[i] = v - embed3(c.plane, pivotOf(c))[i]; } })),
-            ...["X", "Y", "Z"].map((a, i) => ({ label: `turn ${a}°`, get: () => placeOf(c).turn[i], set: (v) => { c.place = placeOf(c); c.place.turn[i] = v; } })),
-            ...(isMade(c) ? [] : [{ label: "scale", get: () => t.scale, set: (v) => { t.scale = Math.max(0.05, v); } }]),
+            ...["X", "Y", "Z"].map((a, i) => ({ label: `turn ${a}°`, key: `place.turn.${i}`, get: () => placeOf(c).turn[i], set: (v) => { c.place = placeOf(c); c.place.turn[i] = v; } })),
+            ...(isMade(c) ? [] : [{ label: "scale", key: "transform.scale", get: () => t.scale, set: (v) => { t.scale = Math.max(0.05, v); } }]),
         ];
     }
     return [];
@@ -3551,9 +3580,11 @@ function renderProps() {
             const label = document.createElement("label");
             label.className = "row";
             const input = document.createElement("input");
-            input.type = "number"; input.step = "any"; input.dataset.field = i;
+            input.type = "text"; input.inputMode = "decimal"; input.dataset.field = i;
             input.value = round(f.get());
             input.addEventListener("input", () => {
+                // A body's rows take expressions (`typedRow`); a curve's numbers only.
+                if (isBody(current())) { typedRow(input, i); return; }
                 const v = +input.value;
                 if (input.value === "" || !Number.isFinite(v)) return;
                 const sketch = sketchOf(current());
@@ -3569,12 +3600,25 @@ function renderProps() {
                 if (k) note(k, isBody(k) ? ["transform", "place", ...(k.dims ? ["dims"] : [])] : ["shape"], true);
             });
             input.addEventListener("change", () => {
+                if (isBody(current())) return;   // `wireExpr`'s
+                // An expression on a curve: its numbers are the solver's (a dimension holds one).
+                if (input.value.trim() !== "" && parseTyped(input.value).number === undefined) {
+                    const g = fieldsOf(current())[i];
+                    if (g) input.value = round(g.get());
+                    input.removeAttribute("aria-invalid");
+                    say("a sketch's numbers take a dimension", true);
+                    return;
+                }
                 if (input.getAttribute("aria-invalid") !== "true") return;
                 input.removeAttribute("aria-invalid");
                 const g = fieldsOf(current())[i];
                 if (g) input.value = round(g.get());
             });
             label.append(f.label, input);
+            if (isBody(c)) {
+                wireExpr(input, { target: () => { const k = current(), g = fieldsOf(k)[i]; return isBody(k) && g ? { c: k, key: g.key } : null; } });
+                showValue(input, f.get(), c.exprs?.[f.key]);
+            }
             return label;
         }), ...(dim ? dimensionRows(dim.sketch, dim.k) : []));
         renderDialog();
@@ -3583,12 +3627,165 @@ function renderProps() {
     for (const input of propsEl.querySelectorAll("input")) {
         if (input === document.activeElement) continue;
         if (input.dataset.dim === "value") { const v = round(shownValue(dim.k)); if (input.value !== String(v)) input.value = v; continue; }
-        const v = round(fields[+input.dataset.field].get());
+        const f = fields[+input.dataset.field];
+        if (isBody(c)) { if (input.getAttribute("aria-invalid") !== "true") showValue(input, f.get(), c.exprs?.[f.key]); continue; }
+        const v = round(f.get());
         if (input.value !== String(v)) input.value = v;
     }
     renderDialog();
 }
 const round = (v) => Math.round(v * 1000) / 1000;
+
+// ------------------------------------------------------------------ expression fields
+//
+// A number field takes an expression too (forge-exprs.js): a plain number stays a number,
+// anything else is an expression of the document's parameters (the `=` optional), and
+// `name = value` makes the parameter and links the field in one commit (a `params` command).
+// A field holding an expression shows its value, marked ƒx (`.row.expr`, the text in the
+// row's tooltip); focus shows the expression; Enter or blur keeps what is typed, Esc puts
+// back what the field held at focus. A text that does not evaluate is kept, marked invalid,
+// and the kernel's words go to the status line; nothing is changed. Values come from a
+// scratch document holding only the parameters (`evaluate`), cached per parameters and text.
+let exprCache = { params: null, texts: new Map() };
+const docParams = () => wasm.cadaclysm_blacksmith_document_params(doc);
+// `text`'s value under the document's parameters (and `extra` ones): { value } or { error }.
+function evalText(text, extra) {
+    const at = docParams();
+    if (exprCache.params !== at) exprCache = { params: at, texts: new Map() };
+    const key = extra ? `${JSON.stringify(extra)}\n${text}` : text;
+    let r = exprCache.texts.get(key);
+    if (!r) {
+        r = evaluateExprs(wasm, UNITS, { ...JSON.parse(at), ...extra }, [text])[0];
+        exprCache.texts.set(key, r);
+    }
+    return r;
+}
+// The field's text: { value, expr? , define? } (define: { name, value } -- a parameter it
+// makes), { error }, or { empty }. The field's `data-min` / `data-max` bound the value.
+function typedValue(el) {
+    const t = parseTyped(el.value);
+    if (t.empty) return t;
+    let r, define;
+    if (t.number !== undefined) r = { value: t.number };
+    else if (t.define) {
+        const why = badName(t.define.name, JSON.parse(docParams()));
+        if (why) return { error: why };
+        const literal = parseTyped(t.define.expr.slice(1));
+        define = { name: t.define.name, value: literal.number !== undefined ? literal.number : t.define.expr };
+        r = evalText(t.expr, { [define.name]: define.value });
+    } else r = evalText(t.expr);
+    if (r.error !== undefined) return { error: r.error };
+    const lo = el.dataset.min, hi = el.dataset.max;
+    if ((lo !== undefined && r.value < +lo) || (hi !== undefined && r.value > +hi)) return { error: `${round(r.value)} is not within ${lo ?? "-∞"} .. ${hi ?? "∞"}` };
+    return { value: r.value, ...(t.expr ? { expr: t.expr } : {}), ...(define ? { define } : {}) };
+}
+// The expression as a field shows it to edit: without its `=` where that reads the same.
+const editText = (expr) => { const bare = expr.slice(1); return parseTyped(bare).expr === expr ? bare : expr; };
+// The field shows `value` (rounded), unless it has focus; ƒx when `expr`.
+function showValue(el, value, expr) {
+    el._shown = expr ? { value, expr } : { value };
+    if (el !== document.activeElement) { el.value = round(value); el.removeAttribute("aria-invalid"); }
+    markExpr(el);
+}
+// A field whose item is gone keeps its number, not the item's expression.
+function dropExpr(el) {
+    if (el._shown?.expr && el !== document.activeElement) showValue(el, el._shown.value);
+}
+function markExpr(el) {
+    const row = el.closest(".row");
+    if (!row) return;
+    const expr = el._shown?.expr;
+    row.classList.toggle("expr", !!expr);
+    if (expr) { row.title = `${editText(expr)} = ${round(el._shown.value)}`; row.dataset.exprTitle = "1"; }
+    else if (row.dataset.exprTitle) { row.removeAttribute("title"); delete row.dataset.exprTitle; }
+}
+// What the field stands for now: { value, expr? } -- the shown one (its expression evaluated
+// again: the parameters may have changed), or what is typed; value NaN when nothing is.
+function fieldTyped(el) {
+    const s = el._shown;
+    if (s && el.value === String(round(s.value)) && el.getAttribute("aria-invalid") !== "true") {
+        if (!s.expr) return s;
+        const r = evalText(s.expr);
+        return r.error === undefined ? { value: r.value, expr: s.expr } : { value: s.value, expr: s.expr };
+    }
+    const t = typedValue(el);
+    return t.value === undefined || t.define ? { value: NaN } : { value: t.value, ...(t.expr ? { expr: t.expr } : {}) };
+}
+const fieldNumber = (el) => fieldTyped(el).value;
+// A keystroke's text, for a field that changes things as it is typed: what it evaluates to,
+// or null (marked invalid when it does not evaluate; a `name = value` waits for Enter).
+function liveTyped(el) {
+    const t = typedValue(el);
+    if (t.error !== undefined) { el.setAttribute("aria-invalid", "true"); return null; }
+    el.removeAttribute("aria-invalid");
+    if (t.value === undefined || t.define) return null;
+    el._live = true;
+    return t;
+}
+// Item `c`'s field `key` set to what `t` says, in the typed run: its expression with it, or
+// none any more where a number was typed over one.
+function runField(c, key, t) {
+    const cmd = { op: "set", id: c.id, [key]: t.value };
+    if (t.expr || c.exprs?.[key] !== undefined) cmd.exprs = { [key]: t.expr ?? null };
+    return run(cmd, true);
+}
+// A body's row typed: the value set as a drag sets it, with every row's expression (one
+// `set` for the run of keystrokes, whichever rows they were in).
+function typedRow(input, i) {
+    const c = current(), f = fieldsOf(c)[i];
+    if (!f) return;
+    const t = liveTyped(input);
+    if (!t) return;
+    f.set(t.value);
+    const cmd = { op: "set", id: c.id };
+    for (const k of ["transform", "place", ...(c.dims ? ["dims"] : [])]) cmd[k] = structuredClone(c[k]);
+    const exprs = Object.fromEntries(fieldsOf(c).map((g) => [g.key, (g.key === f.key ? t.expr : c.exprs?.[g.key]) ?? null]));
+    if (Object.values(exprs).some((e) => e !== null) || fieldsOf(c).some((g) => c.exprs?.[g.key] !== undefined)) cmd.exprs = exprs;
+    run(cmd, true);
+}
+// A field's focus, Enter, blur and Esc (see above). `target()`: the item and `exprs` key the
+// field edits, which `name = value` links (none: a tool's field, which takes expressions
+// of the parameters there are); `calc`: the field keeps the value, not the expression (a
+// tool's step, which nothing stores).
+function wireExpr(el, { target = null, calc = false } = {}) {
+    el.addEventListener("focus", () => {
+        if (el._shown?.expr && el.value === String(round(el._shown.value))) el.value = editText(el._shown.expr);
+        el._at = el.value;
+        el._live = false;
+    });
+    el.addEventListener("change", () => {
+        const t = typedValue(el);
+        if (t.empty) return;
+        if (t.error !== undefined) { el.setAttribute("aria-invalid", "true"); say(t.error, true); return; }
+        el.removeAttribute("aria-invalid");
+        if (t.define) {
+            const at = target?.();
+            if (!at) { el.setAttribute("aria-invalid", "true"); say(`${t.define.name} = ...: a tool's field takes the parameters there are -- type ${t.define.name} = ... in an item's field`, true); return; }
+            run({ op: "params", set: { [t.define.name]: t.define.value }, values: [{ id: at.c.id, key: at.key, value: t.value, expr: t.expr }] });
+            el._shown = { value: t.value, expr: t.expr };
+        } else el._shown = calc || !t.expr ? { value: t.value } : { value: t.value, expr: t.expr };
+        el._at = el._shown.expr ? editText(el._shown.expr) : el.value;
+        el._live = false;
+        markExpr(el);
+        if (calc) el.value = round(t.value);
+    });
+    el.addEventListener("blur", () => {
+        if (el.getAttribute("aria-invalid") === "true" || !el._shown) return;
+        el.value = round(el._shown.value);
+    });
+    el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { el.blur(); return; }   // the change, then what Enter does
+        if (e.key !== "Escape" || el._at === undefined || (el.value === el._at && el.getAttribute("aria-invalid") !== "true")) return;
+        e.stopPropagation();
+        e.preventDefault();
+        el.value = el._at;
+        el.removeAttribute("aria-invalid");
+        if (el._live) el.dispatchEvent(new Event("input", { bubbles: true }));   // what was run since focus, put back
+        el._live = false;
+        say("");
+        el.blur();
+    });
+}
 // A typed field of a curve on a sketch: the value set, the sketch solved around it when it
 // is constrained, and one `edit` of every curve that moved (and the constraints a migration
 // gave the sketch) -- the run of keystrokes in one field one command, as `note`'s merge
@@ -6801,13 +6998,13 @@ function copiesCommand(s) {
     const ids = (k) => Array.from({ length: Number.isInteger(k) && k > 0 ? k : 0 }, (_, i) => nextId + i);
     if (s.kind === "mirror") return { op: "sketch_mirror", sketch: s.sketch, ids: s.ids.slice(), line: s.line, copies: ids(n) };
     if (s.type === "circular") {
-        const count = Number(patternCountEl.value), angle = Number(patternAngleEl.value);
+        const count = fieldNumber(patternCountEl), angle = fieldNumber(patternAngleEl);
         return { op: "sketch_pattern", sketch: s.sketch, ids: s.ids.slice(), type: "circular", centre: s.centre === null ? null : { curve: s.centre.curve, at: s.centre.at }, count, angle, copies: ids((count - 1) * n + 2) };
     }
     const dir = (k) => document.querySelector(`[data-pattern-dir="${k}"][aria-pressed="true"]`)?.dataset.axis === "y" ? [0, 1] : [1, 0];
-    const count1 = Number(patternCount1El.value), count2 = Number(patternCount2El.value);
-    return { op: "sketch_pattern", sketch: s.sketch, ids: s.ids.slice(), type: "rectangular", d1: dir(1), count1, spacing1: Number(patternSpacing1El.value),
-             d2: dir(2), count2, spacing2: Number(patternSpacing2El.value), copies: ids(count1 * count2 - 1 > 0 ? (count1 * count2 - 1) * n : 0) };
+    const count1 = fieldNumber(patternCount1El), count2 = fieldNumber(patternCount2El);
+    return { op: "sketch_pattern", sketch: s.sketch, ids: s.ids.slice(), type: "rectangular", d1: dir(1), count1, spacing1: fieldNumber(patternSpacing1El),
+             d2: dir(2), count2, spacing2: fieldNumber(patternSpacing2El), copies: ids(count1 * count2 - 1 > 0 ? (count1 * count2 - 1) * n : 0) };
 }
 // One run of the session's command: what it made selected beside the sources. A refusal (a
 // count of 1, an angle of 0) says why and leaves the sources as they were.
@@ -6869,7 +7066,10 @@ for (const [el, type] of [[patternCircularEl, "circular"], [patternRectangularEl
         rerunCopies();
     });
 }
-for (const el of [patternCountEl, patternAngleEl, patternCount1El, patternSpacing1El, patternCount2El, patternSpacing2El]) el.addEventListener("input", () => rerunCopies());
+for (const el of [patternCountEl, patternAngleEl, patternCount1El, patternSpacing1El, patternCount2El, patternSpacing2El]) {
+    el.addEventListener("input", () => { if (liveTyped(el)) rerunCopies(); });
+    wireExpr(el, { calc: true });
+}
 for (const b of document.querySelectorAll("[data-pattern-dir]")) {
     b.addEventListener("click", () => {
         for (const o of document.querySelectorAll(`[data-pattern-dir="${b.dataset.patternDir}"]`)) o.setAttribute("aria-pressed", String(o === b));
@@ -6974,26 +7174,29 @@ function solidCommand(s) {
         return { op: "mirror", id, objects: "bodies", sources: s.sources.slice(), plane: s.plane, operation, instances: ids(S) };
     }
     const fields = { type: s.type };
+    // A field typed as an expression: its value, and its text in the pattern's `exprs`.
+    const exprs = {};
+    const take = (key, el) => { const f = fieldTyped(el); if (f.expr) exprs[key] = f.expr; return f.value; };
     let placements;
     if (s.type === "circular") {
         fields.axis = typeof s.axis === "string" ? s.axis : { origin: s.axis.origin.slice(), dir: s.axis.dir.slice() };
-        fields.count = Number(solidCountEl.value);
-        fields.angle = Number(solidAngleEl.value);
+        fields.count = take("count", solidCountEl);
+        fields.angle = take("angle", solidAngleEl);
         if (solidSymmetricEl.checked) fields.symmetric = true;
         placements = fields.symmetric ? 2 * fields.count - 1 : fields.count;
     } else if (s.type === "rectangular") {
-        Object.assign(fields, { d1: solidDir(1), count1: Number(solidCount1El.value), spacing1: Number(solidSpacing1El.value),
-                                d2: solidDir(2), count2: Number(solidCount2El.value), spacing2: Number(solidSpacing2El.value) });
+        Object.assign(fields, { d1: solidDir(1), count1: take("count1", solidCount1El), spacing1: take("spacing1", solidSpacing1El),
+                                d2: solidDir(2), count2: take("count2", solidCount2El), spacing2: take("spacing2", solidSpacing2El) });
         placements = fields.count1 * fields.count2;
     } else {
         fields.path = s.path;
-        fields.count = Number(solidCountEl.value);
-        if (solidSpacingEl.value !== "") fields.spacing = Number(solidSpacingEl.value);
+        fields.count = take("count", solidCountEl);
+        if (solidSpacingEl.value.trim() !== "") fields.spacing = take("spacing", solidSpacingEl);
         fields.orient = solidOrientEl.value;
         placements = fields.count;
     }
     if (s.objects === "feature") return { op: "pattern_feature", id, feature: s.feature, ...fields };
-    return { op: "pattern", id, sources: s.sources.slice(), ...fields, instances: ids((placements - 1) * S) };
+    return { op: "pattern", id, sources: s.sources.slice(), ...fields, instances: ids((placements - 1) * S), ...(Object.keys(exprs).length ? { exprs } : {}) };
 }
 // One run of the session's command: what it made selected. A refusal (a count of 1, no path
 // yet) says why and leaves the bodies as they were.
@@ -7062,7 +7265,10 @@ for (const b of document.querySelectorAll("[data-solid-dir]")) {
         rerunSolid();
     });
 }
-for (const el of [solidCountEl, solidAngleEl, solidCount1El, solidSpacing1El, solidCount2El, solidSpacing2El, solidSpacingEl]) el.addEventListener("input", () => rerunSolid());
+for (const el of [solidCountEl, solidAngleEl, solidCount1El, solidSpacing1El, solidCount2El, solidSpacing2El, solidSpacingEl]) {
+    el.addEventListener("input", () => { if (liveTyped(el) || (el === solidSpacingEl && el.value.trim() === "")) rerunSolid(); });
+    wireExpr(el);
+}
 for (const el of [solidSymmetricEl, solidOrientEl, solidOperationEl]) el.addEventListener("change", () => rerunSolid());
 // A pick armed (or put down, pressed again): the next click in a view (or the list) is it.
 function armSolidPick(s, what) {
@@ -7263,8 +7469,11 @@ function repivot(s, p) {
 // The pivot onto world point `x` as the views show it now (the bodies moved): the command's
 // pivot is where `x` was before the move, so the manipulator lands on `x`.
 const pivotOnto = (s, x) => repivot(s, V.add(s.pivot, rotate(qInverse(moveTurnQ(s)), V.sub(x, V.add(s.pivot, s.by)))));
-moveByEls.forEach((el, k) => el.addEventListener("input", () => moveChange((s) => { const v = Number(el.value); s.by[k] = Number.isFinite(v) ? v : 0; })));
-moveTurnEls.forEach((el, k) => el.addEventListener("input", () => moveChange((s) => { const v = Number(el.value); s.turn[k] = Number.isFinite(v) ? v : 0; })));
+// A field's value as typed: an empty one is 0; one that does not evaluate (yet) changes nothing.
+const typedOr0 = (el) => { const t = liveTyped(el); return t ? t.value : el.value.trim() === "" ? 0 : null; };
+moveByEls.forEach((el, k) => el.addEventListener("input", () => moveChange((s) => { const v = typedOr0(el); if (v === null) return false; s.by[k] = v; })));
+moveTurnEls.forEach((el, k) => el.addEventListener("input", () => moveChange((s) => { const v = typedOr0(el); if (v === null) return false; s.turn[k] = v; })));
+for (const el of [...moveByEls, ...moveTurnEls]) wireExpr(el, { calc: true });
 moveCopyEl.addEventListener("change", () => moveChange((s) => { s.copy = moveCopyEl.checked; }));
 for (const b of document.querySelectorAll("[data-move-axes]")) b.addEventListener("click", () => moveChange((s) => { if (s.axes === b.dataset.moveAxes) return false; s.axes = b.dataset.moveAxes; }));
 for (const b of document.querySelectorAll("[data-move-type]")) b.addEventListener("click", () => moveChange((s) => {
@@ -7457,8 +7666,9 @@ function repivot2(s, p) {
     s.by2 = [s.by2[0] + r[0] - d[0], s.by2[1] + r[1] - d[1]];
     s.pivot2 = p.slice();
 }
-sketchMoveByEls.forEach((el, k) => el.addEventListener("input", () => sketchMoveChange((s) => { const v = Number(el.value); s.by2[k] = Number.isFinite(v) ? v : 0; })));
-sketchMoveAngleEl.addEventListener("input", () => sketchMoveChange((s) => { const v = Number(sketchMoveAngleEl.value); s.turn = Number.isFinite(v) ? v : 0; }));
+sketchMoveByEls.forEach((el, k) => el.addEventListener("input", () => sketchMoveChange((s) => { const v = typedOr0(el); if (v === null) return false; s.by2[k] = v; })));
+sketchMoveAngleEl.addEventListener("input", () => sketchMoveChange((s) => { const v = typedOr0(sketchMoveAngleEl); if (v === null) return false; s.turn = v; }));
+for (const el of [...sketchMoveByEls, sketchMoveAngleEl]) wireExpr(el, { calc: true });
 sketchMoveCopyEl.addEventListener("change", () => sketchMoveChange((s) => { s.copy = sketchMoveCopyEl.checked; }));
 sketchMovePivotSetEl.addEventListener("click", () => { const s = tool?.sketchMove; if (!s) return; armMovePick(s, s.picking === "pivot" ? null : "pivot"); renderDialog(); });
 sketchMovePivotResetEl.addEventListener("click", () => sketchMoveChange((s) => { armMovePick(s, null); repivot2(s, s.home); }));
@@ -10086,6 +10296,7 @@ function installTestHook() {
         // traffic, `view.*`, is not counted).
         bridgeBytes: () => bridgeBytes,
         run: (cmd) => run(cmd),
+        params: () => JSON.parse(docParams()),
         nextId: () => nextId,
         undo: () => undo(),
         redo: () => redo(),

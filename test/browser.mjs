@@ -24,6 +24,7 @@
 //     node test/browser.mjs --no-sketch-move        # no Sketch › move check
 //     node test/browser.mjs --no-ribbons            # no ribbon width check
 //     node test/browser.mjs --no-airfoil            # no Sketch › airfoil check
+//     node test/browser.mjs --no-expressions        # no expression field check
 //
 // Needs `npm run setup` first. Exits 1 on the first example that fails.
 import { spawn } from "node:child_process";
@@ -1344,6 +1345,88 @@ async function checkAirfoil(cdp, base, { webgl2, out }) {
     }
 }
 
+// Expression fields: a box's rows take `name = value` (a parameter made and the field
+// linked, one commit), an expression of it, and a text the kernel cannot read (the row red,
+// the kernel's words in the status line, nothing changed).
+async function checkExpressions(cdp, base, { webgl2 }) {
+    const { evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    const row = (label) => `[...document.querySelectorAll("#props label.row")].find((l) => l.firstChild.textContent === ${JSON.stringify(label)})`;
+    const type = async (label, text) => {
+        const ok = await evaluate(`(() => { const l = ${row(label)}; if (!l) return false; const el = l.querySelector("input"); el.focus(); el.value = ${JSON.stringify(text)};
+            el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); return true; })()`);
+        if (!ok) throw new Error(`no ${label} row`);
+        await sleep(100);
+        await settled();
+    };
+    const blur = () => evaluate("document.activeElement?.blur()");
+    const shown = (label) => evaluate(`(() => { const l = ${row(label)}; return { value: l.querySelector("input").value, expr: l.classList.contains("expr"), invalid: l.querySelector("input").getAttribute("aria-invalid") === "true" }; })()`);
+    try {
+        const B = await evaluate("window.__forgeTest.nextId()");
+        await evaluate(`window.__forgeTest.run({ op: "primitive", id: ${B}, kind: "box", plane: "top", dims: [20, 20, 20] })`);
+        await settled();
+        await evaluate(`window.__forgeTest.select([${B}])`);
+        await sleep(100); await settled();
+        const box = async () => (await evaluate("window.__forgeTest.items()")).find((c) => c.id === B);
+        const head0 = await evaluate("window.__forgeTest.headCount()");
+
+        // `w = 30` in width: the parameter, the width 30, linked; one commit.
+        await type("width", "w = 30");
+        await blur();
+        let params = await evaluate("window.__forgeTest.params()");
+        let b = await box();
+        if (params.w !== 30) throw new Error(`w = 30 leaves the parameters ${JSON.stringify(params)}`);
+        if (b.dims[0] !== 30 || b.exprs?.["dims.0"] !== "=w") throw new Error(`w = 30 leaves the box ${JSON.stringify({ dims: b.dims, exprs: b.exprs })}`);
+        if (await evaluate("window.__forgeTest.headCount()") !== head0 + 1) throw new Error("w = 30 is not one commit");
+        let w = await shown("width");
+        if (w.value !== "30" || !w.expr) throw new Error(`the width row shows ${JSON.stringify(w)}`);
+
+        // `w * 2` in depth: 60, linked.
+        await type("depth", "w * 2");
+        await blur();
+        b = await box();
+        if (b.dims[1] !== 60 || b.exprs?.["dims.1"] !== "=w * 2") throw new Error(`w * 2 leaves the box ${JSON.stringify({ dims: b.dims, exprs: b.exprs })}`);
+        const d = await shown("depth");
+        if (d.value !== "60" || !d.expr) throw new Error(`the depth row shows ${JSON.stringify(d)}`);
+
+        // `2,5` in height: red, the kernel's message, nothing changed.
+        const head1 = await evaluate("window.__forgeTest.headCount()");
+        await type("height", "2,5");
+        const h = await shown("height");
+        const status = await evaluate("window.__forgeTest.status()");
+        b = await box();
+        if (!h.invalid || h.value !== "2,5") throw new Error(`2,5 leaves the height row ${JSON.stringify(h)}`);
+        if (!status.error || !status.text) throw new Error(`2,5 says ${JSON.stringify(status)}`);
+        if (b.dims[2] !== 20 || b.exprs?.["dims.2"] !== undefined) throw new Error(`2,5 changed the box: ${JSON.stringify({ dims: b.dims, exprs: b.exprs })}`);
+        if (await evaluate("window.__forgeTest.headCount()") !== head1) throw new Error("2,5 committed");
+        // Esc puts the row back.
+        await evaluate(`(() => { const el = ${row("height")}.querySelector("input"); el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); })()`);
+        await sleep(100); await settled();
+        const back = await shown("height");
+        if (back.invalid || back.value !== "20") throw new Error(`Esc leaves the height row ${JSON.stringify(back)}`);
+
+        // A curve's rows take numbers only.
+        const L = await evaluate("window.__forgeTest.nextId()");
+        await evaluate(`window.__forgeTest.run({ op: "sketch", id: ${L}, mode: "offset", base: "top", offset: 0 })`);
+        await evaluate(`window.__forgeTest.run({ op: "add", id: ${L + 1}, kind: "line", plane: ${L}, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } })`);
+        await settled();
+        await evaluate(`window.__forgeTest.select([${L + 1}])`);
+        await sleep(100); await settled();
+        await type("x1", "w");
+        const said = await evaluate("window.__forgeTest.status()");
+        if (!said.error || said.text !== "a sketch's numbers take a dimension") throw new Error(`an expression in a curve's row says ${JSON.stringify(said)}`);
+        const line = (await evaluate("window.__forgeTest.items()")).find((c) => c.id === L + 1);
+        if (line.shape.x1 !== 10) throw new Error(`the line's x1 is ${line.shape.x1}`);
+        await blur();
+
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - expressions: w = 30 in a box's width makes w and links it (one commit, ƒx), w * 2 in depth gives 60, 2,5 in height is red with the kernel's message and changes nothing, Esc puts it back; a curve's row takes numbers only");
+    } finally {
+        await close();
+    }
+}
+
 async function main() {
     if (!existsSync(join(root, "pkg", "cadaclysm_bg.wasm"))) throw new Error("no pkg/: run `npm run setup` first");
     const all = readdirSync(join(root, "examples")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
@@ -1433,6 +1516,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - airfoil: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-expressions")) {
+            try {
+                await checkExpressions(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2") });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - expressions: ${e.message}`);
             }
         }
     } finally {

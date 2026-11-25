@@ -2166,6 +2166,32 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     assert.deepStrictEqual(params(), { top: 25, width: 30 });
     assert.strictEqual(refusal({ op: "params", set: { width: 1 }, values: [{ id: 99, key: "dims.0", value: 1 }] }), "params: #99 is not an item");
     assert.strictEqual(refusal({ op: "params", set: {}, values: [{ id: 1, key: "dims.0", value: "x" }] }), "params: #1 `dims.0` is not a number");
+    // An expression naming no parameter is refused in so many words: the kernel would refuse
+    // its node, and the command's retry would make the item a stand-in.
+    const rev2 = t.revision(), before2 = JSON.stringify(t.nodes());
+    assert.throws(() => t.run({ op: "set", id: 1, exprs: { "dims.1": "=nope * 2" } }), (e) => e.message === "set: `nope` is not a parameter");
+    assert.throws(() => t.run({ op: "set", id: 4, exprs: { "transform.scale": "=ghost" } }), (e) => e.message === "set: `ghost` is not a parameter");
+    assert.deepStrictEqual([t.revision(), JSON.stringify(t.nodes())], [rev2, before2]);
+    assert.strictEqual(refusal({ op: "params", set: { a: "=width + ghost" } }), "params: `ghost` is not a parameter");
+    assert.strictEqual(refusal({ op: "params", values: [{ id: 1, key: "dims.0", value: 1, expr: "=nope" }] }), "params: `nope` is not a parameter");
+    assert.strictEqual(refusal({ op: "params", set: { width: null, w2: 30 }, values: [{ id: 1, key: "dims.0", value: 30, expr: "=width" }, { id: 2, key: "dims.1", value: 2, expr: null }] }), "params: `width` is not a parameter");
+    // ... and one the same command makes is known: `name = value` typed in a field.
+    assert.strictEqual(refusal({ op: "params", set: { d1: 12 }, values: [{ id: 1, key: "dims.1", value: 12, expr: "=d1" }] }), undefined);
+    assert.strictEqual(refusal({ op: "set", id: 1, exprs: { "dims.1": "=width / 2" } }), undefined);
+    t.free();
+}
+
+// A body pattern made with expressions (its dialog's fields): `pattern` takes `exprs` as
+// `set` does, its node fields the text.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { n: 4 } });
+    t.run({ op: "primitive", id: 1, kind: "box", plane: "top", dims: [4, 4, 4] });
+    t.run({ op: "set", id: 1, place: { offset: [20, 0, 0], turn: [0, 0, 0] } });
+    t.run({ op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", count: 4, angle: 360, instances: [3, 4, 5], exprs: { count: "=n" } });
+    assert.deepStrictEqual([t.item(2).count, t.item(2).exprs, t.node("i2_at").count], [4, { count: "=n" }, "=n"]);
+    assert.throws(() => t.run({ op: "pattern", id: 6, sources: [1], type: "circular", axis: "z", count: 3, angle: 360, instances: [7, 8], exprs: { count: "=q" } }),
+        (e) => e.message === "pattern: `q` is not a parameter");
     t.free();
 }
 
