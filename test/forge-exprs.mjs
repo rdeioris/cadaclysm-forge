@@ -4,7 +4,10 @@
 //
 // Run: node test/forge-exprs.mjs   (after npm run setup)
 import assert from "node:assert";
-import { parseTyped, references, renameIn, badName, WORDS } from "../forge-exprs.js";
+import { parseTyped, references, renameIn, badName, WORDS, evaluate } from "../forge-exprs.js";
+import { loadWasm } from "./package.mjs";
+
+const wasm = await loadWasm();
 
 // parseTyped: what you type decides what is stored.
 assert.deepStrictEqual(parseTyped("2.5"), { number: 2.5 });
@@ -57,5 +60,34 @@ assert.strictEqual(badName("_x2", []), null);
 assert.ok(WORDS.keywords.includes("pi"));
 assert.ok(WORDS.functions.includes("atan2"));
 assert.ok(WORDS.units.includes("ft"));
+
+// evaluate: every text a value node of a scratch document holding only the parameters; a
+// quantity in document units, an angle in degrees, an error in the kernel's words.
+{
+    const one = (params, text, units = "mm") => evaluate(wasm, units, params, [text])[0];
+    assert.deepStrictEqual(evaluate(wasm, "mm", { plate_t: 2.5, top_z: 36 }, ["=top_z - plate_t", "=top_z / 2 + plate_t / 2"]), [{ value: 33.5 }, { value: 19.25 }]);
+    assert.deepStrictEqual(one({}, "=4.5 in"), { value: 114.3 });
+    assert.deepStrictEqual(one({}, "=25.4 mm", "in"), { value: 1 });
+    assert.deepStrictEqual(one({}, "=atan(1)"), { value: 45 });
+    assert.deepStrictEqual(one({}, "=1 rad"), { value: 180 / Math.PI });
+    assert.deepStrictEqual(one({}, "=2 * 3"), { value: 6 });
+    assert.deepStrictEqual(one({}, 7), { value: 7 });
+    const nope = one({ a: 1 }, "=nope");
+    assert.ok(nope.error && nope.error.includes("nope") && nope.value === undefined, JSON.stringify(nope));
+    assert.strictEqual(nope.error, "unknown name `nope`");
+    assert.deepStrictEqual(one({}, "=2,5"), { error: "unexpected `,`" });
+    assert.deepStrictEqual(one({ a: 0 }, "=1 / a"), { error: "division by zero" });
+    assert.match(one({}, "=[1, 2]").error, /not a number/);
+    // One bad text leaves the others their values.
+    assert.deepStrictEqual(evaluate(wasm, "mm", { a: 2 }, ["=a", "=b", "=a * 2"]), [{ value: 2 }, { error: "unknown name `b`" }, { value: 4 }]);
+    // Parameters that are expressions of each other, in any order.
+    assert.deepStrictEqual(one({ a: 2, b: "=a * 3" }, "=b"), { value: 6 });
+    assert.deepStrictEqual(one({ b: "=a * 3", a: 2 }, "=b"), { value: 6 });
+    // A cycle: the kernel's message for every text, not a throw.
+    const cyc = evaluate(wasm, "mm", { a: "=b", b: "=a" }, ["=a", "=1"]);
+    assert.strictEqual(cyc.length, 2);
+    for (const r of cyc) assert.match(r.error, /^cycle: /);
+    assert.deepStrictEqual(evaluate(wasm, "mm", {}, []), []);
+}
 
 console.log("forge-exprs ok");

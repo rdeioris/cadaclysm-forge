@@ -148,3 +148,58 @@ export function badName(name, taken = []) {
     if (has) return `${s} is already a parameter: type ${s} to use it`;
     return null;
 }
+
+const K = "cadaclysm_blacksmith_";
+
+/// A kernel refusal in its own words: the export's `<what>: ` and a value node's
+/// `<id>: `value`: ` taken off.
+function message(e) {
+    return String(e?.message ?? e).replace(/^document_[a-z_]+: /, "").replace(/^__forge_expr_\d+: /, "").replace(/^`value`:? /, "");
+}
+
+/// The values of `texts` under `params` (`{ name: literal or "=expr" }`), in `units`:
+/// `[{ value: number } | { error: string }]`, one per text -- a length in `units`, an angle
+/// in degrees, as the kernel gives them. Every text is a `value` node of a scratch document
+/// holding only the parameters, added one by one (the kernel refuses a text it cannot read
+/// or that names nothing at `apply`), then one evaluate answers them all. Parameters the
+/// kernel refuses (a cycle, a name it does not know) give every text that message.
+export function evaluate(kernel, units, params, texts) {
+    const doc = kernel[K + "document_new"](units);
+    try {
+        const apply = (op) => kernel[K + "document_apply"](doc, JSON.stringify(op), undefined);
+        const ops = Object.entries(params ?? {}).map(([name, value]) => ({ op: "param", name, value }));
+        if (ops.length) {
+            try {
+                apply({ op: "batch", ops });
+            } catch (e) {
+                const error = message(e);
+                return texts.map(() => ({ error }));
+            }
+        }
+        const out = texts.map((text, k) => {
+            try {
+                apply({ op: "add", node: { id: `__forge_expr_${k}`, kind: "value", value: text } });
+                return undefined;
+            } catch (e) {
+                return { error: message(e) };
+            }
+        });
+        if (!texts.length) return out;
+        const statuses = JSON.parse(kernel[K + "document_evaluate"](doc, false));
+        return out.map((r, k) => {
+            if (r) return r;
+            const id = `__forge_expr_${k}`;
+            const st = statuses.find((s) => s.id === id);
+            if (st && st.state !== "ok") return { error: message(st.error ?? st.state) };
+            let v;
+            try {
+                v = JSON.parse(kernel[K + "document_value"](doc, id));
+            } catch (e) {
+                return { error: message(e) };
+            }
+            return typeof v === "number" && Number.isFinite(v) ? { value: v } : { error: `not a number: ${JSON.stringify(v)}` };
+        });
+    } finally {
+        kernel[K + "document_free"](doc);
+    }
+}
