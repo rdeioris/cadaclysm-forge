@@ -2195,4 +2195,74 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     t.free();
 }
 
+// A duplicate keeps its source's `exprs`, a direct field's text in its own node; one change
+// of the parameter moves both, forge-resolved fields too, and one undo puts both back.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { w: 30 } });
+    t.run({ op: "primitive", id: 1, kind: "coil", plane: "top", dims: [15, 2, 8, 4] });
+    t.run({ op: "set", id: 1, exprs: { "dims.0": "=w / 2", "dims.1": "=w / 15" } });
+    t.run({ op: "duplicate", ids: [1], copies: [2] });
+    assert.deepStrictEqual(t.item(2).exprs, { "dims.0": "=w / 2", "dims.1": "=w / 15" });
+    assert.deepStrictEqual([t.node("i2_wire").by[0], t.node("i2_circle").r], ["=w / 2", 2]);
+    t.run({ op: "params", set: { w: 45 }, values: [1, 2].flatMap((id) => [{ id, key: "dims.0", value: 22.5 }, { id, key: "dims.1", value: 3 }]) });
+    for (const n of [1, 2]) assert.deepStrictEqual([t.item(n).dims.slice(0, 2), t.node(`i${n}_circle`).r], [[22.5, 3], 3]);
+    t.model.refresh(wasm[K + "document_undo"](t.doc));
+    assert.deepStrictEqual(JSON.parse(wasm[K + "document_params"](t.doc)), { w: 30 });
+    for (const n of [1, 2]) assert.deepStrictEqual([t.item(n).dims.slice(0, 2), t.node(`i${n}_circle`).r, t.item(n).exprs], [[15, 2], 2, { "dims.0": "=w / 2", "dims.1": "=w / 15" }]);
+    t.free();
+}
+
+// A parameter change that moves a pattern's count, angle or spacing re-makes its instances
+// as a direct `set` of the same numbers would (a row's `instances`: the ids a larger count
+// takes), in the one commit; one undo takes back the parameter and the instances together.
+{
+    const box = (t) => {
+        t.run({ op: "primitive", id: 1, kind: "box", plane: "top", dims: [4, 4, 4] });
+        t.run({ op: "set", id: 1, place: { offset: [20, 0, 0], turn: [0, 0, 0] } });
+    };
+    const listOf = (t) => t.model.items().filter((i) => i.kind === "instance").map((i) => [i.id, t.item(i.id).name, t.item(i.id).index, solidNow(t, `i${i.id}`).bounds]);
+    // The same pattern made with numbers: its instances' ids, names, indices and bounds.
+    const direct = (fields, instances) => {
+        const r = fresh();
+        box(r);
+        r.run({ op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", ...fields, instances });
+        const out = listOf(r);
+        r.free();
+        return out;
+    };
+    const same = (got, want) => {
+        assert.deepStrictEqual(got.map((r) => r.slice(0, 3)), want.map((r) => r.slice(0, 3)));
+        got.forEach((r, k) => assert.ok(close(r[3], want[k][3], 1e-6), `#${r[0]}: ${JSON.stringify(r[3])} != ${JSON.stringify(want[k][3])}`));
+    };
+    const t = fresh();
+    t.run({ op: "params", set: { n: 4, ang: 270 } });
+    box(t);
+    t.run({ op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", count: 4, angle: 270, instances: [3, 4, 5], exprs: { count: "=n", angle: "=ang" } });
+    const before = JSON.stringify(t.nodes());
+    same(listOf(t), direct({ count: 4, angle: 270 }, [3, 4, 5]));
+    // Up: n 4 -> 6, the row names the new ids.
+    const rev = t.revision();
+    t.run({ op: "params", set: { n: 6 }, values: [{ id: 2, key: "count", value: 6, instances: [3, 4, 5, 6, 7] }] });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual([t.item(2).count, t.item(2).instances, t.item(2).exprs], [6, [3, 4, 5, 6, 7], { count: "=n", angle: "=ang" }]);
+    same(listOf(t), direct({ count: 6, angle: 270 }, [3, 4, 5, 6, 7]));
+    // The angle alone: the instances follow, no id changes.
+    t.run({ op: "params", set: { ang: 180 }, values: [{ id: 2, key: "angle", value: 180 }] });
+    same(listOf(t), direct({ count: 6, angle: 180 }, [3, 4, 5, 6, 7]));
+    // Down: n 6 -> 3, the ids past the count go.
+    t.run({ op: "params", set: { n: 3 }, values: [{ id: 2, key: "count", value: 3 }] });
+    assert.deepStrictEqual(t.item(2).instances, [3, 4]);
+    for (const m of [5, 6, 7]) assert.strictEqual(t.node(`i${m}`), undefined);
+    same(listOf(t), direct({ count: 3, angle: 180 }, [3, 4]));
+    // Up with too few ids: refused, nothing written.
+    refused(t, { op: "params", set: { n: 5 }, values: [{ id: 2, key: "count", value: 5 }] }, /^pattern: fewer `instances` ids than instances/);
+    // Undo, three steps: back to the pattern of 4 and its parameters.
+    for (let k = 0; k < 3; k++) t.model.refresh(wasm[K + "document_undo"](t.doc));
+    assert.deepStrictEqual(JSON.parse(wasm[K + "document_params"](t.doc)), { n: 4, ang: 270 });
+    assert.strictEqual(JSON.stringify(t.nodes()), before);
+    same(listOf(t), direct({ count: 4, angle: 270 }, [3, 4, 5]));
+    t.free();
+}
+
 console.log("forge-commands: ok");

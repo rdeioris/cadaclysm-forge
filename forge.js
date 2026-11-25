@@ -321,7 +321,8 @@ const RUNTIME_KEYS = new Set(["cache", "gpu", "job", "dirty", "waiting", "versio
 // Every id a command makes, taken now: a command queued behind an apply in flight has not
 // bumped `nextId` yet, and the next tool would read the same id.
 function reserve(cmd) {
-    for (const id of [cmd.id, cmd.arc, ...(cmd.ids ?? []), ...(cmd.copies ?? []), ...(cmd.instances ?? [])]) if (typeof id === "number") bump(id);
+    const rows = Array.isArray(cmd.values) ? cmd.values.flatMap((r) => r?.instances ?? []) : [];   // `params`: a pattern's new instances
+    for (const id of [cmd.id, cmd.arc, ...(cmd.ids ?? []), ...(cmd.copies ?? []), ...(cmd.instances ?? []), ...rows]) if (typeof id === "number") bump(id);
 }
 // A command run: applied in its turn. The result is what `apply` returned -- undefined, or
 // for a command queued behind another a promise of that. `merge`: true folds a `set` into
@@ -3854,6 +3855,23 @@ function recomputeFor(next) {
         if (got[k].error !== undefined) return { error: `${fieldName(c, key)}: ${got[k].error}` };
         const now = valueAt(c, key);
         if (now === undefined || Math.abs(now - got[k].value) > 1e-12) values.push({ id: c.id, key, value: got[k].value });
+    }
+    // A pattern whose count grows takes ids for its new instances, as the pattern tool's
+    // command does (`solidCommand`): every row of it names them; the kernel's count decides
+    // how many the command keeps.
+    let fresh = nextId;
+    for (const c of curves) {
+        if (!isPattern(c) || c.type === "mirror") continue;
+        const rows = values.filter((r) => r.id === c.id);
+        if (!rows.length) continue;
+        const f = { ...c };
+        for (const r of rows) f[r.key] = r.value;
+        const placements = f.type === "circular" ? (f.symmetric ? 2 * f.count - 1 : f.count) : f.type === "rectangular" ? f.count1 * f.count2 : f.count;
+        const want = Number.isInteger(placements) && placements > 0 ? (placements - 1) * (c.sources?.length ?? 0) : 0;
+        const have = c.instances ?? [];
+        if (want <= have.length) continue;
+        const instances = [...have, ...Array.from({ length: want - have.length }, () => fresh++)];
+        for (const r of rows) r.instances = instances;
     }
     return { values };
 }

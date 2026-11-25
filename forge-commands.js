@@ -1961,10 +1961,11 @@ function setKey(d, c, key, value) {
 }
 
 /// `{ op: "params", set, values }`: parameters set (`set`: name -> a literal, "=expression",
-/// or null to remove it) and the page fields they move (`values`: `{ id, key, value?, expr? }`,
-/// each item's field `key` set to the number `value`, its `exprs[key]` to `expr` -- null takes
-/// it off -- where given), in one commit: the parameters set first, the items written, the
-/// removed parameters last. Refused where a removed parameter is still named by an item's
+/// or null to remove it) and the page fields they move (`values`: `{ id, key, value?, expr?,
+/// instances? }`, each item's field `key` set to the number `value`, its `exprs[key]` to
+/// `expr` -- null takes it off -- where given; a pattern re-made with its instances, as `set`
+/// re-makes it, `instances` the ids a larger count takes), in one commit: the parameters set
+/// first, the items written, the removed parameters last. Refused where a removed parameter is still named by an item's
 /// `exprs`, naming the items by their page names.
 function writeParams(d, cmd) {
     const set = orElse(get(cmd, "set"), {});
@@ -1981,6 +1982,8 @@ function writeParams(d, cmd) {
         const c = readItem(d, n);
         if (get(row, "value") !== undefined) setKey(d, c, key, num(row.value) ?? fail(`params: #${n} \`${key}\` is not a number`));
         if (Object.hasOwn(row, "expr")) c.exprs = mergeExprs(c.exprs, { [key]: row.expr });
+        // A pattern's instances follow its count: the ids a larger count takes, as `set`'s.
+        if (isPattern(d.item(n)) && get(row, "instances") !== undefined) c.instances = idsOf(row.instances);
         writeAny(d, n, c);
     }
     const gone = Object.keys(set).filter((name) => set[name] === null);

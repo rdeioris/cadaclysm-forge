@@ -26,6 +26,7 @@
 //     node test/browser.mjs --no-airfoil            # no Sketch › airfoil check
 //     node test/browser.mjs --no-expressions        # no expression field check
 //     node test/browser.mjs --no-parameters         # no Parameters panel check
+//     node test/browser.mjs --no-param-history      # no parameter undo / load / duplicate / pattern check
 //
 // Needs `npm run setup` first. Exits 1 on the first example that fails.
 import { spawn } from "node:child_process";
@@ -1531,6 +1532,98 @@ async function checkParameters(cdp, base, { webgl2 }) {
     }
 }
 
+// Forge-resolved fields (a coil's wire: no one node field holds it) and patterns through a
+// parameter's history: a coil whose wire is `w / 15`, its duplicate, and a pattern whose
+// count is `n`. A change of `w` in the panel moves both coils' wires, one of `n` re-makes the
+// pattern's instances as a typed count does, each in one commit; undo and redo take them
+// back and forth; after a save and a load, a change still reaches all of them.
+async function checkParamHistory(cdp, base, { webgl2 }) {
+    const { evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    const cell = (name, which) => `document.querySelector('#params-rows .param-row[data-name="${name}"] .param-${which}')`;
+    const typeCell = async (name, which, text) => {
+        const ok = await evaluate(`(() => { const el = ${cell(name, which)}; if (!el) return false; el.focus(); el.value = ${JSON.stringify(text)};
+            el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); return true; })()`);
+        if (!ok) throw new Error(`no ${which} cell for ${name}`);
+        await sleep(100);
+        await settled();
+    };
+    const run = async (cmd) => { await evaluate(`window.__forgeTest.run(${JSON.stringify(cmd)})`); await sleep(50); await settled(); };
+    const params = () => evaluate("window.__forgeTest.params()");
+    const head = () => evaluate("window.__forgeTest.headCount()");
+    const step = async (what) => { await evaluate(`window.__forgeTest.${what}()`); await sleep(100); await settled(); };
+    try {
+        await run({ op: "params", set: { w: 30, n: 4 } });
+        const C = await evaluate("window.__forgeTest.nextId()");
+        await run({ op: "primitive", id: C, kind: "coil", plane: "top", dims: [15, 2, 8, 4] });
+        await run({ op: "set", id: C, exprs: { "dims.1": "=w / 15" } });
+        const D = await evaluate("window.__forgeTest.nextId()");
+        await run({ op: "duplicate", ids: [C], copies: [D] });
+        const S = await evaluate("window.__forgeTest.nextId()");
+        await run({ op: "primitive", id: S, kind: "box", plane: "top", dims: [4, 4, 4] });
+        await run({ op: "set", id: S, place: { offset: [20, 0, 0], turn: [0, 0, 0] } });
+        const P = await evaluate("window.__forgeTest.nextId()");
+        await run({ op: "pattern", id: P, sources: [S], type: "circular", axis: "z", count: 4, angle: 360, instances: [P + 1, P + 2, P + 3], exprs: { count: "=n" } });
+        // The coils' wires, the duplicate's exprs, the pattern's count and instances, the
+        // instance items (id, index), and whether every instance built.
+        const state = async () => {
+            const all = await evaluate("window.__forgeTest.items()");
+            const bodies = await evaluate("window.__forgeTest.bodies()");
+            const by = (id) => all.find((c) => c.id === id);
+            const inst = all.filter((c) => c.kind === "instance" && c.pattern === P);
+            return { c: by(C)?.dims?.[1], d: by(D)?.dims?.[1], dExprs: by(D)?.exprs, count: by(P)?.count, instances: by(P)?.instances,
+                     items: inst.map((c) => [c.id, c.index]), built: inst.every((c) => { const b = bodies.find((x) => x.id === c.id); return !!(b && !b.error && b.bounds); }) };
+        };
+        const want = (s, wire, count) => {
+            const ids = Array.from({ length: count - 1 }, (_, k) => P + 1 + k);
+            return s.c === wire && s.d === wire && JSON.stringify(s.dExprs) === JSON.stringify({ "dims.1": "=w / 15" }) && s.count === count
+                && JSON.stringify(s.instances) === JSON.stringify(ids) && JSON.stringify(s.items) === JSON.stringify(ids.map((id, k) => [id, k + 1])) && s.built;
+        };
+        const reach = async (what, wire, count) => {
+            try {
+                await until(what, async () => want(await state(), wire, count));
+            } catch {
+                throw new Error(`${what}: ${JSON.stringify({ params: await params(), state: await state() })}`);
+            }
+        };
+        await reach("the start", 2, 4);
+        await evaluate(`document.getElementById("params-open").click()`);
+        await sleep(100); await settled();
+
+        // w 45: both wires 3, one commit. n 6: five instances, one commit.
+        const head0 = await head();
+        await typeCell("w", "expr", "45");
+        if (await head() !== head0 + 1) throw new Error(`w 45 is ${(await head()) - head0} commits`);
+        await typeCell("n", "expr", "6");
+        if (await head() !== head0 + 2) throw new Error(`n 6 is ${(await head()) - head0 - 1} commits`);
+        await reach("w 45, n 6", 3, 6);
+        // Undo twice: n 4 and its three instances, then w 30 and both wires 2; redo both.
+        await step("undo");
+        await reach("undo of n 6", 3, 4);
+        await step("undo");
+        await reach("undo of w 45", 2, 4);
+        if (JSON.stringify(await params()) !== JSON.stringify({ n: 4, w: 30 })) throw new Error(`two undos leave ${JSON.stringify(await params())}`);
+        await step("redo");
+        await step("redo");
+        await reach("redo", 3, 6);
+        if (JSON.stringify(await params()) !== JSON.stringify({ n: 6, w: 45 })) throw new Error(`two redos leave ${JSON.stringify(await params())}`);
+
+        // Save, load, then w 60 and n 3: the loaded document's fields follow.
+        const text = await evaluate("window.__forgeTest.save()");
+        await evaluate(`window.__forgeTest.load(${JSON.stringify(text)})`);
+        await settled();
+        await typeCell("w", "expr", "60");
+        await typeCell("n", "expr", "3");
+        await reach("after the load, w 60, n 3", 4, 3);
+
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - parameter history: w 45 moves a forge-resolved coil wire and its duplicate's, n 6 re-makes the pattern's instances, one commit each; undo and redo take both back and forth; after a save and a load, w 60 and n 3 still reach them");
+    } finally {
+        await close();
+    }
+}
+
 async function main() {
     if (!existsSync(join(root, "pkg", "cadaclysm_bg.wasm"))) throw new Error("no pkg/: run `npm run setup` first");
     const all = readdirSync(join(root, "examples")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
@@ -1636,6 +1729,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - parameters: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-param-history")) {
+            try {
+                await checkParamHistory(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2") });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - parameter history: ${e.message}`);
             }
         }
     } finally {
