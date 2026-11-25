@@ -2560,4 +2560,90 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     assert.deepStrictEqual(staleDimensions(t.model), []);
     t.free();
 }
+
+// Copy to plane keeps the records' expressions, remapped to the copy's curves: one parameter
+// change re-solves both sketches, in one commit.
+{
+    const t = plateDoc({ plate_r: 104, hole_d: 22 }, { 2: "=plate_r", 3: "=hole_d" });
+    t.run({ op: "sketch_copy", sketch: 1, id: 4, copies: [5, 6], offset: 36 });
+    const ks = t.item(4).constraints;
+    assert.deepStrictEqual([ks[1].expr, ks[1].refs.map((r) => r.curve), ks[2].expr, ks[2].refs.map((r) => r.curve)], ["=plate_r", [5, 5], "=hole_d", [6]]);
+    const rev = t.revision();
+    t.run({ op: "params", set: { hole_d: 18 } });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual([3, 6].map((n) => near(t.item(n).shape.r, 9)), [true, true]);
+    t.free();
+}
+
+// Copy to plane and the source's plane expression: an offset the command gives drops it (the
+// copy sits where it was asked to), one it leaves out keeps it, a mode that reads no offset
+// drops it; an expression the command gives is the copy's.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { h: 5 } });
+    t.run({ op: "add", id: 9, kind: "line", plane: "top", shape: { x0: 0, y0: 0, x1: 4, y1: 0 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 5 });
+    t.run({ op: "set", id: 1, exprs: { offset: "=h" } });
+    t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 0, cy: 0, r: 3 } });
+    assert.strictEqual(t.node("i1_frame").offset, "=h");
+    t.run({ op: "sketch_copy", sketch: 1, id: 3, copies: [4], offset: 36 });
+    assert.deepStrictEqual([t.item(3).offset, t.item(3).exprs?.offset], [36, undefined]);
+    assert.deepStrictEqual(t.node("i3_frame"), { id: "i3_frame", kind: "frame.offset", base: "xy", offset: 36 });
+    t.run({ op: "sketch_copy", sketch: 1, id: 5, copies: [6], base: "front" });
+    assert.deepStrictEqual([t.item(5).offset, t.item(5).exprs?.offset, t.node("i5_frame").offset], [5, "=h", "=h"]);
+    t.run({ op: "sketch_copy", sketch: 1, id: 7, copies: [8], mode: "angle", hinge: 9, tilt: 30 });
+    assert.strictEqual(t.item(7).exprs?.offset, undefined);
+    t.run({ op: "sketch_copy", sketch: 1, id: 10, copies: [11], offset: 25, exprs: { offset: "=h * 5" } });
+    assert.deepStrictEqual([t.item(10).offset, t.item(10).exprs, t.node("i10_frame").offset], [25, { offset: "=h * 5" }, "=h * 5"]);
+    t.run({ op: "params", set: { h: 6 }, values: [{ id: 10, key: "offset", value: 30 }, { id: 1, key: "offset", value: 6 }, { id: 5, key: "offset", value: 6 }] });
+    assert.strictEqual(t.item(10).offset, 30);
+    wasm[K + "document_evaluate"](t.doc, false);
+    assert.ok(close(JSON.parse(wasm[K + "document_value"](t.doc, "i10_frame")).slice(0, 3), [0, 0, 30], 1e-12), wasm[K + "document_value"](t.doc, "i10_frame"));
+    refused(t, { op: "sketch_copy", sketch: 1, id: 12, copies: [13], offset: 25, exprs: { offset: "=ghost" } }, /^sketch_copy: `ghost` is not a parameter$/);
+    t.free();
+}
+
+// A duplicated sketch keeps the records' expressions: one change re-solves both.
+{
+    const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
+    t.run({ op: "duplicate", ids: [1], copies: [4, 5, 6] });
+    assert.strictEqual(t.item(4).constraints[2].expr, "=hole_d");
+    t.run({ op: "params", set: { hole_d: 18 } });
+    assert.deepStrictEqual([3, 6].map((n) => near(t.item(n).shape.r, 9)), [true, true]);
+    t.free();
+}
+
+// A sketch pattern's and a mirror's copies follow the source's dimension through the records
+// the session made (no `expr` of their own); the pattern's angle record takes one too.
+{
+    const t = plateDoc({ hole_d: 22, step: 60 }, { 3: "=hole_d" });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8, 9, 10] });
+    const holes = [3, ...t.model.items().filter((it) => it.kind === "circle" && it.id !== 3).map((it) => it.id)];
+    assert.strictEqual(holes.length, 6);
+    assert.deepStrictEqual(t.item(1).constraints.filter((k) => k.expr !== undefined).map((k) => k.id), [3]);
+    const rev = t.revision();
+    t.run({ op: "params", set: { hole_d: 18 } });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual(holes.map((n) => near(t.item(n).shape.r, 9)), holes.map(() => true), JSON.stringify(holes.map((n) => t.item(n).shape)));
+    // The pattern's angle: linked to `step`, 60 -> 50 re-spaces the copies.
+    const angle = t.item(1).constraints.find((k) => k.kind === "angle");
+    t.run({ op: "edit", items: [{ id: 1, constraints: t.item(1).constraints.map((k) => (k.id === angle.id ? { ...k, expr: "=step" } : k)) }] });
+    // The plate leaves the holes free to turn about the centre: the steps between them, from
+    // the source on, are what the angle holds.
+    const steps = () => {
+        const at = holes.map((n) => Math.atan2(t.item(n).shape.cy, t.item(n).shape.cx) * 180 / Math.PI);
+        return at.map((a) => Math.round(((a - at[0]) % 360 + 360) % 360 * 1e6) / 1e6).sort((x, y) => x - y);
+    };
+    assert.deepStrictEqual(steps(), [0, 60, 120, 180, 240, 300]);
+    t.run({ op: "params", set: { step: 50 } });
+    assert.deepStrictEqual(steps(), [0, 50, 100, 150, 200, 250]);
+    t.free();
+    // A mirror about a line.
+    const m = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
+    m.run({ op: "add", id: 4, kind: "line", plane: 1, shape: { x0: 0, y0: -50, x1: 0, y1: 50 } });
+    m.run({ op: "sketch_mirror", sketch: 1, ids: [3], line: 4, copies: [5] });
+    m.run({ op: "params", set: { hole_d: 18 } });
+    assert.deepStrictEqual([3, 5].map((n) => near(m.item(n).shape.r, 9)), [true, true], JSON.stringify([3, 5].map((n) => m.item(n).shape)));
+    m.free();
+}
 console.log("forge-commands: ok");

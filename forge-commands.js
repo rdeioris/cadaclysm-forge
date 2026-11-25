@@ -2741,10 +2741,13 @@ function curvesOnSketch(d, s) {
 /// `plane` the copy, every other field kept (shape, construction, hidden) -- except that
 /// the copy of a hidden sketch (one a body consumed) is shown, its curves too. The records are
 /// the source's, ids kept, each ref's curve remapped; one naming a curve not copied, or a
-/// spot the copy lacks, goes (`pruneConstraints`). An item of a kind the page does not
+/// spot the copy lacks, goes (`pruneConstraints`); a record's `expr` is kept. With `frame`,
+/// the source's plane expressions (`offset`, `tilt`) go where the command gave that field
+/// (`given`) or the copy's mode no longer reads it; then `exprs` (the command's) over them,
+/// a null taking one off. An item of a kind the page does not
 /// draw is not copied: `skipped` counts those (its id is taken all the same). `{ map:
 /// source curve -> copy, skipped }`.
-function copySketch(d, op, src, id, ids, frame) {
+function copySketch(d, op, src, id, ids, frame, given = [], exprs = undefined) {
     const s = readItem(d, src);
     const curves = curvesOnSketch(d, src);
     if (ids.length < curves.length) fail(`${op}: fewer \`copies\` ids than curves on #${src}`);
@@ -2756,7 +2759,14 @@ function copySketch(d, op, src, id, ids, frame) {
     const show = s.hidden === true;
     const c = { ...s, id, name: d.nameFor("sketch") };
     if (show) c.hidden = false;
-    if (frame) setPlane(c, frame);
+    if (frame) {
+        setPlane(c, frame);
+        const reads = MODE_FIELDS[c.mode] ?? [];
+        const drop = Object.keys(DIRECT.sketch).filter((k) => given.includes(k) || !reads.includes(k));
+        c.exprs = mergeExprs(c.exprs, Object.fromEntries(drop.map((k) => [k, null])));
+    }
+    if (exprs !== undefined) c.exprs = mergeExprs(c.exprs, exprs);
+    if (c.exprs === undefined) delete c.exprs;
     const map = new Map();
     let skipped = 0;
     curves.forEach((cv, k) => {
@@ -3202,7 +3212,10 @@ function build(model, cmd, env, broken) {
             const n = cmdId(cmd, "id", op);
             const plane = copyPlane(readItem(d, s), cmd);
             if (plane.mode === "face" && !isMap(plane.face)) fail("sketch_copy: a face plane needs a face");
-            d.skipped = copySketch(d, op, s, n, idsOf(get(cmd, "copies")), plane).skipped;
+            const given = PLANE_FIELDS.filter((k) => get(cmd, k) !== undefined);
+            const exprs = isMap(get(cmd, "exprs")) ? cmd.exprs : undefined;
+            if (exprs) knownNames(d, op, Object.values(exprs));
+            d.skipped = copySketch(d, op, s, n, idsOf(get(cmd, "copies")), plane, given, exprs).skipped;
             break;
         }
         case "duplicate":
