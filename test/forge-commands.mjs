@@ -14,7 +14,7 @@ import { buildModel, freeModel, solveModel, writeBack, addConstraint, removeCons
 import { isBody } from "../forge-model.js";
 import { docPicks } from "../forge-picks.js";
 import { readFileSync } from "node:fs";
-import { renameIn, evaluate } from "../forge-exprs.js";
+import { renameIn, evalAll } from "../forge-exprs.js";
 
 const wasm = await loadWasm();
 const K = "cadaclysm_blacksmith_";
@@ -2214,9 +2214,9 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     t.run({ op: "set", id: 4, name: "Arm tube", exprs: { "dims.0": "=tube_r" } });
     // The numbers the expressions give are the ones typed.
     const exprsOf = () => [1, 2, 3, 4].flatMap((n) => Object.entries(t.item(n).exprs ?? {}).map(([key, expr]) => ({ n, key, expr })));
-    const now = evaluate(wasm, UNITS, params, exprsOf().map((r) => r.expr)).map((r) => r.value);
+    const now = evalAll(wasm, t.doc, exprsOf().map((r) => r.expr)).map((r) => r.value);
     assert.deepStrictEqual(now, [33.5, 19.25, 275, 10]);
-    const [blade] = evaluate(wasm, UNITS, params, ["=-min(atan(pitch / (2 * pi * r)), 34)"]);
+    const [blade] = evalAll(wasm, t.doc, ["=-min(atan(pitch / (2 * pi * r)), 34)"]);
     assert.ok(Math.abs(blade.value - -22.46) < 0.01, JSON.stringify(blade));
     const frame = () => {
         wasm[K + "document_evaluate"](t.doc, false);
@@ -2227,7 +2227,7 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     // arm_r 320: one commit, the mount 45 along X.
     const next = { ...params, arm_r: 320 };
     const rows = exprsOf();
-    const got = evaluate(wasm, UNITS, next, rows.map((r) => r.expr));
+    const got = evalAll(wasm, t.doc, rows.map((r) => r.expr), { arm_r: next.arm_r });
     const values = rows.map((r, k) => ({ id: r.n, key: r.key, value: got[k].value })).filter((r, k) => Math.abs(got[k].value - now[k]) > 1e-12);
     assert.deepStrictEqual(values, [{ id: 3, key: "X", value: 320 }]);
     const rev = t.revision();

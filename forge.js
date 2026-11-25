@@ -35,7 +35,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
     return `cadaclysm ${b.version} · ${b.branch} ${b.commit} · ${b.time.replace("T", " ").replace(/Z$/, " UTC")}`;
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
-import { parseTyped, badName, references, renameIn, evaluate as evaluateExprs } from "./forge-exprs.js";
+import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor } from "./forge-exprs.js";
 import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, staleDimensions } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
@@ -3669,8 +3669,8 @@ const round = (v) => Math.round(v * 1000) / 1000;
 // A field holding an expression shows its value, marked ƒx (`.row.expr`, the text in the
 // row's tooltip); focus shows the expression; Enter or blur keeps what is typed, Esc puts
 // back what the field held at focus. A text that does not evaluate is kept, marked invalid,
-// and the kernel's words go to the status line; nothing is changed. Values come from a
-// scratch document holding only the parameters (`evaluate`), cached per parameters and text.
+// and the kernel's words go to the status line; nothing is changed. Values come from the
+// document itself (`document_eval`, `evalOn`), cached per parameters and text.
 let exprCache = { params: null, texts: new Map() };
 const docParams = () => wasm.cadaclysm_blacksmith_document_params(doc);
 // `text`'s value under the document's parameters (and `extra` ones): { value } or { error }.
@@ -3680,7 +3680,7 @@ function evalText(text, extra) {
     const key = extra ? `${JSON.stringify(extra)}\n${text}` : text;
     let r = exprCache.texts.get(key);
     if (!r) {
-        r = evaluateExprs(wasm, UNITS, { ...JSON.parse(at), ...extra }, [text])[0];
+        r = evalOn(wasm, doc, text, extra);
         exprCache.texts.set(key, r);
     }
     return r;
@@ -3823,7 +3823,7 @@ function renderParams(force = false) {
     paramsShown = text;
     const params = JSON.parse(text);
     const names = Object.keys(params);
-    const values = names.length ? evaluateExprs(wasm, UNITS, params, names.map((n) => `=${n}`)) : [];
+    const values = evalAll(wasm, doc, names.map((n) => `=${n}`));
     paramsRowsEl.replaceChildren(...names.map((name, k) => {
         const row = document.createElement("div");
         row.className = "param-row";
@@ -3891,7 +3891,7 @@ function recomputeFor(next) {
     const at = [];
     for (const c of curves) if (!c.local) for (const [key, expr] of exprEntries(c)) if (typeof expr === "string") at.push({ c, key, expr });
     if (!at.length) return { values: [] };
-    const got = evaluateExprs(wasm, UNITS, next, at.map((r) => r.expr));
+    const got = evalAll(wasm, doc, at.map((r) => r.expr), overridesFor(JSON.parse(docParams()), next));
     const values = [];
     for (let k = 0; k < at.length; k++) {
         const { c, key } = at[k];
@@ -3931,7 +3931,7 @@ function setParam(name, text, el) {
     const v = t.number !== undefined ? t.number : t.expr;
     if (v === params[name]) { el.removeAttribute("aria-invalid"); return; }
     const next = { ...params, [name]: v };
-    const own = evaluateExprs(wasm, UNITS, next, [`=${name}`])[0];
+    const own = evalOn(wasm, doc, `=${name}`, overridesFor(params, next));
     if (own.error !== undefined) { refuseCell(el, `${name}: ${own.error}`); return; }
     const r = recomputeFor(next);
     if (r.error !== undefined) { refuseCell(el, r.error); return; }
@@ -3990,7 +3990,7 @@ function deleteParam(name) {
 // Every user of `name` given its value, and `name` removed: one commit.
 function replaceParam(name) {
     const params = JSON.parse(docParams());
-    const own = evaluateExprs(wasm, UNITS, params, [`=${name}`])[0];
+    const own = evalOn(wasm, doc, `=${name}`);
     if (own.error !== undefined) { say(`${name}: ${own.error}`, true); return; }
     const { fields, others } = usersOf(name, params);
     const set = {};

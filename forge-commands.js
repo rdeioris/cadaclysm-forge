@@ -238,7 +238,7 @@ import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
 import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue } from "./forge-constraints.js";
-import { references, evaluate } from "./forge-exprs.js";
+import { references, evalAll, overridesFor } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
 
 /// How close the pieces of a curve must meet (the page's `LOOP_TOLERANCE`).
@@ -2058,15 +2058,16 @@ function dimensionLinks(d, pick) {
     return out;
 }
 
-/// The dimension expressions evaluated with the parameters `params` (one evaluation for
-/// all), and each sketch where one now gives another value set and solved
+/// The dimension expressions evaluated on the document with the parameters `params` (what
+/// differs from the document's laid over them: `document_eval`), and each sketch where one now gives another value set and solved
 /// (`solveDimensions`): its moved curves and its records written. An expression that does
 /// not evaluate refuses with "<label>: <error>"; a sketch that does not solve with
 /// "<label> = <value as shown>: <why>".
 function resolveSketches(d, params, pick) {
     const links = dimensionLinks(d, pick);
     if (!links.length) return;
-    const got = evaluate(d.kernel, UNITS, params, links.map((l) => l.k.expr));
+    const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+    const got = evalAll(d.kernel, d.doc, links.map((l) => l.k.expr), overridesFor(now, params));
     const changes = new Map();   // sketch id -> { c, values: record id -> stored value }
     links.forEach(({ c, k }, i) => {
         if (got[i].error !== undefined) fail(`${dimLabel(c, k)}: ${got[i].error}`);
@@ -2102,8 +2103,7 @@ export function staleDimensions(model) {
     const d = new Draft(model);
     const links = dimensionLinks(d, null);
     if (!links.length) return [];
-    const params = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
-    const got = evaluate(d.kernel, UNITS, params, links.map((l) => l.k.expr));
+    const got = evalAll(d.kernel, d.doc, links.map((l) => l.k.expr));
     const out = [];
     links.forEach(({ c, k }, i) => {
         const value = num(k.value), label = dimLabel(c, k);

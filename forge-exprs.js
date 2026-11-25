@@ -1,8 +1,9 @@
 // forge-exprs.js
 // The text of an expression field: what a typed field holds (a number, an expression, or
 // `name = expr`, which makes a parameter), the parameter names an expression refers to, a
-// parameter's rename in an expression, and the names a parameter cannot take. No DOM: the
-// page and the node tests share it.
+// parameter's rename in an expression, the names a parameter cannot take, a text's value on
+// the document (`document_eval`), and references to bodies shown by their page names. No
+// DOM: the page and the node tests share it.
 //
 // The lexer mirrors the blacksmith document's (`crates/cadaclysm-blacksmith-document/src/
 // expr.rs`, `lex`): numbers with an exponent and a unit written after them, identifiers
@@ -90,6 +91,7 @@ function referenceTokens(text) {
         const prev = toks[i - 1], next = toks[i + 1];
         if (prev?.t === "op" && prev.s === ".") return false;
         if (next?.t === "op" && (next.s === "(" || next.s === ":")) return false;
+        k.head = next?.t === "op" && next.s === ".";   // a path's head: a node
         return !WORDS.keywords.includes(k.s) && !WORDS.units.includes(k.s) && !WORDS.functions.includes(k.s);
     });
 }
@@ -120,14 +122,16 @@ export function references(expr) {
     return out;
 }
 
-/// `expr` with every reference to `from` replaced by `to`; the rest of its text as it was.
+/// `expr` with every reference to parameter `from` replaced by `to`; the rest of its text as
+/// it was. A name followed by `.` is a path's head, which is always a node (the kernel's
+/// `expr::deps`): it stays, as the kernel's `param_rename` leaves it.
 export function renameIn(expr, from, to) {
     const s = String(expr ?? "");
     const lead = s.startsWith("=") ? 1 : 0;
     const text = s.slice(lead);
     let out = "", at = 0;
     for (const k of referenceTokens(text)) {
-        if (k.s !== from) continue;
+        if (k.s !== from || k.head) continue;
         out += text.slice(at, k.at) + to;
         at = k.end;
     }
@@ -151,55 +155,141 @@ export function badName(name, taken = []) {
 
 const K = "cadaclysm_blacksmith_";
 
-/// A kernel refusal in its own words: the export's `<what>: ` and a value node's
-/// `<id>: `value`: ` taken off.
+//// A kernel refusal in its own words: the export's `<what>: ` taken off.
 function message(e) {
-    return String(e?.message ?? e).replace(/^document_[a-z_]+: /, "").replace(/^__forge_expr_\d+: /, "").replace(/^`value`:? /, "");
+    return String(e?.message ?? e).replace(/^document_[a-z_]+: /, "");
 }
 
-/// The values of `texts` under `params` (`{ name: literal or "=expr" }`), in `units`:
-/// `[{ value: number } | { error: string }]`, one per text -- a length in `units`, an angle
-/// in degrees, as the kernel gives them. Every text is a `value` node of a scratch document
-/// holding only the parameters, added one by one (the kernel refuses a text it cannot read
-/// or that names nothing at `apply`), then one evaluate answers them all. Parameters the
-/// kernel refuses (a cycle, a name it does not know) give every text that message.
-export function evaluate(kernel, units, params, texts) {
-    const doc = kernel[K + "document_new"](units);
+/// `text` (an expression, its `=` optional, or a number) evaluated on document `doc` as it is
+/// (`document_eval`): its parameters from their literals with `overrides` (`{ name: literal,
+/// "=expr", or null to take one away }`) laid over them, a node read as the last evaluate
+/// left it, and only while it is current. `{ value: number }` -- a length in the document's
+/// units, an angle in degrees -- or `{ error }` in the kernel's words. Changes nothing.
+export function evalOn(kernel, doc, text, overrides) {
+    const params = overrides && Object.keys(overrides).length ? JSON.stringify(overrides) : undefined;
+    let v;
     try {
-        const apply = (op) => kernel[K + "document_apply"](doc, JSON.stringify(op), undefined);
-        const ops = Object.entries(params ?? {}).map(([name, value]) => ({ op: "param", name, value }));
-        if (ops.length) {
-            try {
-                apply({ op: "batch", ops });
-            } catch (e) {
-                const error = message(e);
-                return texts.map(() => ({ error }));
+        v = JSON.parse(kernel[K + "document_eval"](doc, String(text), params));
+    } catch (e) {
+        return { error: message(e) };
+    }
+    return typeof v === "number" && Number.isFinite(v) ? { value: v } : { error: `not a number: ${JSON.stringify(v)}` };
+}
+
+/// The overrides that turn parameters `now` into `next` (both `{ name: literal or "=expr" }`):
+/// each name whose literal differs, and each name `next` lacks as null.
+export function overridesFor(now, next) {
+    const out = {};
+    for (const [name, v] of Object.entries(next ?? {})) if (JSON.stringify(now?.[name]) !== JSON.stringify(v)) out[name] = v;
+    for (const name of Object.keys(now ?? {})) if (!Object.hasOwn(next ?? {}, name)) out[name] = null;
+    return out;
+}
+
+/// `evalOn` for each of `texts`: one result per text, in order.
+export function evalAll(kernel, doc, texts, overrides) {
+    return texts.map((text) => evalOn(kernel, doc, text, overrides));
+}
+
+/// The path heads of `text` (no leading `=`): the names followed by `.`, each a node.
+function pathHeads(text) {
+    return referenceTokens(text).filter((k) => k.head);
+}
+
+/// Whether `expr` reads geometry: a path into a node (`i3.max.z`), or a parameter of `params`
+/// (`{ name: literal or "=expr" }`) whose expression does, however deep.
+export function readsGeometry(expr, params = {}, seen = new Set()) {
+    if (typeof expr !== "string") return false;
+    const text = body(expr);
+    if (pathHeads(text).length) return true;
+    for (const name of references(expr)) {
+        if (seen.has(name) || !Object.hasOwn(params ?? {}, name)) continue;
+        seen.add(name);
+        if (readsGeometry(params[name], params, seen)) return true;
+    }
+    return false;
+}
+
+/// What a body offers a path: `min`, `max`, `centroid` (each a point).
+const BODY_PATHS = ["min", "max", "centroid"];
+
+/// `names` (`{ id: name }` or a Map) as a Map of number -> name.
+const namesMap = (names) => (names instanceof Map ? new Map([...names].map(([k, v]) => [Number(k), String(v)])) : new Map(Object.entries(names ?? {}).map(([k, v]) => [Number(k), String(v)])));
+
+/// `expr` as a field shows it: each path head `i<n>` followed by `.min`, `.max` or
+/// `.centroid` written as body `n`'s page name (`names`: id -> name), where that name is one
+/// body's only. Anything else -- a bare `i<n>`, a name two bodies share, text in quotes --
+/// keeps the id.
+export function toShown(expr, names) {
+    const s = String(expr ?? "");
+    const lead = s.startsWith("=") ? 1 : 0;
+    const text = s.slice(lead);
+    const map = namesMap(names);
+    const count = new Map();
+    for (const v of map.values()) count.set(v, (count.get(v) ?? 0) + 1);
+    const toks = lex(text);
+    let out = "", at = 0;
+    toks.forEach((k, i) => {
+        const m = /^i(\d+)$/.exec(k.s);
+        if (k.t !== "id" || !m || toks[i - 1]?.s === ".") return;
+        if (toks[i + 1]?.s !== "." || !BODY_PATHS.includes(toks[i + 2]?.s)) return;
+        const name = map.get(Number(m[1]));
+        if (name === undefined || count.get(name) !== 1) return;
+        out += text.slice(at, k.at) + name;
+        at = k.end;
+    });
+    return s.slice(0, lead) + out + text.slice(at);
+}
+
+/// A field's text as typed or shown, back to what is stored: `{ text }`, each body name
+/// (`names`: id -> name; the longest first) followed by `.min`, `.max` or `.centroid`, at a
+/// token boundary and outside quotes, written as its id `i<n>`; or `{ error }` where the name
+/// is two bodies'. An id is taken as it is.
+export function fromShown(typed, names) {
+    const s = String(typed ?? "");
+    const map = namesMap(names);
+    const ids = new Map();   // name -> [ids]
+    for (const [id, name] of map) if (name) ids.set(name, [...(ids.get(name) ?? []), id]);
+    const byLength = [...ids.keys()].sort((a, b) => b.length - a.length);
+    let out = "", i = 0;
+    while (i < s.length) {
+        const ch = s[i];
+        if (ch === "\"" || ch === "'") {
+            let j = i + 1;
+            while (j < s.length && s[j] !== ch) j += s[j] === "\\" ? 2 : 1;
+            j = Math.min(j + 1, s.length);
+            out += s.slice(i, j);
+            i = j;
+            continue;
+        }
+        const boundary = i === 0 || !(isWord(s[i - 1]) || s[i - 1] === ".");
+        let hit = null;
+        if (boundary) {
+            for (const name of byLength) {
+                if (!s.startsWith(name, i)) continue;
+                const rest = /^\.(min|max|centroid)(?![A-Za-z0-9_])/.exec(s.slice(i + name.length));
+                if (rest) { hit = name; break; }
             }
         }
-        const out = texts.map((text, k) => {
-            try {
-                apply({ op: "add", node: { id: `__forge_expr_${k}`, kind: "value", value: text } });
-                return undefined;
-            } catch (e) {
-                return { error: message(e) };
-            }
-        });
-        if (!texts.length) return out;
-        const statuses = JSON.parse(kernel[K + "document_evaluate"](doc, false));
-        return out.map((r, k) => {
-            if (r) return r;
-            const id = `__forge_expr_${k}`;
-            const st = statuses.find((s) => s.id === id);
-            if (st && st.state !== "ok") return { error: message(st.error ?? st.state) };
-            let v;
-            try {
-                v = JSON.parse(kernel[K + "document_value"](doc, id));
-            } catch (e) {
-                return { error: message(e) };
-            }
-            return typeof v === "number" && Number.isFinite(v) ? { value: v } : { error: `not a number: ${JSON.stringify(v)}` };
-        });
-    } finally {
-        kernel[K + "document_free"](doc);
+        if (hit === null) {
+            out += ch;
+            i++;
+            continue;
+        }
+        const of = ids.get(hit);
+        if (of.length > 1) return { error: `\`${hit}\` names two bodies: Alt-click the one you mean` };
+        out += `i${of[0]}`;
+        i += hit.length;
     }
+    return { text: out };
+}
+
+/// A kernel message with its node ids as page names (`names`: id -> name): `i<n>` as body
+/// `n`'s name, a helper `i<n>_<role>` as "<name> (<role>)"; an id no item has stays.
+export function namesIn(text, names) {
+    const map = namesMap(names);
+    return String(text ?? "").replace(/(?<![A-Za-z0-9_])i(\d+)(?:_([A-Za-z0-9_]+))?(?![A-Za-z0-9_])/g, (all, n, role) => {
+        const name = map.get(Number(n));
+        if (name === undefined) return all;
+        return role ? `${name} (${role})` : name;
+    });
 }
