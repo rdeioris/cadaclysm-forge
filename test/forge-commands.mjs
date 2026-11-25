@@ -1983,4 +1983,103 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     t.free();
 }
 
+// Expressions in direct node fields: an item's `exprs` (`{ key: "=text" }`, forge-exprs.js)
+// written into the one node field its page field is, so the file is parametric for every
+// reader; the page reads its numbers as before, `exprs` back off the head's meta, and the
+// document builds the same geometry as from the numbers. A body's X / Y / Z is its plane's
+// point plus its place's offset: the node holds `=(text) - k`, k that point's component.
+{
+    const params = (t, ps) => t.raw({ op: "batch", ops: Object.entries(ps).map(([name, value]) => ({ op: "param", name, value })) });
+    const pageItem = (t, n) => pageItems(t.model).find((c) => c.id === n);
+    const at = (nd, path) => path.reduce((v, k) => v?.[k], nd);
+    const valueOf = (t, id) => {
+        wasm[K + "document_evaluate"](t.doc, false);
+        return JSON.parse(wasm[K + "document_value"](t.doc, id));
+    };
+    // `setup` run, parameters `ps` added, item `n` given `exprs`: the item's numbers kept,
+    // its `exprs` read back, each `[node, path, text]` holding the text, and `geometry` (a
+    // node's solid, or a frame's value) as the numbers built it. Returns the document.
+    function direct(setup, ps, n, exprs, fields, geometry = [`i${n}`]) {
+        const t = fresh();
+        for (const cmd of setup) t.run(cmd);
+        const before = pageItem(t, n);
+        const was = geometry.map((id) => (id.endsWith("_frame") ? valueOf(t, id) : solidNow(t, id)));
+        params(t, ps);
+        t.run({ op: "set", id: n, exprs });
+        const after = pageItem(t, n);
+        assert.deepStrictEqual(after.exprs, exprs);
+        const { exprs: _, ...rest } = after;
+        assert.ok(close(rest, before, 1e-12), `#${n}: ${JSON.stringify(rest)} != ${JSON.stringify(before)}`);
+        for (const [id, path, text] of fields) assert.strictEqual(at(t.node(id), path), text, `${id}.${path.join(".")}`);
+        geometry.forEach((id, k) => {
+            const now = id.endsWith("_frame") ? valueOf(t, id) : solidNow(t, id);
+            assert.ok(close(now, was[k], 1e-9), `${id}: ${JSON.stringify(now)} != ${JSON.stringify(was[k])}`);
+        });
+        // A fresh model off the same document reads the same item.
+        assert.deepStrictEqual(pageItems(new Model(wasm, t.doc)).find((c) => c.id === n), after);
+        return t;
+    }
+    // Quick solids: their dims.
+    direct([{ op: "primitive", id: 1, kind: "cylinder", plane: "top", dims: [3, 7] }], { r0: 3, h0: "=r0 * 2 + 1" }, 1,
+        { "dims.0": "=r0", "dims.1": "=h0" }, [["i1", ["r"], "=r0"], ["i1", ["h"], "=h0"]]).free();
+    direct([{ op: "primitive", id: 1, kind: "box", plane: "top", dims: [4, 6, 8] }], { a: 4, b: 6 }, 1,
+        { "dims.0": "=a", "dims.1": "=b", "dims.2": "=a + b - 2" }, [["i1", ["x"], "=a"], ["i1", ["y"], "=b"], ["i1", ["z"], "=a + b - 2"]]).free();
+    // A pipe's radius and wall.
+    direct([{ op: "add", id: 1, kind: "line", plane: "front", shape: { x0: 0, y0: 0, x1: 0, y1: 20 } }, { op: "pipe", id: 2, path: 1, dims: [1, 0.5] }],
+        { pr: 1, pw: "=pr / 2" }, 2, { "dims.0": "=pr", "dims.1": "=pw" }, [["i2", ["radius"], "=pr"], ["i2", ["thickness"], "=pw"]]).free();
+    // An extrusion's height and taper.
+    const profile = [{ op: "add", id: 1, kind: "rect", plane: "top", shape: { x0: 0, y0: 0, x1: 10, y1: 6 } }, { op: "surface", id: 2, loops: [[1]], plane: "top" }];
+    direct([...profile, { op: "solid", id: 3, from: 2, height: 8 }, { op: "set", id: 3, taper: 3 }], { hh: 8, tp: 3 }, 3,
+        { height: "=hh", taper: "=tp" }, [["i3", ["distance"], "=hh"], ["i3", ["taper"], "=tp"]]).free();
+    // A revolution's angle.
+    direct([{ op: "add", id: 1, kind: "rect", plane: "front", shape: { x0: 20, y0: 0, x1: 24, y1: 4 } }, { op: "sweep", id: 2, source: 1, kind: "revolution", axis: [[0, 0], [0, 1]], angle: 180 }],
+        { half: "=90 * 2" }, 2, { angle: "=half" }, [["i2", ["angle"], "=half"]]).free();
+    // A shell's and a thicken's thickness, a fillet's radius.
+    direct([{ op: "primitive", id: 1, kind: "box", plane: "top", dims: [20, 20, 20] }, { op: "shell", id: 2, source: 1, thickness: 1, open: [0] }],
+        { th: 1 }, 2, { thickness: "=th" }, [["i2", ["thickness"], "=th"]]).free();
+    direct([...profile, { op: "thicken", id: 3, source: 2, thickness: 2 }], { th: 2 }, 3, { thickness: "=th" }, [["i3", ["thickness"], "=th"]]).free();
+    direct([{ op: "primitive", id: 1, kind: "box", plane: "top", dims: [20, 20, 20] }, { op: "fillet", id: 2, source: 1, radius: 2 }, { op: "set", id: 2, edges: [0, 1] }],
+        { fr: 2 }, 2, { radius: "=fr" }, [["i2", ["radius"], "=fr"]]).free();
+    // A sketch's offset and tilt: its frame node's.
+    direct([{ op: "sketch", id: 1, mode: "offset", base: "top", offset: 5 }], { so: 5 }, 1, { offset: "=so" }, [["i1_frame", ["offset"], "=so"]], ["i1_frame"]).free();
+    direct([{ op: "add", id: 7, kind: "line", plane: "top", shape: { x0: 0, y0: 0, x1: 4, y1: 0 } }, { op: "sketch", id: 4, mode: "angle", hinge: 7, tilt: 30 }],
+        { tl: "=60 / 2" }, 4, { tilt: "=tl" }, [["i4_frame", ["tilt"], "=tl"]], ["i4_frame"]).free();
+    // A body's X / Y / Z and its turns, on an offset plane (its point's Z is 10, -10).
+    for (const off of [10, -10]) {
+        const t = direct([{ op: "sketch", id: 1, mode: "offset", base: "top", offset: off }, { op: "primitive", id: 2, kind: "box", plane: 1, dims: [4, 4, 4] },
+            { op: "set", id: 2, place: { offset: [5, -3, 2], turn: [0, 0, 30] } }], { x0: 5, z0: off + 2, tz: 30 }, 2,
+            { X: "=x0", Y: "=-3", Z: "=z0", "place.turn.2": "=tz" },
+            [["i2", ["by", 0], "=x0"], ["i2", ["by", 1], "=-3"], ["i2", ["by", 2], off > 0 ? "=(z0) - 10" : "=(z0) + 10"], ["i2", ["turn", 2], "=tz"]]);
+        assert.strictEqual(t.node("i2").kind, "solid.transform");
+        assert.strictEqual(t.node("i2").turn_in, "world");
+        // A set's `exprs` merges: null drops one key, a number goes back into the node.
+        t.run({ op: "set", id: 2, place: { offset: [7, -3, 2], turn: [0, 0, 30] }, exprs: { X: null } });
+        assert.deepStrictEqual(t.item(2).exprs, { Y: "=-3", Z: "=z0", "place.turn.2": "=tz" });
+        assert.deepStrictEqual([t.node("i2").by[0], t.item(2).place.offset[0]], [7, 7]);
+        // A move sets the place by numbers: the expressions it moves go.
+        t.run({ op: "move", ids: [2], pivot: [0, 0, 0], by: [0, 0, 1], turn: [0, 0, 0] });
+        assert.deepStrictEqual(t.item(2).exprs, { Y: "=-3", "place.turn.2": "=tz" });
+        assert.deepStrictEqual([t.node("i2").by[2], t.item(2).place.offset[2]], [3, 3]);
+        t.run({ op: "set", id: 2, exprs: { Y: null, "place.turn.2": null } });
+        assert.strictEqual(t.item(2).exprs, undefined);
+        assert.strictEqual(t.node("i2").meta.forge.exprs, undefined);
+        t.free();
+    }
+    // A pattern's count and angle (circular), count and spacing (along); its instances as
+    // the numbers made them.
+    const box1 = { op: "primitive", id: 1, kind: "box", plane: "top", dims: [4, 4, 4] };
+    direct([box1, { op: "set", id: 1, place: { offset: [20, 0, 0], turn: [0, 0, 0] } }, { op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", count: 4, angle: 270, instances: [3, 4, 5] }],
+        { n: 4, ang: "=90 * 3" }, 2, { count: "=n", angle: "=ang" }, [["i2_at", ["count"], "=n"], ["i2_at", ["angle"], "=ang"]], ["i3", "i4", "i5"]).free();
+    direct([box1, { op: "add", id: 6, kind: "line", plane: "top", shape: { x0: 0, y0: 0, x1: 60, y1: 0 } },
+        { op: "pattern", id: 2, sources: [1], type: "along", path: 6, count: 3, spacing: 10, instances: [3, 4] }],
+        { n: 3, sp: 10 }, 2, { count: "=n", spacing: "=sp" }, [["i2_at", ["count"], "=n"], ["i2_at", ["spacing"], "=sp"]], ["i3", "i4"]).free();
+    // A key with no direct field (a pattern's skip, a body's scale) rides in the meta only.
+    {
+        const t = direct([...profile, { op: "solid", id: 3, from: 2, height: 8 }], { s: 1 }, 3, { "transform.scale": "=s" }, []);
+        assert.ok(!JSON.stringify(t.nodes().filter((nd) => nd.id !== "i3")).includes("=s"));
+        assert.strictEqual(t.node("i3").meta.forge.exprs["transform.scale"], "=s");
+        t.free();
+    }
+}
+
 console.log("forge-commands: ok");

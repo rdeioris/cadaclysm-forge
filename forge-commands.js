@@ -885,6 +885,7 @@ const sketchClass = {
     },
     write(d, n, c, pending) {
         const frames = sketchFrame(d, n, c, pending);
+        applyExprs(d, frames, c);
         const held = frameParams(frames[frames.length - 1]);
         const head = headOf(n, "sketch", c);
         head.frame = helperId(n, "frame");
@@ -1411,6 +1412,7 @@ const patternClass = {
             pending.length = mark;
             return [standIn(n, c, "solid", e.message)];
         }
+        applyExprs(d, nodes, c);
         const head = nodes[nodes.length - 1];
         const byId = new Map(nodes.map((x) => [x.id, x]));
         const held = patternHeld((id) => byId.get(id), n, head);
@@ -1856,6 +1858,92 @@ function bodyNodes(d, n, c, pending) {
     return [...pre, ...chain];
 }
 
+// ---------------------------------------------------------------------------------
+// Expressions: page fields typed as expressions (forge-exprs.js). An item's `exprs`
+// (`{ key: "=text" }`, the key a page field's path: "height", "dims.1", "place.turn.2", and
+// X / Y / Z for a body's place in the world) rides in its head's `meta.forge` as any page
+// field. A direct field -- one page field that is exactly one node field -- also holds its
+// text in that node, so the document is parametric for every reader; its number still rides
+// in the meta (the node no longer gives it back), and the page works on numbers. Any other
+// key is forge-resolved: the page recomputes its number when a parameter changes.
+
+/// The node a body's place in the world is: its `placed` step (none while the place is the
+/// identity).
+const placedOf = (nodes) => nodes.find((nd) => nd.kind === "solid.transform" && nd.turn_in === "world");
+const verbOf = (nodes, kind) => nodes.find((nd) => (typeof kind === "string" ? nd.kind === kind : kind(nd.kind)));
+const fieldAt = (nd, ...path) => (nd ? [nd, path, 0] : undefined);
+const isExtrude = (k) => k.startsWith("solid.extrude") && k !== "solid.extrude_faces";
+
+/// X / Y / Z: the placed step's `by[i]`, less the plane's point (`worldPivotOf`), as the
+/// page's row is that point plus the place's offset. The place's turns: its `turn[i]`.
+const PLACE_KEYS = { X: 0, Y: 1, Z: 2 };
+const PLACE_DIRECT = {
+    ...Object.fromEntries(Object.entries(PLACE_KEYS).map(([key, i]) => [key, (nodes, c, d) => {
+        const nd = placedOf(nodes);
+        return nd ? [nd, ["by", i], worldPivotOf(d, c, headId(c.id))[i]] : undefined;
+    }])),
+    ...Object.fromEntries([0, 1, 2].map((i) => [`place.turn.${i}`, (nodes) => fieldAt(placedOf(nodes), "turn", i)])),
+};
+
+/// The direct fields by page kind: `(nodes, c, d) => [node, path, k]` (the node field
+/// holds `=(text) - k`; k is 0 but for X / Y / Z), or undefined where the item's nodes have
+/// no such field. A verb is found by its kind, as `bodyHeld` reads it. A coil's radius and
+/// wire are not direct (the wire is two node fields), nor are the verbs' other numbers.
+const helperOf = (nodes, c, role) => nodes.find((nd) => nd.id === helperId(c.id, role));
+const DIRECT = {
+    ...Object.fromEntries(Object.entries(QUICK).map(([kind, [, make]]) => {
+        const node = make([0, 0, 0]);
+        const fields = Object.keys(node).filter((x) => x !== "kind" && x !== "anchor");
+        return [kind, Object.fromEntries(fields.map((f, k) => [`dims.${k}`, (nodes) => fieldAt(verbOf(nodes, node.kind), f)]))];
+    })),
+    coil: { "dims.2": (nodes, c) => fieldAt(helperOf(nodes, c, "coil"), "pitch"), "dims.3": (nodes, c) => fieldAt(helperOf(nodes, c, "coil"), "turns") },
+    pipe: { "dims.0": (nodes) => fieldAt(verbOf(nodes, "solid.pipe"), "radius"), "dims.1": (nodes) => fieldAt(verbOf(nodes, "solid.pipe"), "thickness") },
+    solid: { height: (nodes) => fieldAt(verbOf(nodes, isExtrude), "distance"), taper: (nodes) => fieldAt(verbOf(nodes, isExtrude), "taper") },
+    revolution: { angle: (nodes) => fieldAt(verbOf(nodes, (k) => k.startsWith("solid.revolve")), "angle") },
+    shell: { thickness: (nodes) => fieldAt(verbOf(nodes, "solid.shell"), "thickness") },
+    thicken: { thickness: (nodes) => fieldAt(verbOf(nodes, "solid.thicken"), "thickness") },
+    fillet: { radius: (nodes) => fieldAt(verbOf(nodes, "solid.fillet"), "radius") ?? fieldAt(verbOf(nodes, "solid.chamfer"), "distance") },
+    sketch: { offset: (nodes) => fieldAt(verbOf(nodes, "frame.offset"), "offset"), tilt: (nodes) => fieldAt(verbOf(nodes, "frame.tilted"), "tilt") },
+    pattern: Object.fromEntries(["count", "angle", "spacing", "count1", "spacing1", "count2", "spacing2"].map((k) => [k, (nodes, c) => fieldAt(helperOf(nodes, c, "at"), k)])),
+};
+DIRECT.extrusion = DIRECT.solid;
+
+/// Item `c`'s direct expressions written into `nodes` (its class's, before its head's meta
+/// is filled, so the meta keeps the numbers): each node field that holds a number now holds
+/// its text. A key with no direct field, or a field the nodes lack, stays in the meta only.
+function applyExprs(d, nodes, c) {
+    if (!isMap(c.exprs)) return;
+    const body = classOf(c.kind) === "body";
+    for (const [key, text] of Object.entries(c.exprs)) {
+        if (typeof text !== "string" || !text.startsWith("=")) continue;
+        const to = get(get(DIRECT, c.kind), key) ?? (body ? get(PLACE_DIRECT, key) : undefined);
+        let target;
+        try {
+            target = to?.(nodes, c, d);
+        } catch {
+            target = undefined;   // a plane whose point cannot be had: forge-resolved
+        }
+        if (!target) continue;
+        const [nd, path, k] = target;
+        const last = path[path.length - 1];
+        const holder = path.slice(0, -1).reduce((v, p) => v?.[p], nd);
+        if (!holder || num(holder[last]) === undefined) continue;
+        holder[last] = k ? `=(${text.slice(1)}) ${k < 0 ? "+" : "-"} ${Math.abs(k)}` : text;
+    }
+}
+
+/// `exprs` with `patch`'s keys over it, a null one taken out; undefined when none is left
+/// (`patch` null: none).
+function mergeExprs(cur, patch) {
+    if (patch === null) return undefined;
+    const out = isMap(cur) ? { ...cur } : {};
+    if (isMap(patch)) for (const [k, v] of Object.entries(patch)) {
+        if (v === null || v === undefined) delete out[k];
+        else out[k] = clone(v);
+    }
+    return Object.keys(out).length ? out : undefined;
+}
+
 /// A made body (and a held one placed on the page): its nodes, its head's meta every page
 /// field the nodes do not give back.
 const bodyClass = {
@@ -1887,6 +1975,7 @@ const bodyClass = {
             pending.length = mark;
             return [standIn(n, c, bodyIsSheet(c) ? "sheet" : "solid", e.message)];
         }
+        applyExprs(d, nodes, c);
         const head = nodes[nodes.length - 1];
         if (typeof c.name === "string") head.name = c.name;
         if (c.hidden === true) head.hidden = true;
@@ -2350,6 +2439,13 @@ function moveBodies(d, cmd) {
         const place = placeOfBody(c) ?? noPlace();
         const pv = turning ? worldPivotOf(d, c, headId(n)) : [0, 0, 0];
         c.place = composeMove(place, pv, { pivot, by, q: turning ? q : [0, 0, 0, 1] });
+        // The place is numbers now: an expression on a value the move changed goes.
+        const drop = {};
+        for (let i = 0; i < 3; i++) {
+            if (c.place.offset[i] !== place.offset[i]) drop["XYZ"[i]] = null;
+            if (c.place.turn[i] !== place.turn[i]) drop[`place.turn.${i}`] = null;
+        }
+        if (isMap(c.exprs)) c.exprs = mergeExprs(c.exprs, drop);
         writeAny(d, n, c);
     }
 }
@@ -3019,7 +3115,8 @@ function build(model, cmd, env, broken) {
             const c = readItem(d, n);
             for (const [k, v] of Object.entries(cmd)) {
                 if (k === "op" || k === "id" || k === "sketchConstraints" || k === "sketchEdits" || RUNTIME_KEYS.includes(k)) continue;
-                c[k] = kept(v);
+                // `exprs` merges: a key set to null goes (a number typed over an expression).
+                c[k] = k === "exprs" ? mergeExprs(c.exprs, kept(v)) : kept(v);
             }
             dropAirfoil(c, cmd);
             writeAny(d, n, c);
