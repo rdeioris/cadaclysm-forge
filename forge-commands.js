@@ -238,7 +238,7 @@ import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
 import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue } from "./forge-constraints.js";
-import { references, evalAll, overridesFor } from "./forge-exprs.js";
+import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
 
 /// How close the pieces of a curve must meet (the page's `LOOP_TOLERANCE`).
@@ -500,6 +500,10 @@ export function trimmedCurves(kernel, curve, cutters, piece) {
 // ---------------------------------------------------------------------------------
 // The draft.
 
+/// The node fields a rename leaves to the forge: a node's meta and a sketch's records (the
+/// forge's own, rewritten from its items' fields); and what is never an expression.
+const RENAME_KEPT = ["id", "kind", "name", "meta", "forge_constraints"];
+
 /// The document as a command's ops leave it (see the header).
 export class Draft {
     constructor(model, env = {}, broken = new Map()) {
@@ -579,6 +583,51 @@ export class Draft {
     param(name, value) {
         this.ops.push({ op: "param", name, value });
         (this.paramsSet ??= {})[name] = value;
+    }
+
+    /// Parameter `from` renamed `to`: the kernel's `param_rename`, which rewrites every
+    /// reference in the nodes' expression fields, the parameters and the variants. The draft
+    /// mirrors it on its nodes (`renameIn` on every `=` text outside a node's meta and its
+    /// `forge_constraints`, which are the forge's own to rewrite) and its parameters, so the
+    /// command's reads after it see the new name.
+    renameParam(from, to) {
+        const params = this.params();
+        this.ops.push({ op: "param_rename", from, to });
+        const walk = (v, moved) => {
+            if (typeof v === "string") {
+                const r = v.startsWith("=") ? renameIn(v, from, to) : v;
+                if (r !== v) moved.at = true;
+                return r;
+            }
+            if (Array.isArray(v)) return v.map((x) => walk(x, moved));
+            if (isMap(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, moved)]));
+            return v;
+        };
+        for (const id of this.order) {
+            const nd = this.node(id);
+            if (!nd) continue;
+            const moved = { at: false };
+            const next = Object.fromEntries(Object.entries(nd).map(([k, v]) => [k, RENAME_KEPT.includes(k) ? v : walk(v, moved)]));
+            if (moved.at) this.over.set(id, next);
+        }
+        this.paramsSet ??= {};
+        for (const [name, v] of Object.entries(params)) {
+            const r = typeof v === "string" && v.startsWith("=") ? renameIn(v, from, to) : v;
+            if (name === from) this.paramsSet[to] = r;
+            else if (r !== v) this.paramsSet[name] = r;
+        }
+        this.paramsSet[from] = null;
+    }
+
+    /// The parameters as this command's ops so far leave them (`document_params` with what it
+    /// set laid over), and `set` (a command's map, a null taking one away) over those.
+    params(set = {}) {
+        const out = JSON.parse(call(this.kernel, "cadaclysm_blacksmith_document_params", this.doc));
+        for (const [name, v] of Object.entries({ ...this.paramsSet, ...set })) {
+            if (v === null) delete out[name];
+            else out[name] = v;
+        }
+        return out;
     }
 
     /// Node `id` as `node`, whose kind differs: removed, and added again at its place.
@@ -706,6 +755,60 @@ export class Draft {
 
     _picks(what) {
         return this.env?.picks ?? fail(`no geometry: ${what}`);
+    }
+}
+
+/// A delete of items `doomed` that a field or a parameter follows (an expression naming one
+/// of their nodes) is refused, naming the bodies and the followers ("Top plate is followed by
+/// Standoff height, gap"), unless the command's `replace` rows cover every follower: `{ id,
+/// key, value }` writes item `id`'s field `key` as the number `value` and drops its
+/// expression, `{ param, value }` sets the parameter to `value`; both before anything goes.
+function followersGo(d, cmd, doomed) {
+    const gone = new Set(doomed);
+    const hits = (text) => references(text).map(ownerOf).filter((n) => n !== undefined && gone.has(n));
+    const followed = new Set(), followers = [];
+    for (const it of d.model.items()) {
+        if (it.of !== undefined || gone.has(it.id) || !d.item(it.id)) continue;
+        const c = readItem(d, it.id);
+        for (const [key, text] of exprEntries(c)) {
+            const h = hits(text);
+            if (!h.length) continue;
+            h.forEach((n) => followed.add(n));
+            followers.push({ tag: `${it.id}|${key}`, label: fieldName(c, key) });
+        }
+    }
+    for (const [name, v] of Object.entries(d.params())) {
+        const h = typeof v === "string" ? hits(v) : [];
+        if (!h.length) continue;
+        h.forEach((n) => followed.add(n));
+        followers.push({ tag: `param|${name}`, label: name });
+    }
+    if (!followers.length) return;
+    const rows = orElse(get(cmd, "replace"), []);
+    if (!Array.isArray(rows)) fail("delete: `replace` is not a list");
+    const covered = new Set(rows.map((r) => (get(r, "param") !== undefined ? `param|${r.param}` : `${idOf(get(r, "id"))}|${get(r, "key")}`)));
+    const left = followers.filter((f) => !covered.has(f.tag));
+    if (left.length) {
+        const names = doomed.filter((n) => followed.has(n)).map((n) => nameText(readItem(d, n).name));
+        fail(`${names.join(", ")} is followed by ${left.map((f) => f.label).join(", ")}`);
+    }
+    for (const row of rows) {
+        const value = num(get(row, "value")) ?? fail("delete: a `replace` row without a number `value`");
+        if (get(row, "param") !== undefined) {
+            d.param(String(row.param), value);
+            continue;
+        }
+        const n = idOf(get(row, "id"));
+        if (n === undefined || !d.item(n) || gone.has(n)) fail(`delete: #${n ?? "?"} is not an item that stays`);
+        const key = String(get(row, "key"));
+        const c = readItem(d, n);
+        if (key.startsWith("dim:")) {
+            writeDimensionRow(d, n, c, Number(key.slice(4)), { expr: null });
+            continue;
+        }
+        setKey(d, c, key, value);
+        c.exprs = mergeExprs(c.exprs, { [key]: null });
+        writeAny(d, n, c);
     }
 }
 
@@ -1981,6 +2084,9 @@ function writeParams(d, cmd) {
     if (!isMap(set)) fail("params: `set` is not a map of parameters");
     const rows = orElse(get(cmd, "values"), []);
     if (!Array.isArray(rows)) fail("params: `values` is not a list");
+    const before = d.params();
+    const rename = get(cmd, "rename");
+    if (rename !== undefined) renameParam(d, rename, set);
     let pick = null;
     if (get(cmd, "sketches") !== undefined) {
         if (!Array.isArray(cmd.sketches)) fail("params: `sketches` is not a list");
@@ -2004,7 +2110,10 @@ function writeParams(d, cmd) {
             continue;
         }
         if (get(row, "value") !== undefined) setKey(d, c, key, num(row.value) ?? fail(`params: #${n} \`${key}\` is not a number`));
-        if (Object.hasOwn(row, "expr")) c.exprs = mergeExprs(c.exprs, { [key]: row.expr });
+        if (Object.hasOwn(row, "expr")) {
+            if (typeof row.expr === "string") checkFollows(d, "params", c, { [key]: row.expr }, d.params(set));
+            c.exprs = mergeExprs(c.exprs, { [key]: row.expr });
+        }
         // A pattern's instances follow its count: the ids a larger count takes, as `set`'s.
         if (isPattern(d.item(n)) && get(row, "instances") !== undefined) c.instances = idsOf(row.instances);
         writeAny(d, n, c);
@@ -2019,13 +2128,55 @@ function writeParams(d, cmd) {
         }
         if (users.size) fail(`${name} is used by ${[...users].join(", ")}`);
     }
-    const next = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
-    for (const [name, v] of Object.entries(set)) {
-        if (v === null) delete next[name];
-        else next[name] = kept(v);
+    const next = d.params(Object.fromEntries(Object.entries(set).map(([name, v]) => [name, v === null ? null : kept(v)])));
+    // A field whose parameters now reach a body it did not reach before: checked as if typed.
+    if (Object.keys(set).length) {
+        for (const it of d.model.items()) {
+            if (it.of !== undefined || !d.item(it.id)) continue;
+            const c = readItem(d, it.id);
+            for (const [key, text] of exprEntries(c)) {
+                if (typeof text !== "string" || JSON.stringify(geometryOf(text, next)) === JSON.stringify(geometryOf(text, before))) continue;
+                if (key.startsWith("dim:") || !isDirectKey(c, key)) noGeometry("params", fieldName(c, key), text, next);
+                cannotFollow(d, "params", c, text, next);
+            }
+        }
     }
     resolveSketches(d, next, pick);
     for (const name of gone) d.param(name, null);
+}
+
+/// `params`' `rename: { from, to }`: the kernel's `param_rename` (refused in its words, tried
+/// alone first), then the forge's own records -- every item's `exprs` and every sketch
+/// record's `expr` -- renamed with `renameIn` (which renames as the kernel does) and written in
+/// the same commit. A `set` of either name in the same command is refused.
+function renameParam(d, rename, set) {
+    const from = get(rename, "from"), to = get(rename, "to");
+    if (typeof from !== "string" || typeof to !== "string") fail("params: `rename` takes `from` and `to`, two names");
+    for (const name of [from, to]) if (Object.hasOwn(set, name)) fail(`params: a rename and a \`set\` of \`${name}\` in one command`);
+    const op = JSON.stringify({ op: "batch", ops: [...d.ops, { op: "param_rename", from, to }] });
+    try {
+        call(d.kernel, "cadaclysm_blacksmith_document_probe", d.doc, op, "[]");
+    } catch (e) {
+        fail(`params: ${e.message}`);
+    }
+    call(d.kernel, "cadaclysm_blacksmith_document_probe_end", d.doc);
+    d.renameParam(from, to);
+    for (const it of d.model.items()) {
+        if (it.of !== undefined || !d.item(it.id)) continue;
+        const c = readItem(d, it.id);
+        let moved = false;
+        const named = (e) => {
+            if (typeof e !== "string") return e;
+            const r = renameIn(e, from, to);
+            if (r !== e) moved = true;
+            return r;
+        };
+        if (isMap(c.exprs)) c.exprs = Object.fromEntries(Object.entries(c.exprs).map(([k, e]) => [k, named(e)]));
+        if (Array.isArray(c.constraints)) c.constraints = c.constraints.map((k) => (isMap(k) && typeof k.expr === "string" ? { ...k, expr: named(k.expr) } : k));
+        // A direct field reads back off its node, which the kernel renamed: its meta copy is stale.
+        const stored = d.node(headId(it.id))?.meta?.forge?.exprs;
+        if (moved || (isMap(stored) && !same(stored, c.exprs))) writeAny(d, it.id, c);
+    }
 }
 
 /// A `params` row `dim:<id>` on sketch `n` (its fields `c`): record `id`'s `expr` set, or
@@ -2124,11 +2275,7 @@ export function staleDimensions(model) {
 function knownNames(d, op, texts, set = {}) {
     const exprs = texts.filter((e) => typeof e === "string" && e.startsWith("="));
     if (!exprs.length) return;
-    const have = new Set(Object.keys(JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc))));
-    for (const [name, v] of Object.entries({ ...d.paramsSet, ...set })) {
-        if (v === null) have.delete(name);
-        else have.add(name);
-    }
+    const have = new Set(Object.keys(d.params(set)));
     for (const e of exprs) for (const name of references(e)) if (!have.has(name) && !d.has(name)) fail(`${op}: \`${name}\` is not a parameter`);
 }
 
@@ -2151,9 +2298,70 @@ function checkRecordExprs(d, op, n, c) {
         if (!DIMENSIONS.has(k.kind)) fail(`${op}: ${dimLabel(c, k)} is not a dimension: it takes no expression`);
         if (k.driving === false) fail(`${op}: ${dimLabel(c, k)} is driven: a driven dimension takes no expression`);
         if (typeof k.expr !== "string" || !k.expr.startsWith("=")) fail(`${op}: ${dimLabel(c, k)}: an expression begins with =`);
+        noGeometry(op, dimLabel(c, k), k.expr, d.params());
         texts.push(k.expr);
     }
     knownNames(d, op, texts);
+}
+
+/// A forge-resolved field (`label`) may not read geometry: refused naming the path.
+function noGeometry(op, label, text, params) {
+    const [path] = geometryOf(text, params);
+    if (path !== undefined) fail(`${op}: ${label} follows parameters, not a body (${path})`);
+}
+
+/// Whether `key` of item `c` is a direct field: one node field the document keeps live.
+export const isDirectKey = (c, key) => get(get(DIRECT, c.kind), key) !== undefined || (classOf(c.kind) === "body" && get(PLACE_DIRECT, key) !== undefined);
+
+/// The page's row labels of the quick solids' `dims` (forge.js `DIMS`).
+const DIM_LABELS = { box: ["width", "depth", "height"], cylinder: ["radius", "height"], sphere: ["radius"], cone: ["radius", "height"], pyramid: ["sides", "radius", "height"],
+    torus: ["radius", "tube"], coil: ["radius", "wire", "pitch", "turns"], pipe: ["radius", "wall"] };
+
+/// A field as messages name it, as the page does: "Box 1 width", "Top plate Z",
+/// "Sketch 1 › diameter 3".
+function fieldName(c, key) {
+    const dim = /^dim:(\d+)$/.exec(key);
+    if (dim) return dimLabel(c, (Array.isArray(c.constraints) ? c.constraints : []).find((k) => isMap(k) && k.id === Number(dim[1])) ?? { kind: "dimension", id: Number(dim[1]) });
+    const m = /^dims\.(\d+)$/.exec(key), turn = /^place\.turn\.(\d)$/.exec(key);
+    const label = (m && DIM_LABELS[c.kind]?.[Number(m[1])]) ?? (turn ? `turn ${"XYZ"[Number(turn[1])]}°` : key === "transform.scale" ? "scale" : key);
+    return `${nameText(c.name)} ${label}`;
+}
+
+/// Item `c`'s expressions `exprs` (key -> text) checked before they are written: a
+/// forge-resolved one reads no body (`noGeometry`), and none follows a body that is `c`
+/// itself or is built from it (`cannotFollow`).
+function checkFollows(d, op, c, exprs, params) {
+    for (const [key, text] of Object.entries(exprs ?? {})) {
+        if (typeof text !== "string") continue;
+        if (!isDirectKey(c, key)) noGeometry(op, fieldName(c, key), text, params);
+        cannotFollow(d, op, c, text, params);
+    }
+}
+
+/// Item `c` may not follow a body that is itself, or one whose nodes read any of its nodes
+/// (the kernel's cycle, said before anything is written, in names).
+function cannotFollow(d, op, c, text, params) {
+    for (const path of geometryOf(text, params)) {
+        const head = path.split(".")[0];
+        const t = ownerOf(head);
+        if (t === undefined) continue;
+        if (t === c.id) fail(`${op}: ${nameText(c.name)} cannot follow itself`);
+        if (d.model.node(head) === undefined) continue;
+        const inputs = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_inputs", d.doc, head, true));
+        if (inputs.some((x) => ownerOf(x) === c.id)) {
+            const it = d.item(t);
+            const name = it ? nameText(readItem(d, t).name) : head;
+            fail(`${op}: ${name} is built from ${nameText(c.name)}: ${nameText(c.name)} cannot follow it`);
+        }
+    }
+}
+
+/// Every forge expression of item `c`, as [key, text]: its `exprs`, then a sketch's records'
+/// (`dim:<id>`).
+function exprEntries(c) {
+    const out = isMap(c.exprs) ? Object.entries(c.exprs) : [];
+    if (Array.isArray(c.constraints)) for (const k of c.constraints) if (isMap(k) && typeof k.expr === "string") out.push([`dim:${k.id}`, k.expr]);
+    return out;
 }
 
 /// `exprs` with `patch`'s keys over it, a null one taken out; undefined when none is left
@@ -2262,7 +2470,64 @@ export function readItem(d, n) {
     }
     const mf = head.meta?.forge ?? {};
     const kind = typeof mf.kind === "string" ? mf.kind : (PAGE_CURVE_KINDS[head.kind] ?? "");
-    return classFor(kind).read(d, n, head);
+    const out = classFor(kind).read(d, n, head);
+    if (head === d.node(headId(n))) directExprs(d, n, out);
+    return out;
+}
+
+/// Item `c`'s (read off item `n`'s nodes) direct expressions taken from the node fields that
+/// hold them (`DIRECT`): a field holding an "=" text is the key's expression, whatever the
+/// meta says -- a rename by another client (a script's `param_rename`) rewrites the node, not
+/// the meta. A body's X / Y / Z come out of `applyExprs`' `=(text) - k` (`inverseOfPlaced`);
+/// one that does not read as that keeps the meta's. A field holding a number leaves the
+/// meta's text (a forge-resolved key, or none).
+function directExprs(d, n, c) {
+    const table = get(DIRECT, c.kind);
+    const body = classOf(c.kind) === "body";
+    if (!table && !body) return;
+    const nodes = d.nodesOf(n).map((id) => d.node(id)).filter(Boolean);
+    const keys = new Set([...Object.keys(table ?? {}), ...(body ? Object.keys(PLACE_DIRECT) : [])]);
+    const found = {};
+    const isText = (v) => typeof v === "string" && v.startsWith("=");
+    for (const key of keys) {
+        if (body && Object.hasOwn(PLACE_KEYS, key) && get(table, key) === undefined) {
+            // X / Y / Z: the plane's point is k; where it cannot be had here (no geometry), a
+            // text in the wrapper's form is taken as the wrapper.
+            const v = placedOf(nodes)?.by?.[PLACE_KEYS[key]];
+            if (!isText(v)) continue;
+            let k;
+            try {
+                k = worldPivotOf(d, c, headId(c.id))[PLACE_KEYS[key]];
+            } catch {
+                k = undefined;
+            }
+            const text = k === undefined ? (inverseOfPlaced(v) ?? v) : k ? inverseOfPlaced(v, k) : v;
+            if (text !== undefined) found[key] = text;
+            continue;
+        }
+        const to = get(table, key) ?? (body ? get(PLACE_DIRECT, key) : undefined);
+        let target;
+        try {
+            target = to?.(nodes, c, d);
+        } catch {
+            target = undefined;
+        }
+        if (!target) continue;
+        const [nd, path] = target;
+        const v = path.reduce((x, p) => x?.[p], nd);
+        if (isText(v)) found[key] = v;
+    }
+    if (!Object.keys(found).length) return;
+    c.exprs = { ...(isMap(c.exprs) ? c.exprs : {}), ...found };
+}
+
+/// `=(text) - k` (`=(text) + |k|` for a negative k) as `applyExprs` writes it, back to
+/// `=text`; undefined for anything else. With no `k`, any number in that form.
+export function inverseOfPlaced(written, k) {
+    const m = typeof written === "string" ? /^=\((.*)\) ([+-]) (\S+)$/s.exec(written) : null;
+    if (!m) return undefined;
+    if (k !== undefined && (m[2] !== (k < 0 ? "+" : "-") || m[3] !== `${Math.abs(k)}`)) return undefined;
+    return `=${m[1]}`;
 }
 
 /// The fields `set` takes to turn node `cur` into `want` (a field gone is `null`).
@@ -3243,6 +3508,7 @@ function build(model, cmd, env, broken) {
             // made body keeps its first part's, with no node on the sketch's frame), as the
             // page's walk did.
             const doomed = idsOf(get(cmd, "ids")).filter((n) => d.item(n));
+            followersGo(d, cmd, doomed);
             // A pattern group takes its instances along.
             for (const n of doomed.slice()) {
                 if (!isPattern(d.item(n))) continue;
@@ -3355,6 +3621,7 @@ function build(model, cmd, env, broken) {
             if (get(cmd, "airfoil") !== undefined && get(cmd, "airfoil") !== null) { airfoilEdit(d, n, cmd); break; }
             if (isMap(get(cmd, "exprs"))) knownNames(d, "set", Object.values(cmd.exprs));
             const c = readItem(d, n);
+            if (isMap(get(cmd, "exprs"))) checkFollows(d, "set", { ...c, ...(typeof cmd.name === "string" ? { name: cmd.name } : {}) }, cmd.exprs, d.params());
             for (const [k, v] of Object.entries(cmd)) {
                 if (k === "op" || k === "id" || k === "sketchConstraints" || k === "sketchEdits" || RUNTIME_KEYS.includes(k)) continue;
                 // `exprs` merges: a key set to null goes (a number typed over an expression).
@@ -3641,6 +3908,7 @@ function build(model, cmd, env, broken) {
             // The dialog's fields typed as expressions (`set`'s `exprs`).
             if (isMap(get(cmd, "exprs"))) {
                 knownNames(d, op, Object.values(cmd.exprs));
+                checkFollows(d, op, c, cmd.exprs, d.params());
                 c.exprs = mergeExprs(undefined, kept(cmd.exprs));
             }
             c.instances = idsOf(get(cmd, "instances"));

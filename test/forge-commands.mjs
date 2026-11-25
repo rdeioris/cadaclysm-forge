@@ -9,7 +9,7 @@
 import assert from "node:assert";
 import { loadWasm } from "./package.mjs";
 import { Model, UNITS } from "../forge-model.js";
-import { command, commandOps, readItem, Draft, sketchFillet, trimmedCurves, kernelTakes, pageItems, touchesPlane, staleDimensions } from "../forge-commands.js";
+import { command, commandOps, readItem, Draft, sketchFillet, trimmedCurves, kernelTakes, pageItems, touchesPlane, staleDimensions, inverseOfPlaced } from "../forge-commands.js";
 import { buildModel, freeModel, solveModel, writeBack, addConstraint, removeConstraint, dragModel, setValue } from "../forge-constraints.js";
 import { isBody } from "../forge-model.js";
 import { docPicks } from "../forge-picks.js";
@@ -2680,6 +2680,165 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     assert.strictEqual(JSON.stringify(t.nodes()), nodes);
     const back = solidNow(t, "i12");
     assert.ok(close(back.bounds, before.bounds, 1e-9) && close(back.volume, before.volume, 1e-9), JSON.stringify(back));
+    t.free();
+}
+// ---- phase 3: a field follows a body; renames through the kernel ----
+
+// A rename is the kernel's `param_rename`, first in the one commit, and the forge's own records
+// (`meta.forge.exprs`, a sketch record's `expr`) renamed beside it: a direct node field, a
+// record, a forge-resolved key, another parameter and a variant all follow; one undo puts every
+// byte back. (Phase 2's rename removed the old parameter, which a variant naming it refused.)
+{
+    const t = plateDoc({ hole_d: 22, b: "=hole_d + 1" }, { 3: "=hole_d" });
+    t.run({ op: "primitive", id: 10, kind: "box", plane: "top", dims: [44, 10, 10] });
+    t.run({ op: "set", id: 10, exprs: { "dims.0": "=hole_d * 2" } });
+    t.run({ op: "primitive", id: 11, kind: "coil", plane: "top", dims: [15, 2, 8, 4] });
+    t.run({ op: "set", id: 11, exprs: { "dims.1": "=hole_d / 11" } });
+    t.raw({ op: "variants", variants: [{ name: "big", params: { hole_d: 30 } }] });
+    const variants = () => JSON.parse(wasm[K + "document_save"](t.doc)).variants;
+    const nodes0 = JSON.stringify(t.nodes()), params0 = docParams(t), variants0 = JSON.stringify(variants());
+    const rev = t.revision();
+    const { op } = t.run({ op: "params", rename: { from: "hole_d", to: "hole" } });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual(op.ops[0], { op: "param_rename", from: "hole_d", to: "hole" });
+    assert.ok(!op.ops.some((o) => o.op === "param"), JSON.stringify(op.ops));
+    assert.deepStrictEqual(docParams(t), { hole: 22, b: "=hole + 1" });
+    assert.deepStrictEqual([t.node("i10").x, t.item(10).exprs, t.node("i10").meta.forge.exprs], ["=hole * 2", { "dims.0": "=hole * 2" }, { "dims.0": "=hole * 2" }]);
+    assert.strictEqual(t.item(1).constraints.find((k) => k.id === 3).expr, "=hole");
+    assert.deepStrictEqual([t.item(11).exprs, t.node("i11_circle").r], [{ "dims.1": "=hole / 11" }, 2]);
+    assert.deepStrictEqual(variants()[0].params, { hole: 30 });
+    assert.deepStrictEqual(staleDimensions(t.model), []);
+    undoOnce(t);
+    assert.deepStrictEqual([JSON.stringify(t.nodes()), docParams(t), JSON.stringify(variants())], [nodes0, params0, variants0]);
+    t.model.refresh(wasm[K + "document_redo"](t.doc));
+    // Refused in the kernel's words: a name taken, a function's, a node's; and with a `set` of
+    // either name in the same command.
+    refused(t, { op: "params", rename: { from: "hole", to: "b" } }, /^params: .*`b` is already a parameter$/);
+    refused(t, { op: "params", rename: { from: "hole", to: "max" } }, /^params: .*`max` is a function name or keyword/);
+    refused(t, { op: "params", rename: { from: "hole", to: "i3" } }, /^params: .*`i3` is both a parameter and a node$/);
+    refused(t, { op: "params", rename: { from: "nope", to: "x" } }, /^params: .*no parameter `nope`$/);
+    refused(t, { op: "params", rename: { from: "hole", to: "h2" }, set: { hole: 3 } }, /^params: a rename and a `set` of `hole`/);
+    refused(t, { op: "params", rename: { from: "hole", to: "h2" }, set: { h2: 3 } }, /^params: a rename and a `set` of `h2`/);
+    refused(t, { op: "params", rename: { from: "hole" } }, /^params: `rename` takes `from` and `to`/);
+    t.free();
+}
+
+// A direct field's expression is read off its node, the meta's only where the node holds a
+// number: a rename by another client (a raw `param_rename`, which leaves `meta.forge.exprs`
+// as it was) shows. X / Y / Z come back out of the `=(text) - k` the node holds, on both sides
+// of the plane's point.
+{
+    for (const off of [5, -5]) {
+        const t = fresh();
+        t.run({ op: "params", set: { arm_r: 275, w: 20 } });
+        t.run({ op: "sketch", id: 1, mode: "offset", base: "right", offset: off });
+        t.run({ op: "primitive", id: 2, kind: "box", plane: 1, dims: [20, 20, 5] });
+        t.run({ op: "set", id: 2, place: { offset: [270, 0, 0], turn: [0, 0, 0] }, exprs: { X: "=arm_r", "dims.0": "=w" } });
+        assert.strictEqual(t.node("i2").by[0], off > 0 ? "=(arm_r) - 5" : "=(arm_r) + 5");
+        assert.deepStrictEqual(t.item(2).exprs, { X: "=arm_r", "dims.0": "=w" });
+        t.raw({ op: "param_rename", from: "arm_r", to: "arm" });
+        t.raw({ op: "param_rename", from: "w", to: "width" });
+        assert.deepStrictEqual(t.node("i2").meta.forge.exprs, { X: "=arm_r", "dims.0": "=w" });
+        assert.deepStrictEqual(t.item(2).exprs, { X: "=arm", "dims.0": "=width" });
+        assert.deepStrictEqual(pageItems(t.model).find((c) => c.id === 2).exprs, { X: "=arm", "dims.0": "=width" });
+        // A command writing the item writes the meta from what it read: the two agree again.
+        t.run({ op: "set", id: 2, name: "Mount" });
+        assert.deepStrictEqual(t.node("i2").meta.forge.exprs, { X: "=arm", "dims.0": "=width" });
+        assert.strictEqual(t.node("i2").by[0], off > 0 ? "=(arm) - 5" : "=(arm) + 5");
+        t.free();
+    }
+    // The wrapper's inverse, both signs of k; anything else is not the wrapper.
+    for (const k of [5, -5, 2.5, -0.125]) assert.strictEqual(inverseOfPlaced(k < 0 ? `=(a + (b)) + ${-k}` : `=(a + (b)) - ${k}`, k), "=a + (b)");
+    assert.strictEqual(inverseOfPlaced("=(a) - 5", -5), undefined);
+    assert.strictEqual(inverseOfPlaced("=(a) - 5", 4), undefined);
+    assert.strictEqual(inverseOfPlaced("=a - 5", 5), undefined);
+    assert.strictEqual(inverseOfPlaced("=(a) - 5"), "=a");
+}
+
+// Two plates and a standoff between them, the standoff's height following the plates: the
+// bottom plate 2.5 thick on Top, the top plate at Z `top_z`.
+function plates({ top_z = 36 } = {}) {
+    const t = fresh();
+    t.run({ op: "params", set: { top_z } });
+    t.run({ op: "primitive", id: 20, kind: "box", plane: "top", dims: [60, 60, 2.5] });
+    t.run({ op: "set", id: 20, name: "Bottom plate" });
+    t.run({ op: "primitive", id: 21, kind: "box", plane: "top", dims: [60, 60, 2.5] });
+    t.run({ op: "set", id: 21, name: "Top plate", place: { offset: [0, 0, top_z], turn: [0, 0, 0] }, exprs: { Z: "=top_z" } });
+    t.run({ op: "primitive", id: 22, kind: "cylinder", plane: "top", dims: [3, 30] });
+    t.run({ op: "set", id: 22, name: "Standoff", place: { offset: [20, 0, 2.5], turn: [0, 0, 0] } });
+    return t;
+}
+const zSpan = (t, id) => {
+    const b = solidNow(t, id).bounds;
+    return [b[2], b[5]];
+};
+
+// A direct field may follow bodies: the node holds the text, the document builds it after the
+// plates (its dependency edges), and a parameter that moves a plate moves the standoff's top
+// with no row of its own.
+{
+    const t = plates();
+    t.run({ op: "set", id: 22, exprs: { "dims.1": "=i21.min.z - i20.max.z" } });
+    assert.strictEqual(t.node("i22_inner")?.h ?? t.node("i22").h ?? t.nodes().find((n) => n.id.startsWith("i22") && n.h !== undefined).h, "=i21.min.z - i20.max.z");
+    wasm[K + "document_evaluate"](t.doc, false);
+    assert.ok(close(zSpan(t, "i22"), [2.5, 36], 1e-9), JSON.stringify(zSpan(t, "i22")));
+    const rev = t.revision();
+    t.run({ op: "params", set: { top_z: 40 }, values: [{ id: 21, key: "Z", value: 40 }] });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.ok(close(zSpan(t, "i22"), [2.5, 40], 1e-9), JSON.stringify(zSpan(t, "i22")));
+    assert.deepStrictEqual(t.item(22).exprs, { "dims.1": "=i21.min.z - i20.max.z" });
+    t.free();
+}
+
+// A forge-resolved field may not follow a body (the forge would have to re-solve and commit it
+// after every rebuild): a sketch dimension, directly or through a parameter, and an `exprs` key
+// with no node field of its own. Refused naming the field and the path.
+{
+    const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
+    const withExpr = (expr) => t.item(1).constraints.map((k) => (k.id === 2 ? { ...k, expr } : k));
+    refused(t, { op: "edit", items: [{ id: 1, constraints: withExpr("=i3.max.z") }] }, /^edit: Sketch 1 › distance 2 follows parameters, not a body \(i3\.max\.z\)$/);
+    t.run({ op: "params", set: { h: "=i3.min.z" } });
+    refused(t, { op: "edit", items: [{ id: 1, constraints: withExpr("=h") }] }, /^edit: Sketch 1 › distance 2 follows parameters, not a body \(i3\.min\.z\)$/);
+    t.run({ op: "primitive", id: 5, kind: "coil", plane: "top", dims: [15, 2, 8, 4] });
+    refused(t, { op: "set", id: 5, exprs: { "dims.1": "=i3.max.z / 10" } }, /^set: Coil 1 wire follows parameters, not a body \(i3\.max\.z\)$/);
+    refused(t, { op: "params", values: [{ id: 5, key: "dims.1", value: 2, expr: "=h" }] }, /^params: Coil 1 wire follows parameters, not a body \(i3\.min\.z\)$/);
+    refused(t, { op: "params", values: [{ id: 1, key: "dim:2", expr: "=h * 2" }] }, /^params: Sketch 1 › distance 2 follows parameters, not a body \(i3\.min\.z\)$/);
+    // A parameter changed to read a body, while a dimension uses it, is refused the same way.
+    t.run({ op: "params", set: { g: 104 } });
+    t.run({ op: "edit", items: [{ id: 1, constraints: withExpr("=g") }] });
+    refused(t, { op: "params", set: { g: "=i3.max.x" } }, /^params: Sketch 1 › distance 2 follows parameters, not a body \(i3\.max\.x\)$/);
+    t.free();
+}
+
+// A field may not follow its own item, nor a body built from it.
+{
+    const t = plates();
+    refused(t, { op: "set", id: 21, exprs: { "dims.2": "=i21.max.z" } }, /^set: Top plate cannot follow itself$/);
+    t.run({ op: "primitive", id: 23, kind: "box", plane: "top", dims: [4, 4, 4] });
+    t.run({ op: "join", id: 24, parts: [22, 23] });
+    refused(t, { op: "set", id: 22, exprs: { "dims.1": "=i24.max.z" } }, /^set: Join 1 is built from Standoff: Standoff cannot follow it$/);
+    t.free();
+}
+
+// Deleting a body a field follows is refused, naming the fields; `replace` rows write each
+// follower's value (its expression dropped) and the delete goes, in one commit.
+{
+    const t = plates();
+    t.run({ op: "set", id: 22, exprs: { "dims.1": "=i21.min.z - i20.max.z" } });
+    t.run({ op: "params", set: { gap: "=i21.min.z - i20.max.z" } });
+    wasm[K + "document_evaluate"](t.doc, false);
+    refused(t, { op: "delete", ids: [21] }, /^Top plate is followed by Standoff height, gap$/);
+    refused(t, { op: "delete", ids: [21], replace: [{ id: 22, key: "dims.1", value: 33.5 }] }, /^Top plate is followed by gap$/);
+    const rev = t.revision();
+    t.run({ op: "delete", ids: [21], replace: [{ id: 22, key: "dims.1", value: 33.5 }, { param: "gap", value: 33.5 }] });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.strictEqual(t.node("i21"), undefined);
+    assert.deepStrictEqual([t.item(22).exprs, t.item(22).dims[1]], [undefined, 33.5]);
+    assert.deepStrictEqual(docParams(t), { top_z: 36, gap: 33.5 });
+    assert.ok(close(zSpan(t, "i22"), [2.5, 36], 1e-9), JSON.stringify(zSpan(t, "i22")));
+    // A body nothing follows deletes as before.
+    t.run({ op: "delete", ids: [20] });
+    assert.strictEqual(t.node("i20"), undefined);
     t.free();
 }
 console.log("forge-commands: ok");

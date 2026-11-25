@@ -8,7 +8,7 @@ import assert from "node:assert";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseTyped, references, renameIn, badName, WORDS, evalOn, evalAll, readsGeometry, toShown, fromShown, namesIn, overridesFor } from "../forge-exprs.js";
+import { parseTyped, references, renameIn, badName, WORDS, evalOn, evalAll, readsGeometry, toShown, fromShown, namesIn, overridesFor, geometryOf } from "../forge-exprs.js";
 import { loadWasm } from "./package.mjs";
 
 const wasm = await loadWasm();
@@ -227,6 +227,9 @@ assert.ok(WORDS.units.includes("ft"));
     assert.strictEqual(readsGeometry("=c1", params), false);   // a cycle ends
     assert.strictEqual(readsGeometry("=\"i3.max\"", params), false);
     assert.strictEqual(readsGeometry(5, params), false);
+    // geometryOf: the paths, as written, the text's own first, each once.
+    assert.deepStrictEqual(geometryOf("=g + i4.centroid.x - i3.min.z", params), ["i4.centroid.x", "i3.min.z"]);
+    assert.deepStrictEqual(geometryOf("=a", params), []);
 }
 
 // toShown / fromShown: a body's path head shown by its page name, stored by its id.

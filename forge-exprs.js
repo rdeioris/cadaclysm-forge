@@ -195,18 +195,30 @@ function pathHeads(text) {
     return referenceTokens(text).filter((k) => k.head);
 }
 
-/// Whether `expr` reads geometry: a path into a node (`i3.max.z`), or a parameter of `params`
-/// (`{ name: literal or "=expr" }`) whose expression does, however deep.
-export function readsGeometry(expr, params = {}, seen = new Set()) {
-    if (typeof expr !== "string") return false;
+/// The paths into nodes `expr` reads (`i3.max.z`, as written), its own first, then those of
+/// the parameters of `params` (`{ name: literal or "=expr" }`) it reads, however deep; each once.
+export function geometryOf(expr, params = {}, seen = new Set(), out = []) {
+    if (typeof expr !== "string") return out;
     const text = body(expr);
-    if (pathHeads(text).length) return true;
+    const toks = lex(text);
+    for (const k of pathHeads(text)) {
+        const at = toks.findIndex((x) => x.at === k.at);
+        let path = k.s;
+        for (let i = at + 1; toks[i]?.s === "." && toks[i + 1]?.t === "id"; i += 2) path += `.${toks[i + 1].s}`;
+        if (!out.includes(path)) out.push(path);
+    }
     for (const name of references(expr)) {
         if (seen.has(name) || !Object.hasOwn(params ?? {}, name)) continue;
         seen.add(name);
-        if (readsGeometry(params[name], params, seen)) return true;
+        geometryOf(params[name], params, seen, out);
     }
-    return false;
+    return out;
+}
+
+/// Whether `expr` reads geometry: a path into a node, or a parameter that reads one
+/// (`geometryOf`).
+export function readsGeometry(expr, params = {}) {
+    return geometryOf(expr, params).length > 0;
 }
 
 /// What a body offers a path: `min`, `max`, `centroid` (each a point).
