@@ -92,7 +92,30 @@
     #viewbar button { background: none; border: 1px solid transparent; border-radius: 0; color: var(--muted); font: inherit; font-size: 11px; padding: 1px 8px; cursor: pointer; }
     #viewbar button:hover { color: var(--fg); background: var(--hover); }
     #viewbar button[aria-pressed=true] { background: var(--blue); color: var(--bg); border-color: var(--blue); }
-    #dialog { position: absolute; top: 44px; right: 12px; width: 250px; z-index: 2; background: var(--raised); border: 1px solid var(--edge); border-radius: 0; box-shadow: 0 6px 24px rgba(0, 0, 0, .45); font-size: 12px; color: var(--muted); }
+    /* The right-hand column over the views: the parameters, then the dialog. */
+    #right { position: absolute; top: 44px; right: 12px; width: 250px; z-index: 2; display: flex; flex-direction: column; gap: 8px; pointer-events: none; }
+    #right > * { pointer-events: auto; }
+    /* The parameters: one row each -- name, expression, value, delete -- the add button and,
+       above 12 rows, a filter under them. Rows as the dialog's. */
+    #params { background: var(--raised); border: 1px solid var(--edge); box-shadow: 0 6px 24px rgba(0, 0, 0, .45); font-size: 12px; color: var(--muted); }
+    #params[hidden] { display: none; }
+    #params-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--edge); color: var(--fg); font-size: 13px; font-weight: 600; }
+    #params-head span { flex: 1; }
+    #params-body { padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; max-height: 35vh; overflow-y: auto; }
+    #params .param-row { display: grid; grid-template-columns: 1fr 1fr 4.5em 20px; align-items: center; gap: 4px; min-height: 24px; }
+    #params .param-row[hidden] { display: none; }
+    #params input { width: 100%; box-sizing: border-box; min-width: 0; background: var(--bg); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 2px 5px; font: inherit; }
+    #params input[aria-invalid="true"] { border-color: var(--error); outline: 1px solid var(--error); }
+    #params .param-value { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }
+    #params .param-value.error { color: var(--error); }
+    #params button { background: var(--hover); color: inherit; border: 1px solid var(--edge); border-radius: 0; padding: 2px 6px; font: inherit; }
+    #params button:hover { background: var(--lit); }
+    #params .param-delete, #params-close { padding: 0 4px; }
+    #params-note { color: var(--error); font-size: 11px; line-height: 1.4; display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+    #params-note:empty { display: none; }
+    #params-foot { display: flex; gap: 6px; padding: 0 10px 8px; }
+    #params-filter[hidden] { display: none; }
+    #dialog { position: relative; background: var(--raised); border: 1px solid var(--edge); border-radius: 0; box-shadow: 0 6px 24px rgba(0, 0, 0, .45); font-size: 12px; color: var(--muted); }
     #dialog[hidden] { display: none; }
     #dialog-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--edge); color: var(--fg); font-size: 13px; font-weight: 600; }
     #dialog-glyph { color: var(--blue); width: 1.1em; display: inline-flex; justify-content: center; }
@@ -331,6 +354,7 @@
             <button id="glb" disabled>glb</button>
             <button id="obj" disabled>obj</button>
             <button id="step" disabled title="the bodies' exact B-reps, as one STEP file">step</button>
+            <button id="params-open" aria-pressed="false" title="the document's parameters: named numbers any field's expression can use">parameters</button>
             <button id="save">save</button>
             <button id="load">load</button>
             <input type="file" id="load-file" accept=".json,application/json" hidden>
@@ -484,6 +508,15 @@
         </div>
         <!-- The dialog: the active item's fields, the tool in progress's choices. The
              controls keep their ids: the page's handlers are theirs. -->
+        <div id="right">
+        <section id="params" hidden>
+            <div id="params-head"><span>Parameters</span><button id="params-close" title="close">&#x2715;</button></div>
+            <div id="params-body">
+                <div id="params-rows"></div>
+                <div id="params-note"></div>
+            </div>
+            <div id="params-foot"><button id="params-add" title="a new parameter, 0 until you give it a value">add</button><input id="params-filter" placeholder="filter" hidden></div>
+        </section>
         <div id="dialog" hidden>
             <div id="dialog-head"><span id="dialog-glyph"></span><span id="dialog-title"></span><span id="dialog-sub"></span></div>
             <div id="dialog-body">
@@ -610,6 +643,7 @@
                 <div id="dialog-note" class="row wide"></div>
             </div>
             <div id="dialog-foot" hidden><button id="dialog-cancel">Cancel</button><button id="dialog-ok" title="Enter does the same">OK</button></div>
+        </div>
         </div>
     </div>
 </div>

@@ -35,7 +35,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
     return `cadaclysm ${b.version} · ${b.branch} ${b.commit} · ${b.time.replace("T", " ").replace(/Z$/, " UTC")}`;
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
-import { parseTyped, badName, evaluate as evaluateExprs } from "./forge-exprs.js";
+import { parseTyped, badName, references, renameIn, evaluate as evaluateExprs } from "./forge-exprs.js";
 import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
@@ -1187,6 +1187,7 @@ function afterChange({ reset = false } = {}) {
     if (reset) setSelection(selection);   // what still exists of it
     renderList();
     renderTimeline();
+    renderParams();
     schedule();
     wakeSettled();
 }
@@ -3743,6 +3744,197 @@ function typedRow(input, i) {
     if (Object.values(exprs).some((e) => e !== null) || fieldsOf(c).some((g) => c.exprs?.[g.key] !== undefined)) cmd.exprs = exprs;
     run(cmd, true);
 }
+// ------------------------------------------------------------------ the parameters
+//
+// The Parameters panel: the document's parameters, one row each -- its name, its expression
+// (a literal or `=...` as written), its value (or the kernel's message, red) and a delete --
+// in the document's order, an add button and, above 12 rows, a filter. Each edit is one
+// `params` command, one commit: a changed value takes with it every item field whose
+// expression it changes (`recomputeFor`), a rename every expression that names it, a delete
+// is refused while anything uses the parameter (with *replace with its value*, which writes
+// the users' numbers and removes it, in one commit). The rows follow the document after
+// every change (`afterChange`), but not under a cell being typed in.
+const paramsEl = document.getElementById("params");
+const paramsRowsEl = document.getElementById("params-rows");
+const paramsNoteEl = document.getElementById("params-note");
+const paramsFilterEl = document.getElementById("params-filter");
+const paramsOpenEl = document.getElementById("params-open");
+let paramsShown = null;     // the parameters' text the rows show
+let paramsFocus = null;     // a new parameter's name: its cell focused once it is shown
+function openParams(open) {
+    paramsEl.hidden = !open;
+    paramsOpenEl.setAttribute("aria-pressed", String(open));
+    if (open) renderParams(true);
+}
+paramsOpenEl.addEventListener("click", () => openParams(paramsEl.hidden));
+document.getElementById("params-close").addEventListener("click", () => openParams(false));
+document.getElementById("params-add").addEventListener("click", () => {
+    const params = JSON.parse(docParams());
+    let k = 1;
+    while (badName(`p${k}`, params)) k++;
+    paramsFocus = `p${k}`;
+    paramsNoteEl.replaceChildren();
+    run({ op: "params", set: { [`p${k}`]: 0 } });
+});
+paramsFilterEl.addEventListener("input", () => filterParams());
+paramsEl.addEventListener("keydown", (e) => e.stopPropagation());   // typing here is not the page's keys
+// A cell left: the rows the document changed under it are shown now.
+paramsEl.addEventListener("focusout", () => queueMicrotask(() => { if (!paramsEl.contains(document.activeElement)) renderParams(); }));
+function filterParams() {
+    const rows = [...paramsRowsEl.children];
+    paramsFilterEl.hidden = rows.length <= 12;
+    const f = paramsFilterEl.hidden ? "" : paramsFilterEl.value.trim().toLowerCase();
+    for (const r of rows) r.hidden = !!f && !r.dataset.name.toLowerCase().includes(f);
+}
+// A parameter's value as the panel shows it: a literal as typed, an expression without its `=`.
+const paramText = (v) => (typeof v === "string" ? editText(v) : String(v));
+function renderParams(force = false) {
+    if (paramsEl.hidden) return;
+    const text = docParams();
+    if (!force && text === paramsShown) return;
+    if (!force && paramsEl.contains(document.activeElement) && document.activeElement !== paramsFilterEl) return;   // the focusout shows it
+    if (text !== paramsShown) paramsNoteEl.replaceChildren();
+    paramsShown = text;
+    const params = JSON.parse(text);
+    const names = Object.keys(params);
+    const values = names.length ? evaluateExprs(wasm, UNITS, params, names.map((n) => `=${n}`)) : [];
+    paramsRowsEl.replaceChildren(...names.map((name, k) => {
+        const row = document.createElement("div");
+        row.className = "param-row";
+        row.dataset.name = name;
+        const nameEl = document.createElement("input");
+        nameEl.className = "param-name"; nameEl.value = name; nameEl.spellcheck = false; nameEl.title = "the name expressions use";
+        const exprEl = document.createElement("input");
+        exprEl.className = "param-expr"; exprEl.inputMode = "decimal"; exprEl.value = paramText(params[name]); exprEl.spellcheck = false;
+        exprEl.title = "a number, or an expression of the other parameters (4.5 in, top_z - plate_t)";
+        const valueEl = document.createElement("span");
+        valueEl.className = "param-value";
+        if (values[k].error !== undefined) { valueEl.classList.add("error"); valueEl.textContent = values[k].error; valueEl.title = values[k].error; }
+        else { valueEl.textContent = String(round(values[k].value)); valueEl.title = String(values[k].value); }
+        const del = document.createElement("button");
+        del.className = "param-delete"; del.textContent = "\u2715"; del.title = `delete ${name}`;
+        del.addEventListener("click", () => deleteParam(name));
+        for (const [el, commit] of [[nameEl, () => renameParam(name, nameEl.value.trim(), nameEl)], [exprEl, () => setParam(name, exprEl.value, exprEl)]]) {
+            const was = el.value;
+            el.addEventListener("change", commit);
+            el.addEventListener("keydown", (e) => {
+                if (e.key === "Enter") el.blur();
+                else if (e.key === "Escape") { el.value = was; el.removeAttribute("aria-invalid"); say(""); el.blur(); }
+            });
+        }
+        row.append(nameEl, exprEl, valueEl, del);
+        return row;
+    }));
+    filterParams();
+    if (paramsFocus !== null) {
+        const el = paramsRowsEl.querySelector(`.param-row[data-name="${paramsFocus}"] .param-name`);
+        paramsFocus = null;
+        if (el) { el.focus(); el.select(); }
+    }
+}
+// A field of an item's as the page holds it: a body's row (X / Y / Z are its place in the
+// world), or the item's field at that path.
+function valueAt(c, key) {
+    const row = isBody(c) ? fieldsOf(c).find((f) => f.key === key) : undefined;
+    if (row) return row.get();
+    const v = key.split(".").reduce((o, p) => o?.[p], c);
+    return typeof v === "number" ? v : undefined;
+}
+const fieldName = (c, key) => `${c.name} ${(isBody(c) ? fieldsOf(c).find((f) => f.key === key)?.label : undefined) ?? key}`;
+// Under parameters `next`: every item field whose expression's value changes, as `params`
+// rows ({ id, key, value }), all in one evaluate; or { error } naming the item and field.
+function recomputeFor(next) {
+    const at = [];
+    for (const c of curves) if (!c.local && c.exprs) for (const [key, expr] of Object.entries(c.exprs)) if (typeof expr === "string") at.push({ c, key, expr });
+    if (!at.length) return { values: [] };
+    const got = evaluateExprs(wasm, UNITS, next, at.map((r) => r.expr));
+    const values = [];
+    for (let k = 0; k < at.length; k++) {
+        const { c, key } = at[k];
+        if (got[k].error !== undefined) return { error: `${fieldName(c, key)}: ${got[k].error}` };
+        const now = valueAt(c, key);
+        if (now === undefined || Math.abs(now - got[k].value) > 1e-12) values.push({ id: c.id, key, value: got[k].value });
+    }
+    return { values };
+}
+function refuseCell(el, why) {
+    el.setAttribute("aria-invalid", "true");
+    say(why, true);
+}
+// A parameter's expression typed: the parameter and every field it moves, one commit.
+function setParam(name, text, el) {
+    const params = JSON.parse(docParams());
+    const t = parseTyped(text);
+    if (t.empty || t.define) { refuseCell(el, `${name}: a number or an expression`); return; }
+    const v = t.number !== undefined ? t.number : t.expr;
+    if (v === params[name]) { el.removeAttribute("aria-invalid"); return; }
+    const next = { ...params, [name]: v };
+    const own = evaluateExprs(wasm, UNITS, next, [`=${name}`])[0];
+    if (own.error !== undefined) { refuseCell(el, `${name}: ${own.error}`); return; }
+    const r = recomputeFor(next);
+    if (r.error !== undefined) { refuseCell(el, r.error); return; }
+    el.removeAttribute("aria-invalid");
+    run({ op: "params", set: { [name]: v }, values: r.values });
+}
+// A rename: every expression naming it renamed, in one commit.
+function renameParam(old, name, el) {
+    if (name === old) { el.removeAttribute("aria-invalid"); return; }
+    const params = JSON.parse(docParams());
+    const why = badName(name, Object.keys(params).filter((n) => n !== old));
+    if (why) { refuseCell(el, why); return; }
+    const set = { [name]: typeof params[old] === "string" ? renameIn(params[old], old, name) : params[old] };
+    for (const [n, e] of Object.entries(params)) {
+        if (n === old || typeof e !== "string") continue;
+        const r = renameIn(e, old, name);
+        if (r !== e) set[n] = r;
+    }
+    set[old] = null;
+    const values = [];
+    for (const c of curves) if (!c.local && c.exprs) for (const [key, e] of Object.entries(c.exprs)) {
+        const r = renameIn(e, old, name);
+        if (r !== e) values.push({ id: c.id, key, expr: r });
+    }
+    el.removeAttribute("aria-invalid");
+    run({ op: "params", set, values });
+}
+// What names parameter `name`: the item fields ({ c, key }) and the other parameters.
+function usersOf(name, params) {
+    const fields = [];
+    for (const c of curves) if (!c.local && c.exprs) for (const [key, e] of Object.entries(c.exprs)) if (typeof e === "string" && references(e).includes(name)) fields.push({ c, key });
+    const others = Object.keys(params).filter((n) => n !== name && typeof params[n] === "string" && references(params[n]).includes(name));
+    return { fields, others };
+}
+// A delete: refused while anything uses it, naming the users, with *replace with its value*.
+function deleteParam(name) {
+    const params = JSON.parse(docParams());
+    const { fields, others } = usersOf(name, params);
+    if (!fields.length && !others.length) { run({ op: "params", set: { [name]: null } }); return; }
+    const users = [...new Set(fields.map(({ c }) => c.name)), ...others];
+    const why = `${name} is used by ${users.join(", ")}`;
+    const replace = document.createElement("button");
+    replace.className = "param-replace";
+    replace.textContent = "replace with its value";
+    replace.title = `write ${name}'s value into each of them, then delete ${name}`;
+    replace.addEventListener("click", () => replaceParam(name));
+    const line = document.createElement("span");
+    line.textContent = why;
+    paramsNoteEl.replaceChildren(line, replace);
+    say(why, true);
+}
+// Every user of `name` given its value, and `name` removed: one commit.
+function replaceParam(name) {
+    const params = JSON.parse(docParams());
+    const own = evaluateExprs(wasm, UNITS, params, [`=${name}`])[0];
+    if (own.error !== undefined) { say(`${name}: ${own.error}`, true); return; }
+    const { fields, others } = usersOf(name, params);
+    const set = {};
+    for (const n of others) set[n] = renameIn(params[n], name, `(${own.value})`);
+    set[name] = null;
+    const values = fields.map(({ c, key }) => ({ id: c.id, key, value: valueAt(c, key) ?? own.value, expr: null }));
+    paramsNoteEl.replaceChildren();
+    run({ op: "params", set, values });
+}
+
 // A field's focus, Enter, blur and Esc (see above). `target()`: the item and `exprs` key the
 // field edits, which `name = value` links (none: a tool's field, which takes expressions
 // of the parameters there are); `calc`: the field keeps the value, not the expression (a

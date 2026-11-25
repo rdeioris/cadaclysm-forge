@@ -25,6 +25,7 @@
 //     node test/browser.mjs --no-ribbons            # no ribbon width check
 //     node test/browser.mjs --no-airfoil            # no Sketch › airfoil check
 //     node test/browser.mjs --no-expressions        # no expression field check
+//     node test/browser.mjs --no-parameters         # no Parameters panel check
 //
 // Needs `npm run setup` first. Exits 1 on the first example that fails.
 import { spawn } from "node:child_process";
@@ -1427,6 +1428,109 @@ async function checkExpressions(cdp, base, { webgl2 }) {
     }
 }
 
+// The Parameters panel: add `arm` = 100, a box's X `arm`; `arm` 140 in the panel moves the
+// box 40 in one commit, one undo puts both back; a rename follows into the box's X; save and
+// load keep both; a delete is refused while the box uses it, and *replace with its value*
+// leaves the box where it is with no expression.
+async function checkParameters(cdp, base, { webgl2 }) {
+    const { evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    const cell = (name, which) => `document.querySelector('#params-rows .param-row[data-name="${name}"] .param-${which}')`;
+    const typeCell = async (name, which, text) => {
+        const ok = await evaluate(`(() => { const el = ${cell(name, which)}; if (!el) return false; el.focus(); el.value = ${JSON.stringify(text)};
+            el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); return true; })()`);
+        if (!ok) throw new Error(`no ${which} cell for ${name}`);
+        await sleep(100);
+        await settled();
+    };
+    const xRow = `[...document.querySelectorAll("#props label.row")].find((l) => l.firstChild.textContent === "X")`;
+    const params = () => evaluate("window.__forgeTest.params()");
+    const head = () => evaluate("window.__forgeTest.headCount()");
+    try {
+        const B = await evaluate("window.__forgeTest.nextId()");
+        await evaluate(`window.__forgeTest.run({ op: "primitive", id: ${B}, kind: "box", plane: "top", dims: [20, 20, 20] })`);
+        await settled();
+        const box = async () => (await evaluate("window.__forgeTest.items()")).find((c) => c.id === B);
+        const centreX = async () => (await evaluate("window.__forgeTest.bodies()")).find((c) => c.id === B)?.bounds?.centre[0];
+
+        // Open the panel; add: p1 = 0, its name cell focused; named arm, valued 100.
+        await evaluate(`document.getElementById("params-open").click()`);
+        if (await evaluate(`document.getElementById("params").hidden`)) throw new Error("the parameters button does not open the panel");
+        await evaluate(`document.getElementById("params-add").click()`);
+        await sleep(100); await settled();
+        if (JSON.stringify(await params()) !== JSON.stringify({ p1: 0 })) throw new Error(`add makes ${JSON.stringify(await params())}`);
+        if (!(await evaluate(`document.activeElement === ${cell("p1", "name")}`))) throw new Error("the new parameter's name is not focused");
+        await typeCell("p1", "name", "arm");
+        await typeCell("arm", "expr", "100");
+        if (JSON.stringify(await params()) !== JSON.stringify({ arm: 100 })) throw new Error(`arm = 100 leaves ${JSON.stringify(await params())}`);
+        if (await evaluate(`${cell("arm", "value")}.textContent`) !== "100") throw new Error("the row's value is not 100");
+
+        // The box's X: arm.
+        await evaluate(`window.__forgeTest.select([${B}])`);
+        await sleep(100); await settled();
+        await evaluate(`(() => { const el = ${xRow}.querySelector("input"); el.focus(); el.value = "arm"; el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); })()`);
+        await sleep(100); await settled();
+        let b = await box();
+        if (b.exprs?.X !== "=arm" || b.place?.offset[0] !== 100) throw new Error(`X = arm leaves the box ${JSON.stringify({ place: b.place, exprs: b.exprs })}`);
+        const x0 = await until("the box's bounds", centreX);
+        const head0 = await head();
+
+        // arm 140: the box moves 40, one commit; one undo puts both back.
+        await typeCell("arm", "expr", "140");
+        if ((await params()).arm !== 140) throw new Error(`arm 140 leaves ${JSON.stringify(await params())}`);
+        if (await head() !== head0 + 1) throw new Error(`arm 140 is ${(await head()) - head0} commits`);
+        b = await box();
+        if (b.place.offset[0] !== 140) throw new Error(`arm 140 leaves the box at ${b.place.offset[0]}`);
+        await until("the box to move 40", async () => Math.abs((await centreX()) - x0 - 40) < 1e-6);
+        await evaluate("window.__forgeTest.undo()");
+        await sleep(100); await settled();
+        if ((await params()).arm !== 100 || (await box()).place.offset[0] !== 100) throw new Error("one undo does not put arm and the box back");
+        await until("the box back", async () => Math.abs((await centreX()) - x0) < 1e-6);
+        await evaluate("window.__forgeTest.redo()");
+        await sleep(100); await settled();
+        if ((await params()).arm !== 140 || (await box()).place.offset[0] !== 140) throw new Error("redo does not bring arm 140 back");
+
+        // Rename: the box's X follows, ƒx `reach`.
+        await typeCell("arm", "name", "reach");
+        if (JSON.stringify(await params()) !== JSON.stringify({ reach: 140 })) throw new Error(`the rename leaves ${JSON.stringify(await params())}`);
+        if ((await box()).exprs?.X !== "=reach") throw new Error(`the rename leaves the box's X ${JSON.stringify((await box()).exprs)}`);
+        await evaluate(`window.__forgeTest.select([${B}])`);
+        await sleep(100); await settled();
+        const shownX = await evaluate(`(() => { const l = ${xRow}; return { expr: l.classList.contains("expr"), title: l.title, value: l.querySelector("input").value }; })()`);
+        if (!shownX.expr || !shownX.title.startsWith("reach") || shownX.value !== "140") throw new Error(`the X row shows ${JSON.stringify(shownX)}`);
+
+        // Save, load: the parameter and the expression stay.
+        const text = await evaluate("window.__forgeTest.save()");
+        await evaluate(`window.__forgeTest.load(${JSON.stringify(text)})`);
+        await settled();
+        if (JSON.stringify(await params()) !== JSON.stringify({ reach: 140 })) throw new Error(`the load has ${JSON.stringify(await params())}`);
+        if ((await box()).exprs?.X !== "=reach") throw new Error("the load drops the box's X expression");
+        if (!(await evaluate(`!!${cell("reach", "name")}`))) throw new Error("the panel does not show the loaded parameter");
+
+        // Delete: refused, naming the box; replace with its value: the box stays at 140, plain.
+        const head1 = await head();
+        await evaluate(`${cell("reach", "delete")}.click()`);
+        await sleep(100); await settled();
+        const note = await evaluate(`document.getElementById("params-note").textContent`);
+        if (!note.startsWith(`reach is used by ${b.name}`) || (await params()).reach !== 140 || await head() !== head1) throw new Error(`the delete: ${JSON.stringify(note)} ${JSON.stringify(await params())}`);
+        await evaluate(`document.querySelector("#params-note .param-replace").click()`);
+        await sleep(100); await settled();
+        b = await box();
+        if (JSON.stringify(await params()) !== "{}" || b.exprs !== undefined || b.place.offset[0] !== 140) throw new Error(`replace with its value leaves ${JSON.stringify({ params: await params(), exprs: b.exprs, place: b.place })}`);
+        if (await head() !== head1 + 1) throw new Error("replace with its value is not one commit");
+        await evaluate(`window.__forgeTest.select([${B}])`);
+        await sleep(100); await settled();
+        if (await evaluate(`${xRow}.classList.contains("expr")`)) throw new Error("the X row still shows an expression");
+
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - parameters: add + name + value make arm = 100; the box's X = arm; arm 140 moves it 40 in one commit, one undo puts both back; the rename follows into the X (ƒx reach); save/load keep both; a delete is refused naming the box, replace with its value leaves it at 140 with no expression");
+    } finally {
+        await close();
+    }
+}
+
 async function main() {
     if (!existsSync(join(root, "pkg", "cadaclysm_bg.wasm"))) throw new Error("no pkg/: run `npm run setup` first");
     const all = readdirSync(join(root, "examples")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
@@ -1524,6 +1628,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - expressions: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-parameters")) {
+            try {
+                await checkParameters(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2") });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - parameters: ${e.message}`);
             }
         }
     } finally {
