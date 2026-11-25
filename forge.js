@@ -562,7 +562,8 @@ function constraintName(sketch, id) {
     const k = sketch.constraints?.find((x) => x.id === id);
     if (!k) return `constraint ${id}`;
     const value = k.value !== undefined && sk.DIMENSIONS.has(k.kind) ? ` = ${roundedOrStored(shownValue(k))}${k.kind === "angle" ? "°" : ""}${k.driving === false ? " (driven)" : ""}` : "";
-    return `${k.kind.replace(/_/g, " ")} ${k.id}${value}`;
+    const expr = typeof k.expr === "string" && k.driving !== false && sk.DIMENSIONS.has(k.kind) ? ` (${editText(k.expr)})` : "";
+    return `${k.kind.replace(/_/g, " ")} ${k.id}${value}${expr}`;
 }
 // Why a solve or a drag did not converge, naming what it fights.
 function solveFailure(sketch, report) {
@@ -3628,7 +3629,7 @@ function renderProps() {
     }
     for (const input of propsEl.querySelectorAll("input")) {
         if (input === document.activeElement) continue;
-        if (input.dataset.dim === "value") { const v = round(shownValue(dim.k)); if (input.value !== String(v)) input.value = v; continue; }
+        if (input.dataset.dim === "value") { if (input.getAttribute("aria-invalid") !== "true") showValue(input, shownValue(dim.k), dim.k.driving === false ? undefined : dim.k.expr); continue; }
         const f = fields[+input.dataset.field];
         if (isBody(c)) { if (input.getAttribute("aria-invalid") !== "true") showValue(input, f.get(), c.exprs?.[f.key]); continue; }
         const v = round(f.get());
@@ -3662,10 +3663,10 @@ function evalText(text, extra) {
     }
     return r;
 }
-// The field's text: { value, expr? , define? } (define: { name, value } -- a parameter it
-// makes), { error }, or { empty }. The field's `data-min` / `data-max` bound the value.
-function typedValue(el) {
-    const t = parseTyped(el.value);
+// A field's text: { value, expr? , define? } (define: { name, value } -- a parameter it
+// makes), { error }, or { empty }. `min` / `max` bound the value.
+function typedText(text, { min, max } = {}) {
+    const t = parseTyped(text);
     if (t.empty) return t;
     let r, define;
     if (t.number !== undefined) r = { value: t.number };
@@ -3677,10 +3678,12 @@ function typedValue(el) {
         r = evalText(t.expr, { [define.name]: define.value });
     } else r = evalText(t.expr);
     if (r.error !== undefined) return { error: r.error };
-    const lo = el.dataset.min, hi = el.dataset.max;
+    const lo = min, hi = max;
     if ((lo !== undefined && r.value < +lo) || (hi !== undefined && r.value > +hi)) return { error: `${round(r.value)} is not within ${lo ?? "-∞"} .. ${hi ?? "∞"}` };
     return { value: r.value, ...(t.expr ? { expr: t.expr } : {}), ...(define ? { define } : {}) };
 }
+// The field's text as `typedText` takes it, its `data-min` / `data-max` the bounds.
+function typedValue(el) { return typedText(el.value, el.dataset); }
 // The expression as a field shows it to edit: without its `=` where that reads the same.
 const editText = (expr) => { const bare = expr.slice(1); return parseTyped(bare).expr === expr ? bare : expr; };
 // The field shows `value` (rounded), unless it has focus; ƒx when `expr`.
@@ -3957,7 +3960,10 @@ function replaceParam(name) {
 // field edits, which `name = value` links (none: a tool's field, which takes expressions
 // of the parameters there are); `calc`: the field keeps the value, not the expression (a
 // tool's step, which nothing stores).
-function wireExpr(el, { target = null, calc = false } = {}) {
+// `commit(t)`: the field's own route for what is typed (a value, an expression, a `define`,
+// or nothing), true where it took -- false keeps the text, red, the status line holding what
+// `commit` said.
+function wireExpr(el, { target = null, calc = false, commit = null } = {}) {
     el.addEventListener("focus", () => {
         if (el._shown?.expr && el.value === String(round(el._shown.value))) el.value = editText(el._shown.expr);
         el._at = el.value;
@@ -3965,6 +3971,17 @@ function wireExpr(el, { target = null, calc = false } = {}) {
     });
     el.addEventListener("change", () => {
         const t = typedValue(el);
+        if (commit) {
+            // Marked red while it commits: a re-render under it keeps the text where it is refused.
+            el.setAttribute("aria-invalid", "true");
+            if (!commit(t)) return;
+            el.removeAttribute("aria-invalid");
+            el._shown = t.expr ? { value: t.value, expr: t.expr } : { value: t.value };
+            el._at = t.expr ? editText(t.expr) : el.value;
+            el._live = false;
+            markExpr(el);
+            return;
+        }
         if (t.empty) return;
         if (t.error !== undefined) { el.setAttribute("aria-invalid", "true"); say(t.error, true); return; }
         el.removeAttribute("aria-invalid");
@@ -8348,9 +8365,10 @@ function dimensionShape(k) {
 }
 // A dimension's value as its label shows it: an angle in degrees, a radius with R, a
 // diameter with ⌀, a driven one in parentheses (`v` what it measures now).
+// One that drives and follows an expression is marked ƒx: `ƒx ⌀22`.
 function dimensionText(k, v) {
     const n = k.kind === "angle" ? `${fmt(v * 180 / Math.PI)}°` : k.kind === "radius" ? `R${fmt(v)}` : k.kind === "diameter" ? `⌀${fmt(v)}` : fmt(v);
-    return k.driving === false ? `(${n})` : n;
+    return k.driving === false ? `(${n})` : typeof k.expr === "string" ? `ƒx ${n}` : n;
 }
 // The value a dimension shows and is typed in: what it holds (a driven one: what it
 // measures now), an angle in degrees.
@@ -8424,8 +8442,9 @@ function drawDimensions(rects) {
             const hovered = liveHover()?.sketch === sketch.id && hoverConstraint.id === k.id;
             const colour = chosen ? ACCENT : hovered ? HOVER_EDGE : conflicts.has(k.id) ? CONFLICT_COLOUR : unapplied.has(k.id) ? NOT_APPLIED_COLOUR
                 : k.driving === false ? DRIVEN_COLOUR : DIMENSION_COLOUR;
-            const rect = drawDimensionShape(g, dimensionText(k, k.driving === false ? g.now : k.value ?? g.now), px, colour);
-            if (rect) dimensionRects.push({ sketch: sketch.id, id: k.id, rect });
+            const text = dimensionText(k, k.driving === false ? g.now : k.value ?? g.now);
+            const rect = drawDimensionShape(g, text, px, colour);
+            if (rect) dimensionRects.push({ sketch: sketch.id, id: k.id, rect, text });
         }
         ctx.restore();
     }
@@ -8756,7 +8775,7 @@ function noticeNext(text) {
 function sayDof(builtText) {
     const line = dofLine();
     if (builtText !== null) { say([builtText, line, pendingNotice].filter(Boolean).join(" · ")); pendingNotice = null; }
-    else if (line && line !== dofSaid && !statusEl.classList.contains("error")) say(line);
+    else if (line && line !== dofSaid && !statusEl.classList.contains("error")) { say([line, pendingNotice].filter(Boolean).join(" · ")); pendingNotice = null; }   // a carried notice stays beside it
     dofSaid = line;
 }
 // The selected dimension's rows in the dialog: its value (an angle's in degrees; a driven
@@ -8769,16 +8788,14 @@ function dimensionRows(sketch, k) {
     const row = document.createElement("label");
     row.className = "row";
     const input = document.createElement("input");
-    input.type = "number"; input.step = "any"; input.dataset.dim = "value";
-    input.value = round(shownValue(k));
+    input.type = "text"; input.inputMode = "decimal"; input.spellcheck = false; input.dataset.dim = "value";
     input.disabled = k.driving === false;
     const fresh = () => sketch.constraints?.find((x) => x.id === k.id);
-    input.addEventListener("change", () => {
-        const v = +input.value, now = fresh();
-        if (!now) return;
-        if (input.value === "" || !Number.isFinite(v) || !setDimensionValue(sketch.id, k.id, v)) input.value = round(shownValue(fresh() ?? now));
-    });
+    // A number, an expression or `name = value`, as a field takes them (`wireExpr`); the
+    // dimension set and solved (`typedDimension`), or the row kept red with the reason said.
+    wireExpr(input, { commit: () => (fresh() ? typedDimension(sketch.id, k.id, input.value) : false) });
     row.append(k.kind === "angle" ? "angle°" : "value", input);
+    showValue(input, shownValue(k), k.driving === false ? undefined : k.expr);
     const toggle = document.createElement("div");
     toggle.className = "row buttons";
     for (const [text, driving] of [["driving", true], ["driven", false]]) {
@@ -8902,7 +8919,7 @@ function editDimension(sketchId, id, change) {
     const start = constrainedStart(sketch);
     const k = sketch.constraints.find((x) => x.id === id);
     const picks = (k.refs ?? []).map((spot) => ({ spot }));
-    let failure = null;
+    let failure = null, followed = null;
     // `k` is written in place below, untouched: the edit run (or the restore) touches the sketch.
     try {
         const model = modelFor(sketch);
@@ -8910,7 +8927,11 @@ function editDimension(sketchId, id, change) {
             const got = sk.setValue(wasm, model, id, change.value);
             if (!got.ok) failure = refusalText(sketch, got, picks);
             else if (got.report.status !== "converged") failure = solveFailure(sketch, got.report);
-            else { k.value = change.value; failure = writeSolved(sketch, model).error; }
+            else {
+                k.value = change.value;
+                if ("expr" in change) { if (change.expr === null || change.expr === undefined) delete k.expr; else k.expr = change.expr; }
+                failure = writeSolved(sketch, model).error;
+            }
         } else if (change.driving) {
             failure = drive(sketch, model, k, picks) ?? writeSolved(sketch, model).error;
         } else {
@@ -8918,6 +8939,7 @@ function editDimension(sketchId, id, change) {
             if (!got.ok) failure = refusalText(sketch, got, picks);
             else {
                 k.driving = false;
+                if (typeof k.expr === "string") { followed = k.expr; delete k.expr; }   // a driven one reports: it follows nothing
                 const v = sk.measure(wasm, model, id);
                 if (!unholdable(k.kind, v)) k.value = v;   // else the value it held: one the kernel loads
                 failure = writeSolved(sketch, model).error;
@@ -8933,21 +8955,41 @@ function editDimension(sketchId, id, change) {
         else if (settleRefused(sketch)) items = changedSince(start);   // a record the new value lets apply, in its step
     }
     if (failure) { pendingNotice = null; restoreStart(start); refuse(`${name}: ${failure}`); renderProps(); return false; }
-    if (items.length) run({ op: "edit", items });
+    // `define`: the parameter the text made and the solved edit, one `params` commit.
+    if (change.define) {
+        if (run({ op: "params", set: { [change.define.name]: change.define.value }, sketchEdits: items }) === false) { renderProps(); return false; }
+    } else if (items.length) run({ op: "edit", items });
     renderList();
     renderProps();
     schedule();
+    if (followed) noticeNext(`${constraintName(sketch, id)} · no longer follows ${editText(followed)}`);
     return true;
 }
-// A value typed for a dimension (an angle's in degrees). A driven one is not typed: it
-// reports the geometry.
-function setDimensionValue(sketchId, id, typed) {
+// A value typed for a dimension (an angle's in degrees), with the expression it came from
+// (`expr`: null for a plain number, which unlinks it) and the parameter the text makes
+// (`define`). A driven one is not typed: it reports the geometry.
+function setDimensionValue(sketchId, id, typed, { expr, define } = {}) {
     const sketch = byId(sketchId), k = sketch?.constraints?.find((x) => x.id === id);
     if (!k) return false;
     if (k.driving === false) { say(`${constraintName(sketch, id)} is driven -- it reports the geometry; make it driving to set it`, true); return false; }
-    // An angle typed in degrees, taken in (-180, 180].
-    const deg = k.kind === "angle" ? (((typed % 360) + 360) % 360 > 180 ? ((typed % 360) + 360) % 360 - 360 : ((typed % 360) + 360) % 360) : typed;
-    return editDimension(sketchId, id, { value: k.kind === "angle" ? deg * Math.PI / 180 : typed });
+    const change = { value: sk.dimensionValue(k.kind, typed) };   // an angle in degrees taken in (-180, 180], stored in radians
+    if (expr !== undefined) change.expr = expr;
+    if (define) change.define = define;
+    return editDimension(sketchId, id, change);
+}
+// A dimension's text typed, in the dialog's row or over its label: a number, an expression
+// of the parameters, or `name = value` (the parameter made with it, one commit). Refused --
+// the status line says why, false -- where it is driven, empty, does not evaluate, does not
+// solve, or makes a parameter while a tool's session is open.
+function typedDimension(sketchId, id, text) {
+    const sketch = byId(sketchId), k = sketch?.constraints?.find((x) => x.id === id);
+    if (!k) return false;
+    if (k.driving === false) { say(`${constraintName(sketch, id)} is driven -- it reports the geometry; make it driving to set it`, true); return false; }
+    const t = typedText(text);
+    if (t.empty) { say("a dimension takes a number or an expression", true); return false; }
+    if (t.error !== undefined) { say(t.error, true); return false; }
+    if (t.define && tool) { say(`${t.define.name} = ...: finish ${tool.title} first (OK), then type it`, true); return false; }
+    return setDimensionValue(sketchId, id, t.value, { expr: t.expr ?? null, define: t.define });
 }
 function setDimensionDriving(sketchId, id, driving) {
     return editDimension(sketchId, id, { driving });
@@ -8961,22 +9003,28 @@ function openDimensionEditor(hit) {
     if (!k) return;
     if (k.driving === false) { say(`${constraintName(sketch, k.id)} is driven -- it reports the geometry; make it driving (in the dialog) to type its value`, true); return; }
     const el = document.createElement("input");
-    el.type = "number"; el.step = "any"; el.className = "dim-edit";
-    el.value = round(shownValue(k));
+    el.type = "text"; el.inputMode = "decimal"; el.spellcheck = false; el.className = "dim-edit";
+    el.value = k.expr ? editText(k.expr) : round(shownValue(k));
     const [x, y, w] = hit.rect;
     el.style.left = `${Math.round(x + w / 2 - 38)}px`;
     el.style.top = `${Math.round(y - 1)}px`;
     overlay.parentElement.append(el);
     dimEditor = { el, sketch: hit.sketch, id: hit.id };
+    // What is typed, evaluated as it is typed: red with the kernel's words, or "= 22" -- nothing committed.
+    el.addEventListener("input", () => {
+        const t = typedText(el.value);
+        if (t.error !== undefined) { el.setAttribute("aria-invalid", "true"); el.title = t.error; }
+        else { el.removeAttribute("aria-invalid"); el.title = t.value !== undefined ? `= ${round(t.value)}` : ""; }
+    });
     el.addEventListener("keydown", (e) => {
         e.stopPropagation();   // the page's keys (WASD, Delete, Enter, Esc) are not this field's
         if (e.key === "Escape") { e.preventDefault(); closeDimensionEditor(); return; }
         if (e.key !== "Enter") return;
         e.preventDefault();
-        const ed = dimEditor, v = +el.value, blank = el.value === "";
-        closeDimensionEditor();
-        if (blank || !Number.isFinite(v)) { say("a dimension takes a number", true); return; }
-        setDimensionValue(ed.sketch, ed.id, v);
+        const ed = dimEditor;
+        // Taken: the editor goes. Refused: it stays, red, the status line saying why.
+        if (typedDimension(ed.sketch, ed.id, el.value)) { if (dimEditor?.el === el) closeDimensionEditor(); }
+        else if (dimEditor?.el === el) { el.setAttribute("aria-invalid", "true"); el.focus(); }
     });
     el.addEventListener("blur", () => { if (dimEditor?.el === el) closeDimensionEditor(); });
     el.focus();
@@ -10537,7 +10585,11 @@ function installTestHook() {
         selection: () => [...selection],
         select: (ids) => setSelection(ids),
         // Each dimension label drawn now: its sketch, record id and box in overlay pixels.
-        dimensionLabels: () => dimensionRects.map((d) => ({ sketch: d.sketch, id: d.id, rect: [...d.rect] })),
+        dimensionLabels: () => dimensionRects.map((d) => ({ sketch: d.sketch, id: d.id, rect: [...d.rect], text: d.text })),
+        // Dimension `id` of sketch `sketch` selected as a click on its label selects it, or
+        // its label's editor opened as a double-click opens it: false where no label is drawn.
+        selectDimension: (sketch, id) => { const hit = dimensionRects.find((d) => d.sketch === sketch && d.id === id); if (!hit) return false; selectDimension(hit); return true; },
+        openDimensionEditor: (sketch, id) => { const hit = dimensionRects.find((d) => d.sketch === sketch && d.id === id); if (!hit) return false; openDimensionEditor(hit); return true; },
         // The last commands applied, in the order they were applied.
         applied: () => applied.slice(-8),
         // The worker stopped on the body it was building, as a kernel trap would stop it.

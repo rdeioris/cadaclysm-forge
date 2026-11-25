@@ -27,6 +27,7 @@
 //     node test/browser.mjs --no-expressions        # no expression field check
 //     node test/browser.mjs --no-parameters         # no Parameters panel check
 //     node test/browser.mjs --no-param-history      # no parameter undo / load / duplicate / pattern check
+//     node test/browser.mjs --no-sketch-expressions # no sketch dimension expression check
 //
 // Needs `npm run setup` first. Exits 1 on the first example that fails.
 import { spawn } from "node:child_process";
@@ -1625,6 +1626,151 @@ async function checkParamHistory(cdp, base, { webgl2 }) {
     }
 }
 
+// A sketch's dimensions take expressions: the hexacopter's plate (a polygon r 104 held by a
+// centre-vertex distance, a hole held by its diameter and its distance from the centre).
+// Part 1, the editors: `hole_d` typed in the dialog's row links the diameter (ƒx ⌀22, one
+// commit); a real double-click on the distance's label opens the canvas editor, `plate_r`
+// links it; `ring = 80` makes the parameter and links the hole's distance in one commit,
+// one undo takes both; `2,5` keeps the editor open, red, with the kernel's words; a driven
+// dimension drops its expression and takes no typing; `name = 3` with a tool open is refused.
+async function checkSketchExpressions(cdp, base, { webgl2, out }) {
+    const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    const T = (expr) => evaluate(`window.__forgeTest.${expr}`);
+    const run = async (cmd) => { await T(`run(${JSON.stringify(cmd)})`); await sleep(50); await settled(); };
+    const head = () => T("headCount()");
+    const params = async () => { const p = await T("params()"); return JSON.stringify(Object.fromEntries(Object.entries(p).sort(([a], [b]) => (a < b ? -1 : 1)))); };
+    const record = async (S, id) => (await T("items()")).find((c) => c.id === S)?.constraints?.find((k) => k.id === id);
+    const label = async (S, id) => (await T("dimensionLabels()")).find((d) => d.sketch === S && d.id === id);
+    const key = async (k, code, vk) => {
+        await evaluate("document.activeElement?.blur?.()");
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+        await sleep(100); await settled();
+    };
+    // The canvas editor: its text typed (an `input` per text), then Enter or Esc on it.
+    const editor = () => evaluate(`(() => { const el = document.querySelector("#views input.dim-edit"); return el ? { value: el.value, invalid: el.getAttribute("aria-invalid") === "true" } : null; })()`);
+    const typeEditor = async (text, k = "Enter") => {
+        const ok = await evaluate(`(() => { const el = document.querySelector("#views input.dim-edit"); if (!el) return false; el.value = ${JSON.stringify(text)};
+            el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new KeyboardEvent("keydown", { key: ${JSON.stringify(k)}, bubbles: true, cancelable: true })); return true; })()`);
+        if (!ok) throw new Error(`no dimension editor to type ${text} in`);
+        await sleep(100); await settled();
+    };
+    try {
+        await settled();
+        await run({ op: "params", set: { plate_r: 104, hole_d: 22 } });
+        const S = await T("nextId()");
+        const P = S + 1, H = S + 2;
+        await run({ op: "sketch", id: S, mode: "offset", base: "top", offset: 0 });
+        await run({ op: "add", id: P, kind: "polygon", plane: S, shape: { cx: 0, cy: 0, r: 104, sides: 6, angle: 0 } });
+        await run({ op: "add", id: H, kind: "circle", plane: S, shape: { cx: 80, cy: 0, r: 11 } });
+        await run({ op: "edit", items: [{ id: S, constraints: [
+            { id: 1, kind: "fix", refs: [{ curve: P, at: "centre" }] },
+            { id: 2, kind: "distance", refs: [{ curve: P, at: "centre" }, { curve: P, at: "vertex:0" }], value: 104, driving: true },
+            { id: 3, kind: "diameter", refs: [{ curve: H, at: "curve" }], value: 22, driving: true },
+            { id: 4, kind: "distance", refs: [{ curve: P, at: "centre" }, { curve: H, at: "centre" }], value: 80, driving: true }] }] });
+        await evaluate(`document.querySelector('button[data-view="0"]').click()`);   // Top alone: the labels are drawn there
+        await sleep(200);
+        await key("f", "KeyF", 70);   // every view frames the plate
+        await until("the plate's dimension labels", async () => (await T("dimensionLabels()")).filter((d) => d.sketch === S).length === 3);
+
+        // The dialog's row: `hole_d` links the diameter, one commit, ƒx on the row and the label.
+        if (!(await T(`selectDimension(${S}, 3)`))) throw new Error("no label for diameter 3");
+        await sleep(100); await settled();
+        const head0 = await head();
+        const typedRow = await evaluate(`(() => { const el = document.querySelector('input[data-dim="value"]'); if (!el) return false; el.focus(); el.value = "hole_d";
+            el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); return true; })()`);
+        if (!typedRow) throw new Error("no value row for diameter 3");
+        await sleep(100); await settled();
+        let k = await record(S, 3);
+        if (k.expr !== "=hole_d" || k.value !== 22) throw new Error(`hole_d in the row leaves diameter 3 ${JSON.stringify(k)}`);
+        if (await head() !== head0 + 1) throw new Error(`hole_d in the row is ${(await head()) - head0} commits`);
+        const row = await evaluate(`(() => { const el = document.querySelector('input[data-dim="value"]'); return { expr: el.closest(".row").classList.contains("expr"), value: el.value }; })()`);
+        if (!row.expr || row.value !== "22") throw new Error(`the row shows ${JSON.stringify(row)}`);
+        await until("the label ƒx ⌀22", async () => (await label(S, 3))?.text === "ƒx ⌀22");
+
+        // A real double-click on the distance's label: the canvas editor, 104; `plate_r`, Enter.
+        const origin = await evaluate(`(() => { const r = document.getElementById("overlay").getBoundingClientRect(); return [r.left, r.top]; })()`);
+        const l2 = await label(S, 2);
+        if (!l2) throw new Error("no label for distance 2");
+        const at = [origin[0] + l2.rect[0] + l2.rect[2] / 2, origin[1] + l2.rect[1] + l2.rect[3] / 2];
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at[0], y: at[1], button: "none", pointerType: "mouse" });
+        for (const clickCount of [1, 2]) {
+            await send("Input.dispatchMouseEvent", { type: "mousePressed", x: at[0], y: at[1], button: "left", buttons: 1, clickCount, pointerType: "mouse" });
+            await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: at[0], y: at[1], button: "left", buttons: 0, clickCount, pointerType: "mouse" });
+        }
+        await sleep(150);
+        let ed = await editor();
+        if (!ed || ed.value !== "104") throw new Error(`a double-click on distance 2's label opens ${JSON.stringify(ed)}`);
+        await typeEditor("plate_r");
+        k = await record(S, 2);
+        if (k.expr !== "=plate_r" || k.value !== 104) throw new Error(`plate_r over the label leaves distance 2 ${JSON.stringify(k)}`);
+        if (await editor()) throw new Error("the editor stays open after plate_r");
+
+        // `ring = 80` over distance 4: the parameter and the link, one commit; one undo takes both.
+        const head1 = await head();
+        if (!(await T(`openDimensionEditor(${S}, 4)`))) throw new Error("no label for distance 4");
+        await typeEditor("ring = 80");
+        if (await params() !== JSON.stringify({ hole_d: 22, plate_r: 104, ring: 80 })) throw new Error(`ring = 80 leaves ${await params()}`);
+        if ((await record(S, 4)).expr !== "=ring") throw new Error(`ring = 80 leaves distance 4 ${JSON.stringify(await record(S, 4))}`);
+        if (await head() !== head1 + 1) throw new Error(`ring = 80 is ${(await head()) - head1} commits`);
+        await T("undo()"); await sleep(100); await settled();
+        if (await params() !== JSON.stringify({ hole_d: 22, plate_r: 104 }) || (await record(S, 4)).expr !== undefined) throw new Error(`one undo of ring = 80 leaves ${await params()} ${JSON.stringify(await record(S, 4))}`);
+        await T("redo()"); await sleep(100); await settled();
+        if ((await record(S, 4)).expr !== "=ring") throw new Error("redo does not bring ring back");
+
+        // `2,5`: the editor stays, red, the kernel's words; nothing committed; Esc closes it.
+        const head2 = await head();
+        await T(`openDimensionEditor(${S}, 4)`);
+        await typeEditor("2,5");
+        ed = await editor();
+        const said = await T("status()");
+        if (!ed || !ed.invalid || ed.value !== "2,5") throw new Error(`2,5 leaves the editor ${JSON.stringify(ed)}`);
+        if (!said.error || !said.text) throw new Error(`2,5 says ${JSON.stringify(said)}`);
+        if (await head() !== head2) throw new Error("2,5 committed");
+        await typeEditor("2,5", "Escape");
+        if (await editor()) throw new Error("Esc leaves the editor open");
+
+        // Driven: the expression goes ("no longer follows ring"), and the label takes no typing.
+        await T(`selectDimension(${S}, 4)`);
+        await sleep(100); await settled();
+        await evaluate(`document.querySelector('button[data-dim="driven"]').click()`);
+        await sleep(100); await settled();
+        k = await record(S, 4);
+        const drivenSaid = await T("status()");
+        if (k.driving !== false || k.expr !== undefined) throw new Error(`driven leaves distance 4 ${JSON.stringify(k)}`);
+        if (!/no longer follows ring/.test(drivenSaid.text)) throw new Error(`driven says ${JSON.stringify(drivenSaid)}`);
+        await T(`openDimensionEditor(${S}, 4)`);
+        if (await editor()) throw new Error("a driven dimension opens an editor");
+        if (!/is driven/.test((await T("status()")).text)) throw new Error(`the driven label says ${JSON.stringify(await T("status()"))}`);
+
+        // A tool open (Sketch › move on the polygon): `wid = 3` is refused, the parameters stay.
+        await T(`select([${P}])`);
+        await key("m", "KeyM", 77);
+        if (!(await T("sketchMoveState()"))) throw new Error("M opens no Sketch › move");
+        const before = await params();
+        if (!(await T(`openDimensionEditor(${S}, 3)`))) throw new Error("no label for diameter 3 in Sketch › move");
+        await typeEditor("wid = 3");
+        const toolSaid = await T("status()");
+        if (!/^wid = \.\.\.: finish .+ first \(OK\), then type it$/.test(toolSaid.text) || await params() !== before) throw new Error(`wid = 3 in a session: ${JSON.stringify(toolSaid)} ${await params()}`);
+        await typeEditor("wid = 3", "Escape");
+        await key("Escape", "Escape", 27);
+
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - sketch expressions: hole_d in the dialog's row links diameter 3 (one commit, ƒx ⌀22); a double-click on a label opens its editor, plate_r links it; ring = 80 makes the parameter and links distance 4 in one commit, one undo takes both; 2,5 stays red with the kernel's words; driven drops the expression and takes no typing; a parameter is not made with a tool open");
+    } catch (e) {
+        if (out) {
+            mkdirSync(out, { recursive: true });
+            const shot = await send("Page.captureScreenshot", { format: "png" }).catch(() => null);
+            if (shot) writeFileSync(join(out, `sketch-expressions${webgl2 ? "-webgl2" : ""}-failed.png`), Buffer.from(shot.data, "base64"));
+        }
+        throw e;
+    } finally {
+        await close();
+    }
+}
+
 async function main() {
     if (!existsSync(join(root, "pkg", "cadaclysm_bg.wasm"))) throw new Error("no pkg/: run `npm run setup` first");
     const all = readdirSync(join(root, "examples")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
@@ -1738,6 +1884,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - parameter history: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-sketch-expressions")) {
+            try {
+                await checkSketchExpressions(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2"), out });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - sketch expressions: ${e.message}`);
             }
         }
     } finally {
