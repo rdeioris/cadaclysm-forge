@@ -44,6 +44,12 @@
 //                                               JSON text, or `error`),
 //                                               nothing applied -- the page applies the op and
 //                                               sends it back as any other
+//     eval({ req, texts, overrides })           the texts evaluated on the replica once
+//                                               everything sent is built (`document_eval`, the
+//                                               overrides laid over its parameters), answered
+//                                               `{ kind: "evaluated", req, values }`: one
+//                                               `{ value }` or `{ error }` per text -- what a
+//                                               field that follows a body shows
 //     pick({ req, id, what, indices })          answer `{ kind: "picked", req, refs }` (or
 //                                               `{ kind: "picked", req, error }`), once the
 //                                               replica is evaluated (`documentPickRefs`: face
@@ -129,6 +135,7 @@
 import { createItemSync } from "./forge-items.js";
 import { Model, UNITS, openDocument, helperId } from "./forge-model.js";
 import { commandBatch } from "./forge-commands.js";
+import { evalAll } from "./forge-exprs.js";
 import { documentPickRefs, faceFrames, bodyNode, docPicks } from "./forge-picks.js";
 
 export const THROTTLE_MS = 40;
@@ -356,6 +363,7 @@ export function createForgeScene({ wasm, post, now = () => performance.now(), ho
                         const m = queue.shift();
                         if (m.kind === "pick") { if (stale) evaluate(); answerPick(m); }
                         else if (m.kind === "resolve") { if (stale) evaluate(); answerResolve(m); }
+                        else if (m.kind === "eval") { if (stale) evaluate(); answerEval(m); }
                         else change(m);
                     }
                     if (stale) evaluate();
@@ -418,6 +426,17 @@ export function createForgeScene({ wasm, post, now = () => performance.now(), ho
         } catch (error) {
             if (isTrap(error)) { fault(error, null); return; }
             post({ kind: "picked", req, error: String(error?.message ?? error) });
+        }
+    }
+
+    function answerEval({ req, texts, overrides }) {
+        try {
+            const list = Array.isArray(texts) ? texts : [];
+            if (doc === null) { post({ kind: "evaluated", req, values: list.map(() => ({ error: "no document is open" })) }); return; }
+            post({ kind: "evaluated", req, values: evalAll(wasm, doc, list, overrides ?? undefined) });
+        } catch (error) {
+            if (isTrap(error)) { fault(error, null); return; }
+            post({ kind: "evaluated", req, values: (texts ?? []).map(() => ({ error: String(error?.message ?? error) })) });
         }
     }
 
@@ -745,6 +764,7 @@ export function createForgeScene({ wasm, post, now = () => performance.now(), ho
         redo: () => enqueue({ kind: "redo" }),
         switchBranch: (branch) => enqueue({ kind: "switch", branch }),
         pick: (m) => enqueue({ ...m, kind: "pick" }),
+        eval: (m) => enqueue({ ...m, kind: "eval" }),
         exportFile, wanted, bitmap, resync: () => resync(), bodyOfItem, markDirty,
         get viewer() { return viewer(); }, get doc() { return doc; },
         solidOf: (id) => bodies.get(id)?.solid ?? null, figuresOf,
@@ -800,6 +820,7 @@ export function createForgeRouter({ scene, post, ready, host = null, cameras = n
                 else if (data.kind === "redo") scene.redo();
                 else if (data.kind === "switch") scene.switchBranch(data.branch);
                 else if (data.kind === "pick") scene.pick(data);
+                else if (data.kind === "eval") scene.eval(data);
                 else if (data.kind === "export") scene.exportFile(data);
                 else if (data.kind === "wanted") scene.wanted(data.items);
                 else if (data.kind === "bitmap") scene.bitmap(data);
@@ -812,6 +833,7 @@ export function createForgeRouter({ scene, post, ready, host = null, cameras = n
                 if (data.kind === "export") post({ kind: "exportFailed", req: data.req, error: String(error) });
                 else if (CHANGES.has(data.kind)) post({ kind: "opFailed", what: data.kind, error: String(error?.message ?? error) });
                 else if (data.kind === "pick") post({ kind: "picked", req: data.req, error: String(error?.message ?? error) });
+                else if (data.kind === "eval") post({ kind: "evaluated", req: data.req, values: (data.texts ?? []).map(() => ({ error: String(error?.message ?? error) })) });
                 else if (data.kind === "resolve") post({ kind: "resolved", req: data.req, error: String(error?.message ?? error) });
                 else if (data.kind === "view.create") post({ kind: "view.failed", id: data.id, message: String(error?.message ?? error) });
                 else console.error(`forge ${data.kind}:`, error);

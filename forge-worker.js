@@ -16,7 +16,9 @@
 // commits the drag, or alone when the drag commits nothing; `{ kind: "undo" }`,
 // `{ kind: "redo" }`, `{ kind: "switch", branch }` the same on the replica, `{ kind:
 // "dropRedo" }` a Cancel's undone commits left unnamed (forge-scene.js `dropRedo`); `{ kind: "pick",
-// req, id, what, indices }` the references to a pick, answered `picked {req, refs}`;
+// req, id, what, indices }` the references to a pick, answered `picked {req, refs}`; `{ kind:
+// "eval", req, texts, overrides }` texts evaluated on the built replica, answered `evaluated
+// {req, values}`;
 // `{ kind: "export", req, format, ids, names, looks, text, tolerance }` write a file;
 // `{ kind: "wanted", items }` and `{ kind: "bitmap", id, bitmap }` what to show
 // (forge-items.js); and every `view.*` of viewer-client.js. Worker to page: `progress`,

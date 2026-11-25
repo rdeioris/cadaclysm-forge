@@ -35,8 +35,8 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
     return `cadaclysm ${b.version} · ${b.branch} ${b.commit} · ${b.time.replace("T", " ").replace(/Z$/, " UTC")}`;
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
-import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor } from "./forge-exprs.js";
-import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, staleDimensions } from "./forge-commands.js";
+import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry } from "./forge-exprs.js";
+import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, staleDimensions, isDirectKey } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
 import * as sk from "./forge-constraints.js";
@@ -1191,6 +1191,7 @@ function afterChange({ reset = false } = {}) {
     renderTimeline();
     renderParams();
     renderStale();
+    refreshLive();   // what follows a body, asked again behind the change (a parameter that reads one)
     schedule();
     wakeSettled();
 }
@@ -3673,14 +3674,16 @@ const round = (v) => Math.round(v * 1000) / 1000;
 // document itself (`document_eval`, `evalOn`), cached per parameters and text.
 let exprCache = { params: null, texts: new Map() };
 const docParams = () => wasm.cadaclysm_blacksmith_document_params(doc);
-// `text`'s value under the document's parameters (and `extra` ones): { value } or { error }.
+// `text`'s value under the document's parameters (and `extra` ones): { value } or { error },
+// cached per document revision and text; { pending: true } where it reads a body (directly
+// or through a parameter), which only the worker has built (`evalLive`).
 function evalText(text, extra) {
-    const at = docParams();
+    const at = `${wasm.cadaclysm_blacksmith_document_revision(doc)}\n${docParams()}`;
     if (exprCache.params !== at) exprCache = { params: at, texts: new Map() };
     const key = extra ? `${JSON.stringify(extra)}\n${text}` : text;
     let r = exprCache.texts.get(key);
     if (!r) {
-        r = evalOn(wasm, doc, text, extra);
+        r = readsGeometry(text, { ...JSON.parse(docParams()), ...extra }) ? { pending: true } : evalOn(wasm, doc, text, extra);
         exprCache.texts.set(key, r);
     }
     return r;
@@ -3700,9 +3703,21 @@ function typedText(text, { min, max } = {}) {
         r = evalText(t.expr, { [define.name]: define.value });
     } else r = evalText(t.expr);
     if (r.error !== undefined) return { error: r.error };
-    const lo = min, hi = max;
-    if ((lo !== undefined && r.value < +lo) || (hi !== undefined && r.value > +hi)) return { error: `${round(r.value)} is not within ${lo ?? "-∞"} .. ${hi ?? "∞"}` };
-    return { value: r.value, ...(t.expr ? { expr: t.expr } : {}), ...(define ? { define } : {}) };
+    if (r.pending) return { pending: true, expr: t.expr, ...(define ? { define } : {}) };
+    return bounded(r.value, { min, max }, t.expr, define);
+}
+// `value` within `min` / `max`, as a typed field's result.
+function bounded(value, { min, max } = {}, expr, define) {
+    if ((min !== undefined && value < +min) || (max !== undefined && value > +max)) return { error: `${round(value)} is not within ${min ?? "-∞"} .. ${max ?? "∞"}` };
+    return { value, ...(expr ? { expr } : {}), ...(define ? { define } : {}) };
+}
+// `typedText`, a text that reads a body evaluated by the worker: a promise of the same result.
+function typedTextAsync(text, bounds = {}) {
+    const t = typedText(text, bounds);
+    if (!t.pending) return Promise.resolve(t);
+    return evalLive([t.expr], t.define ? { [t.define.name]: t.define.value } : undefined).then(
+        ([r]) => (r.error !== undefined ? { error: r.error } : bounded(r.value, bounds, t.expr, t.define)),
+        (e) => ({ error: String(e?.message ?? e) }));
 }
 // The field's text as `typedText` takes it, its `data-min` / `data-max` the bounds.
 function typedValue(el) { return typedText(el.value, el.dataset); }
@@ -3745,7 +3760,7 @@ function liveTyped(el) {
     const t = typedValue(el);
     if (t.error !== undefined) { el.setAttribute("aria-invalid", "true"); return null; }
     el.removeAttribute("aria-invalid");
-    if (t.value === undefined || t.define) return null;
+    if (t.value === undefined || t.define || t.pending) return null;   // a body's figure waits for Enter
     el._live = true;
     return t;
 }
@@ -3770,6 +3785,78 @@ function typedRow(input, i) {
     if (Object.values(exprs).some((e) => e !== null) || fieldsOf(c).some((g) => c.exprs?.[g.key] !== undefined)) cmd.exprs = exprs;
     run(cmd, true);
 }
+// Item field `at` ({ c, key }) set to `t` (a value and the expression that reads a body), as
+// the field's keystrokes would have run it: a body's row with its siblings (`typedRow`), any
+// other field alone (`runField`).
+function commitFollowing(at, t) {
+    const c = at.c, row = isBody(c) ? fieldsOf(c).find((g) => g.key === at.key) : undefined;
+    if (!row) { runField(c, at.key, t); return; }
+    row.set(t.value);
+    const cmd = { op: "set", id: c.id };
+    for (const k of ["transform", "place", ...(c.dims ? ["dims"] : [])]) cmd[k] = structuredClone(c[k]);
+    cmd.exprs = Object.fromEntries(fieldsOf(c).map((g) => [g.key, (g.key === at.key ? t.expr : c.exprs?.[g.key]) ?? null]));
+    run(cmd);
+}
+
+// ------------------------------------------------------------------ live values
+//
+// A field that follows a body (`=i12.max.z`) has the body's figure, which only the worker
+// has built: its text is evaluated there (`evalLive`, the worker's `eval`), after the build,
+// and the page's field set to the answer -- shown, never committed (the node holds the
+// expression, and the document builds it in order). The direct fields that read geometry
+// (`liveFields`), and the parameters that do, are asked again after every build
+// (`refreshLive`, 50 ms after the last `built` or `failed`).
+let evalReq = 0;
+const evalsOut = new Map();   // req -> { resolve, reject }
+function evalLive(texts, overrides) {
+    if (!texts.length) return Promise.resolve([]);
+    if (!worker) return Promise.reject(new Error("the forge worker is not running: the figure comes once it is"));
+    const req = ++evalReq;
+    worker.postMessage({ kind: "eval", req, texts: [...texts], ...(overrides ? { overrides } : {}) });
+    return new Promise((resolve, reject) => evalsOut.set(req, { resolve, reject }));
+}
+// Every field whose value the worker gives: { c, key, text } for an item's direct field that
+// reads geometry, { param, text } for a parameter that does.
+function liveFields() {
+    const params = JSON.parse(docParams());
+    const out = [];
+    for (const c of curves) {
+        if (c.local) continue;
+        for (const [key, text] of Object.entries(c.exprs ?? {})) if (typeof text === "string" && isDirectKey(c, key) && readsGeometry(text, params)) out.push({ c, key, text });
+    }
+    for (const [name, v] of Object.entries(params)) if (typeof v === "string" && readsGeometry(v, params)) out.push({ param: name, text: `=${name}` });
+    return out;
+}
+const liveParams = new Map();   // parameter -> { value } | { error }, the worker's last answer
+let liveTimer = null;
+function refreshLive() {
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(async () => {
+        const fields = liveFields();
+        if (!fields.length) { if (liveParams.size) { liveParams.clear(); paramsShown = null; renderParams(); } return; }
+        let values;
+        try { values = await evalLive(fields.map((f) => f.text)); } catch { return; }
+        liveParams.clear();
+        fields.forEach((f, k) => {
+            const r = values[k] ?? { error: "no answer" };
+            if (f.param !== undefined) { liveParams.set(f.param, r); return; }
+            if (r.value === undefined || byId(f.c.id) !== f.c) return;
+            setPageField(f.c, f.key, r.value);
+        });
+        paramsShown = null;
+        renderProps(); renderParams(); schedule();
+    }, 50);
+}
+// Item `c`'s page field `key` set to `v` where the page holds it: a body's row (X / Y / Z its
+// place in the world), else the field at that path.
+function setPageField(c, key, v) {
+    const row = isBody(c) ? fieldsOf(c).find((f) => f.key === key) : undefined;
+    if (row) { row.set(v); return; }
+    const path = key.split(".");
+    const holder = path.slice(0, -1).reduce((o, p) => o?.[p], c);
+    if (holder && typeof holder[path[path.length - 1]] === "number") holder[path[path.length - 1]] = v;
+}
+
 // ------------------------------------------------------------------ the parameters
 //
 // The Parameters panel: the document's parameters, one row each -- its name, its expression
@@ -3823,7 +3910,8 @@ function renderParams(force = false) {
     paramsShown = text;
     const params = JSON.parse(text);
     const names = Object.keys(params);
-    const values = evalAll(wasm, doc, names.map((n) => `=${n}`));
+    // A parameter that reads a body: the worker's figure (`refreshLive`), "…" until it comes.
+    const values = names.map((n) => (readsGeometry(`=${n}`, params) ? liveParams.get(n) ?? { pending: true } : evalOn(wasm, doc, `=${n}`)));
     paramsRowsEl.replaceChildren(...names.map((name, k) => {
         const row = document.createElement("div");
         row.className = "param-row";
@@ -3835,7 +3923,8 @@ function renderParams(force = false) {
         exprEl.title = "a number, or an expression of the other parameters (4.5 in, top_z - plate_t)";
         const valueEl = document.createElement("span");
         valueEl.className = "param-value";
-        if (values[k].error !== undefined) { valueEl.classList.add("error"); valueEl.textContent = values[k].error; valueEl.title = values[k].error; }
+        if (values[k].pending) { valueEl.textContent = "…"; valueEl.title = "the worker gives it once the bodies are built"; }
+        else if (values[k].error !== undefined) { valueEl.classList.add("error"); valueEl.textContent = values[k].error; valueEl.title = values[k].error; }
         else { valueEl.textContent = String(round(values[k].value)); valueEl.title = String(values[k].value); }
         const del = document.createElement("button");
         del.className = "param-delete"; del.textContent = "\u2715"; del.title = `delete ${name}`;
@@ -3889,7 +3978,9 @@ function fieldName(c, key) {
 // sent, but makes no row: the command sets and solves those.
 function recomputeFor(next) {
     const at = [];
-    for (const c of curves) if (!c.local) for (const [key, expr] of exprEntries(c)) if (typeof expr === "string") at.push({ c, key, expr });
+    // A field that reads a body (directly or through a parameter) makes no row: its node holds
+    // the expression, and the document builds it after the body (`refreshLive` shows it).
+    for (const c of curves) if (!c.local) for (const [key, expr] of exprEntries(c)) if (typeof expr === "string" && !readsGeometry(expr, next)) at.push({ c, key, expr });
     if (!at.length) return { values: [] };
     const got = evalAll(wasm, doc, at.map((r) => r.expr), overridesFor(JSON.parse(docParams()), next));
     const values = [];
@@ -3931,8 +4022,20 @@ function setParam(name, text, el) {
     const v = t.number !== undefined ? t.number : t.expr;
     if (v === params[name]) { el.removeAttribute("aria-invalid"); return; }
     const next = { ...params, [name]: v };
+    if (readsGeometry(`=${name}`, next)) {
+        // It reads a body: the worker evaluates it (the page has not built the bodies).
+        evalLive([`=${name}`], overridesFor(params, next)).then(([own]) => {
+            if (own.error !== undefined) { refuseCell(el, `${name}: ${own.error}`); return; }
+            commitParam(name, v, next, el);
+        }, (e) => refuseCell(el, `${name}: ${e?.message ?? e}`));
+        return;
+    }
     const own = evalOn(wasm, doc, `=${name}`, overridesFor(params, next));
     if (own.error !== undefined) { refuseCell(el, `${name}: ${own.error}`); return; }
+    commitParam(name, v, next, el);
+}
+// Parameter `name` set to `v` (the parameters then `next`) and every field it moves, one commit.
+function commitParam(name, v, next, el) {
     const r = recomputeFor(next);
     if (r.error !== undefined) { refuseCell(el, r.error); return; }
     el.removeAttribute("aria-invalid");
@@ -3990,7 +4093,7 @@ function deleteParam(name) {
 // Every user of `name` given its value, and `name` removed: one commit.
 function replaceParam(name) {
     const params = JSON.parse(docParams());
-    const own = evalOn(wasm, doc, `=${name}`);
+    const own = readsGeometry(`=${name}`, params) ? liveParams.get(name) ?? { error: "its figure has not come from the worker yet" } : evalOn(wasm, doc, `=${name}`);
     if (own.error !== undefined) { say(`${name}: ${own.error}`, true); return; }
     const { fields, others } = usersOf(name, params);
     const set = {};
@@ -4015,8 +4118,25 @@ function wireExpr(el, { target = null, calc = false, commit = null } = {}) {
         el._at = el.value;
         el._live = false;
     });
+    el.addEventListener("input", () => { el._pending = undefined; });
     el.addEventListener("change", () => {
-        const t = typedValue(el);
+        let t = typedValue(el);
+        if (t.pending && !commit) {
+            // A text that reads a body: the worker's figure, kept only if the field still holds it.
+            const text = el.value;
+            el._pending = text;
+            typedTextAsync(text, el.dataset).then((r) => {
+                if (el._pending !== text) return;
+                el._pending = undefined;
+                changed(r, true);
+            });
+            return;
+        }
+        changed(t, false);
+    });
+    // What is typed, taken: `following` -- a text that reads a body, its figure the worker's,
+    // which no keystroke ran -- runs its own command.
+    const changed = (t, following) => {
         if (commit) {
             // Marked red while it commits: a re-render under it keeps the text where it is refused.
             el.setAttribute("aria-invalid", "true");
@@ -4036,14 +4156,21 @@ function wireExpr(el, { target = null, calc = false, commit = null } = {}) {
             if (!at) { el.setAttribute("aria-invalid", "true"); say(`${t.define.name} = ...: a tool's field takes the parameters there are -- type ${t.define.name} = ... in an item's field`, true); return; }
             run({ op: "params", set: { [t.define.name]: t.define.value }, values: [{ id: at.c.id, key: at.key, value: t.value, expr: t.expr }] });
             el._shown = { value: t.value, expr: t.expr };
-        } else el._shown = calc || !t.expr ? { value: t.value } : { value: t.value, expr: t.expr };
+        } else {
+            if (following && !calc) {
+                const at = target?.();
+                if (!at) { el.setAttribute("aria-invalid", "true"); say("a tool's field takes the parameters there are: a body's figure goes in an item's field", true); return; }
+                commitFollowing(at, t);
+            }
+            el._shown = calc || !t.expr ? { value: t.value } : { value: t.value, expr: t.expr };
+        }
         el._at = el._shown.expr ? editText(el._shown.expr) : el.value;
         el._live = false;
         markExpr(el);
-        if (calc) el.value = round(t.value);
-    });
+        if (calc || el !== document.activeElement) el.value = round(t.value);
+    };
     el.addEventListener("blur", () => {
-        if (el.getAttribute("aria-invalid") === "true" || !el._shown) return;
+        if (el.getAttribute("aria-invalid") === "true" || !el._shown || el._pending !== undefined) return;
         el.value = round(el._shown.value);
     });
     el.addEventListener("keydown", (e) => {
@@ -9712,6 +9839,8 @@ function restartWorker(why, { blame = true, body = null, node = null } = {}) {
     picksOut.clear();
     for (const out of resolvesOut.values()) out(null);
     resolvesOut.clear();
+    for (const out of evalsOut.values()) out.reject(new Error(`the forge worker stopped (${why}): the figure comes once it is back`));
+    evalsOut.clear();
     progress = null; renderProgress();
     const now = performance.now();
     while (restarts.length && now - restarts[0] > RESTARTS.within) restarts.shift();
@@ -9772,6 +9901,12 @@ function onWorkerMessage({ data }) {
         out?.(data);
         return;
     }
+    if (data.kind === "evaluated") {
+        const out = evalsOut.get(data.req);
+        evalsOut.delete(data.req);
+        out?.resolve(data.values);
+        return;
+    }
     if (data.kind === "resolved") {
         const out = resolvesOut.get(data.req);
         resolvesOut.delete(data.req);
@@ -9821,6 +9956,7 @@ function onWorkerMessage({ data }) {
         return;
     }
     if (data.kind !== "built" && data.kind !== "failed") return;
+    refreshLive();   // a field that follows a body shows its new figure
     // A body's answer, under the key its node had in the worker: kept whatever its version
     // (a body back to the solid it keeps, and every body on an open, comes at the version it
     // had). A failure keeps the last table; the "no node" one has no key (null).

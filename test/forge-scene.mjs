@@ -742,4 +742,31 @@ const bodyItem = (id, extra = {}) => ({ key: `body:${id}`, deps: [], kind: "body
     assert.deepStrictEqual(of(posted, "forgotten").map((m) => m.ids), [[1]], "the group is never forgotten as a body");
 }
 
+// `eval`: texts evaluated on the replica once everything sent is built (`document_eval`), so a
+// path into a body reads the body the page's last op made; answered `evaluated` in order, one
+// result per text. Through the router as the worker gets it.
+{
+    const { page, s, posted } = await pair();
+    const route = createForgeRouter({ scene: s, post: (m) => posted.push(m), ready: Promise.resolve() });
+    // Sent with the op, before the build: answered after it.
+    s.op(page.run(BOX));
+    route({ kind: "eval", req: 7, texts: ["=i1.max.z", "=nope", "=i1.centroid.z / 2"] });
+    await new Promise((r) => setTimeout(r, 0));
+    await s.drain();
+    const answer = of(posted, "evaluated");
+    assert.deepStrictEqual(answer, [{ kind: "evaluated", req: 7, values: [{ value: 20 }, { error: "unknown name `nope`" }, { value: 5 }] }]);
+    assert.ok(posted.indexOf(answer[0]) > posted.findIndex((m) => m.kind === "built" && m.id === 1), "answered after the box is built");
+    // An op that changes the box, then an eval: the new value.
+    s.op(page.run({ op: "set", id: 1, dims: [20, 20, 32] }));
+    s.eval({ req: 8, texts: ["=i1.max.z"] });
+    await s.drain();
+    assert.deepStrictEqual(of(posted, "evaluated").at(-1), { kind: "evaluated", req: 8, values: [{ value: 32 }] });
+    // No document open: every text answers the error.
+    const lone = harness();
+    lone.s.eval({ req: 9, texts: ["=1"] });
+    await lone.s.drain();
+    assert.deepStrictEqual(of(lone.posted, "evaluated"), [{ kind: "evaluated", req: 9, values: [{ error: "no document is open" }] }]);
+    page.free();
+}
+
 console.log("forge-scene: ok");
