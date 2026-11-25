@@ -14,7 +14,7 @@ import { buildModel, freeModel, solveModel, writeBack, addConstraint, removeCons
 import { isBody } from "../forge-model.js";
 import { docPicks } from "../forge-picks.js";
 import { readFileSync } from "node:fs";
-import { renameIn } from "../forge-exprs.js";
+import { renameIn, evaluate } from "../forge-exprs.js";
 
 const wasm = await loadWasm();
 const K = "cadaclysm_blacksmith_";
@@ -2192,6 +2192,52 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     assert.deepStrictEqual([t.item(2).count, t.item(2).exprs, t.node("i2_at").count], [4, { count: "=n" }, "=n"]);
     assert.throws(() => t.run({ op: "pattern", id: 6, sources: [1], type: "circular", axis: "z", count: 3, angle: 360, instances: [7, 8], exprs: { count: "=q" } }),
         (e) => e.message === "pattern: `q` is not a parameter");
+    t.free();
+}
+
+// A cut-down hexacopter (spec, "Why"): the standoff's height `top_z - plate_t`, the arm
+// sketch's offset `top_z / 2 + plate_t / 2`, the motor mount's X `arm_r`; the blade angle
+// `-min(atan(pitch / (2 * pi * r)), 34)` (`r` a length, so the ratio is a number). arm_r
+// 275 -> 320, the rows the page would send (every expression evaluated, the changed ones):
+// the mount moves 45 in X, nothing else moves.
+{
+    const t = fresh();
+    const params = { plate_t: 2.5, top_z: 36, arm_r: 275, tube_r: 10, pitch: "=4.5 in", r: "=44 mm" };
+    t.run({ op: "params", set: params });
+    t.run({ op: "primitive", id: 1, kind: "cylinder", plane: "top", dims: [3, 33.5] });
+    t.run({ op: "set", id: 1, name: "Standoff", exprs: { "dims.1": "=top_z - plate_t" } });
+    t.run({ op: "sketch", id: 2, mode: "offset", base: "top", offset: 19.25 });
+    t.run({ op: "set", id: 2, name: "Arm sketch", exprs: { offset: "=top_z / 2 + plate_t / 2" } });
+    t.run({ op: "primitive", id: 3, kind: "box", plane: "top", dims: [20, 20, 5] });
+    t.run({ op: "set", id: 3, name: "Motor mount", place: { offset: [275, 0, 0], turn: [0, 0, 0] }, exprs: { X: "=arm_r" } });
+    t.run({ op: "primitive", id: 4, kind: "cylinder", plane: 2, dims: [10, 250] });
+    t.run({ op: "set", id: 4, name: "Arm tube", exprs: { "dims.0": "=tube_r" } });
+    // The numbers the expressions give are the ones typed.
+    const exprsOf = () => [1, 2, 3, 4].flatMap((n) => Object.entries(t.item(n).exprs ?? {}).map(([key, expr]) => ({ n, key, expr })));
+    const now = evaluate(wasm, UNITS, params, exprsOf().map((r) => r.expr)).map((r) => r.value);
+    assert.deepStrictEqual(now, [33.5, 19.25, 275, 10]);
+    const [blade] = evaluate(wasm, UNITS, params, ["=-min(atan(pitch / (2 * pi * r)), 34)"]);
+    assert.ok(Math.abs(blade.value - -22.46) < 0.01, JSON.stringify(blade));
+    const frame = () => {
+        wasm[K + "document_evaluate"](t.doc, false);
+        return JSON.parse(wasm[K + "document_value"](t.doc, "i2_frame"));
+    };
+    const before = { standoff: solidNow(t, "i1").bounds, frame: frame(), mount: solidNow(t, "i3").bounds, tube: solidNow(t, "i4").bounds };
+    assert.ok(close(before.standoff[5] - before.standoff[2], 33.5));
+    // arm_r 320: one commit, the mount 45 along X.
+    const next = { ...params, arm_r: 320 };
+    const rows = exprsOf();
+    const got = evaluate(wasm, UNITS, next, rows.map((r) => r.expr));
+    const values = rows.map((r, k) => ({ id: r.n, key: r.key, value: got[k].value })).filter((r, k) => Math.abs(got[k].value - now[k]) > 1e-12);
+    assert.deepStrictEqual(values, [{ id: 3, key: "X", value: 320 }]);
+    const rev = t.revision();
+    t.run({ op: "params", set: { arm_r: 320 }, values });
+    assert.strictEqual(t.revision(), rev + 1);
+    const mount = solidNow(t, "i3").bounds;
+    assert.ok(close(mount, before.mount.map((v, i) => (i % 3 === 0 ? v + 45 : v)), 1e-9), JSON.stringify([mount, before.mount]));
+    assert.ok(close(solidNow(t, "i1").bounds, before.standoff, 1e-12));
+    assert.ok(close(frame(), before.frame, 1e-12));
+    assert.ok(close(solidNow(t, "i4").bounds, before.tube, 1e-12));
     t.free();
 }
 

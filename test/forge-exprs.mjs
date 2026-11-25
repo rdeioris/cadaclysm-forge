@@ -90,4 +90,33 @@ assert.ok(WORDS.units.includes("ft"));
     assert.deepStrictEqual(evaluate(wasm, "mm", {}, []), []);
 }
 
+// WORDS against the kernel. The authoritative lists are `FUNCTIONS` and `KEYWORDS` in
+// crates/cadaclysm-blacksmith-document/src/expr.rs (the monorepo); node cannot read Rust, so
+// the kernel is asked through `evaluate`: every function the table names is one the kernel
+// calls (`<name>(1)` is never "unknown function"), every keyword is one it does not take as
+// a name, and every function and keyword is a name it refuses for a parameter (`is_reserved`),
+// while a plain name is not. A word the kernel adds or drops shows here as a disagreement.
+{
+    const one = (params, text) => evaluate(wasm, "mm", params, [text])[0];
+    // The probes behave: an unknown call and an unknown name, in the kernel's words.
+    assert.match(one({}, "=nosuch(1)").error, /unknown function/);
+    assert.match(one({}, "=nosuch").error, /unknown name/);
+    assert.deepStrictEqual(one({ zz: 1 }, "=zz"), { value: 1 });
+    for (const f of WORDS.functions) {
+        const r = one({}, `=${f}(1)`);
+        assert.ok(!/unknown function/.test(r.error ?? ""), `${f}: ${r.error}`);
+        assert.ok(one({ [f]: 1 }, "=1").error, `the kernel takes \`${f}\` as a parameter's name`);
+    }
+    for (const k of WORDS.keywords) {
+        const r = one({}, `=${k}`);
+        assert.ok(!/unknown name/.test(r.error ?? ""), `${k}: ${r.error}`);
+        assert.ok(one({ [k]: 1 }, "=1").error, `the kernel takes \`${k}\` as a parameter's name`);
+    }
+    for (const u of WORDS.units) assert.strictEqual(one({}, `=1 ${u}`).error, undefined, u);
+    // pi: the double nearest pi, dimensionless.
+    assert.deepStrictEqual(one({}, "=pi"), { value: Math.PI });
+    assert.deepStrictEqual(one({}, "=2 * pi * 3"), { value: 2 * Math.PI * 3 });
+    assert.match(one({}, "=pi()").error, /unknown function/);
+}
+
 console.log("forge-exprs ok");

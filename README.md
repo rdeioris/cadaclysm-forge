@@ -57,6 +57,24 @@ and a body mirror.
 | Solid | pattern | bodies: a pattern group and one body per copy, circular about an axis, rectangular, or along a path; a feature: the cut or join placed again on its target | `placements.circular` / `placements.rectangular` / `placements.along` with `solid.pattern` and `solid.nth`; `solid.pattern_feature` |
 | Solid | mirror | bodies: a new mirrored body each, or the body joined with its mirror; a feature: the cut or join repeated across the plane | `placements.mirror` with `solid.pattern` and `solid.nth`; `solid.mirror` and `solid.join` (`solid.mirror_join` for a sheet on the plane); `solid.pattern_feature` |
 
+## Parameters
+
+**parameters** in the top bar opens the Parameters panel: the document's named parameters,
+one row each (name, expression, value), an **add** button, and a filter above 12 rows. A
+value is a number or an expression of the other parameters (`4.5 in`, `top_z - plate_t`).
+Every number field of a body, a plane or a tool takes an expression the same way: type
+`arm_r` or `top_z / 2 + plate_t / 2` and the field shows its value with an ƒx mark; focus
+shows the text again. `name = value` in a field makes the parameter and links the field in
+one step. A change in the panel moves every field that uses the parameter, a pattern's
+instances with its count, in one commit and one undo; a rename rewrites every expression
+that names it; a delete is refused while anything uses it, with *replace with its value*.
+The expressions are the document's own (`=...` in the node fields, `pi` among its words),
+so the file stays parametric for every reader. Not yet: sketch numbers (curve coordinates and
+dimensions take numbers only), copy to plane keeps numbers rather than expressions, and a
+body's X, Y or Z expression is written against its sketch plane's position when it is
+typed, so moving that plane later leaves the body where the plane takes it until the
+parameter changes again.
+
 ## Architecture
 
 ```mermaid
@@ -286,6 +304,8 @@ npm test
   command's nodes and the picks. `golden.mjs` replays the recorded sequences in
   `test/fixtures/golden/` and checks every step's items and bodies.
 - `forge-constraints.mjs` tests the sketch solver layer on a real wasm sketch session.
+- `forge-exprs.mjs` tests the expression fields' text (numbers, expressions, `name = value`,
+  references, renames, names refused) and checks the words it knows against the kernel's.
 - `forge-input.mjs`, `forge-cameras.mjs`, `forge-order.mjs`, `forge-items.mjs`,
   `forge-wanted.mjs`, `projection.mjs`, `view-cube.mjs`, `manipulator.mjs` and
   `worker-crash.mjs` test the input routing, the cameras, the command order, the shown-item
@@ -328,6 +348,7 @@ snap check in box-fillet's Top view with real pointer events:
 | `forge-worker.js`, `forge-scene.js` | the module worker: the full evaluation, bodies, export, quarantine |
 | `forge-items.js`, `forge-wanted.js` | what the View shows, synced by key |
 | `forge-input.js`, `forge-cameras.js`, `forge-order.js` | input routing, camera moves in the worker, command order |
+| `forge-exprs.js` | expression text: what a typed field holds, references, renames, values against the parameters |
 | `forge-snap.js` | snapping onto bodies and the grid: the settings, which View answers count |
 | `projection.js`, `view-cube.js`, `manipulator.js`, `forge-move.js` | the overlay's maths, the view cube, the move sessions' manipulator, a move about a pivot composed into a body's place |
 | `examples/` | example documents |
