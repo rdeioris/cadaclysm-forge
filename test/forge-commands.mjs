@@ -2646,4 +2646,40 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     assert.deepStrictEqual([3, 5].map((n) => near(m.item(n).shape.r, 9)), [true, true], JSON.stringify([3, 5].map((n) => m.item(n).shape)));
     m.free();
 }
+
+// The hexacopter's top plate as the tutorial builds it (the phase 1 block above has the rest):
+// a hexagon r `plate_r`, a hole `hole_d` at `hole_ring` patterned six times about the centre,
+// a surface over them and a solid `plate_t` thick. plate_r 110 and hole_d 18 together: one
+// commit re-solves the sketch and rebuilds the plate; one undo puts all of it back.
+{
+    const t = plateDoc({ plate_r: 104, hole_d: 22, hole_ring: 80, plate_t: 2.5 }, { 2: "=plate_r", 3: "=hole_d", 4: "=hole_ring" });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8, 9, 10] });
+    const holes = [3, ...t.model.items().filter((it) => it.kind === "circle" && it.id !== 3).map((it) => it.id)];
+    assert.strictEqual(holes.length, 6);
+    t.run({ op: "surface", id: 11, loops: [[2], ...holes.map((n) => [n])], plane: 1 });
+    t.run({ op: "solid", id: 12, from: 11, height: 2.5 });
+    t.run({ op: "set", id: 12, exprs: { height: "=plate_t" } });
+    const volume = (R, r) => (3 * Math.sqrt(3) / 2 * R * R - 6 * Math.PI * r * r) * 2.5;
+    const xs = (b) => [b[0], b[3]];
+    const before = solidNow(t, "i12"), nodes = JSON.stringify(t.nodes()), params = docParams(t);
+    assert.ok(close(xs(before.bounds), [-104, 104], 1e-6), JSON.stringify(before.bounds));
+    assert.ok(close(before.volume, volume(104, 11), 1e-6), JSON.stringify(before));
+    const rev = t.revision();
+    t.run({ op: "params", set: { plate_r: 110, hole_d: 18 } });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.ok(near(t.item(2).shape.r, 110), JSON.stringify(t.item(2).shape));
+    for (const n of holes) {
+        const s = t.item(n).shape;
+        assert.ok(near(s.r, 9) && near(Math.hypot(s.cx, s.cy), 80), `#${n} ${JSON.stringify(s)}`);
+    }
+    const after = solidNow(t, "i12");
+    assert.ok(close(xs(after.bounds), [-110, 110], 1e-6), JSON.stringify(after.bounds));
+    assert.ok(close(after.volume, volume(110, 9), 1e-6), JSON.stringify(after));
+    undoOnce(t);
+    assert.deepStrictEqual(docParams(t), params);
+    assert.strictEqual(JSON.stringify(t.nodes()), nodes);
+    const back = solidNow(t, "i12");
+    assert.ok(close(back.bounds, before.bounds, 1e-9) && close(back.volume, before.volume, 1e-9), JSON.stringify(back));
+    t.free();
+}
 console.log("forge-commands: ok");

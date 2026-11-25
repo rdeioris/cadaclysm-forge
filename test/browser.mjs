@@ -1860,12 +1860,58 @@ async function checkSketchExpressions(cdp, base, { webgl2, out }) {
         if (!(n = await notice()).hidden) throw new Error(`the notice stays after recompute: ${JSON.stringify(n)}`);
         await T("undo()"); await sleep(100); await settled();
         if (!near((await shape(P)).r, 112) || (await notice()).hidden) throw new Error("undo of recompute does not bring the plate and the notice back");
-
         await sleep(300);
         if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+
+        // Part 3, a fresh page: the hexacopter's top plate (the hole patterned six times, a
+        // surface, a solid `plate_t` thick); plate_r 104 -> 110 in the panel widens the plate
+        // body from 208 to 220 in one commit, and one undo narrows it back.
+        const second = await openForge(cdp, base, "box-fillet", { webgl2 });
+        try {
+            const E = second.evaluate, T2 = (expr) => E(`window.__forgeTest.${expr}`);
+            const run2 = async (cmd) => { await T2(`run(${JSON.stringify(cmd)})`); await sleep(50); await T2("settled()"); };
+            await T2("settled()");
+            await run2({ op: "params", set: { plate_r: 104, hole_d: 22, hole_ring: 80, plate_t: 2.5 } });
+            const S2 = await T2("nextId()"), P2 = S2 + 1, H2 = S2 + 2;
+            await run2({ op: "sketch", id: S2, mode: "offset", base: "top", offset: 0 });
+            await run2({ op: "add", id: P2, kind: "polygon", plane: S2, shape: { cx: 0, cy: 0, r: 104, sides: 6, angle: 0 } });
+            await run2({ op: "add", id: H2, kind: "circle", plane: S2, shape: { cx: 80, cy: 0, r: 11 } });
+            await run2({ op: "edit", items: [{ id: S2, constraints: [
+                { id: 1, kind: "fix", refs: [{ curve: P2, at: "centre" }] },
+                { id: 2, kind: "distance", refs: [{ curve: P2, at: "centre" }, { curve: P2, at: "vertex:0" }], value: 104, driving: true, expr: "=plate_r" },
+                { id: 3, kind: "diameter", refs: [{ curve: H2, at: "curve" }], value: 22, driving: true, expr: "=hole_d" },
+                { id: 4, kind: "distance", refs: [{ curve: P2, at: "centre" }, { curve: H2, at: "centre" }], value: 80, driving: true, expr: "=hole_ring" }] }] });
+            const copies = Array.from({ length: 7 }, (_, k) => H2 + 1 + k);
+            await run2({ op: "sketch_pattern", sketch: S2, ids: [H2], type: "circular", centre: null, count: 6, angle: 360, copies });
+            const holes2 = (await T2("items()")).filter((c) => c.plane === S2 && c.kind === "circle").map((c) => c.id);
+            if (holes2.length !== 6) throw new Error(`the pattern leaves ${holes2.length} holes`);
+            const F = H2 + 8, B = F + 1;
+            await run2({ op: "surface", id: F, loops: [[P2], ...holes2.map((n) => [n])], plane: S2 });
+            await run2({ op: "solid", id: B, from: F, height: 2.5 });
+            await run2({ op: "set", id: B, exprs: { height: "=plate_t" } });
+            const width = async () => { const b = await T2(`box(${B})`); return b ? b.hi[0] - b.lo[0] : null; };
+            await until("the plate 208 wide", async () => near(await width(), 208));
+            await E(`document.getElementById("params-open").click()`);
+            await sleep(100); await T2("settled()");
+            const headP = await T2("headCount()");
+            const ok = await E(`(() => { const el = document.querySelector('#params-rows .param-row[data-name="plate_r"] .param-expr'); if (!el) return false; el.focus(); el.value = "110";
+                el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); return true; })()`);
+            if (!ok) throw new Error("no plate_r cell in the second page");
+            await sleep(100); await T2("settled()");
+            if (await T2("headCount()") !== headP + 1) throw new Error(`plate_r 110 is ${(await T2("headCount()")) - headP} commits`);
+            try { await until("the plate 220 wide", async () => near(await width(), 220)); } catch { throw new Error(`plate_r 110 leaves the plate ${await width()} wide`); }
+            await T2("undo()"); await sleep(100); await T2("settled()");
+            try { await until("the plate 208 wide again", async () => near(await width(), 208)); } catch { throw new Error(`the undo leaves the plate ${await width()} wide`); }
+            await sleep(300);
+            if (second.errors.length) throw new Error(`errors logged:\n  ${second.errors.join("\n  ")}`);
+        } finally {
+            await second.close();
+        }
+
         console.log("ok - sketch expressions: hole_d in the dialog's row links diameter 3 (one commit, ƒx ⌀22); a double-click on a label opens its editor, plate_r links it; ring = 80 makes the parameter and links distance 4 in one commit, one undo takes both; 2,5 stays red with the kernel's words; driven drops the expression and takes no typing; a parameter is not made with a tool open; "
             + "in the panel plate_r 120 / hole_d 30 re-solve the plate in one commit each, one undo puts hole_d back, -4 is refused naming the dimension, a rename follows into it, a delete names it and replace with its value unlinks it; copy to plane keeps offset plate_t * 10 and the records' expressions, plate_t and plate_r move both, and a save and load keep it all; "
-            + "a parameter changed outside the forge shows the stale notice, recompute re-solves in one commit, undo brings it back");
+            + "a parameter changed outside the forge shows the stale notice, recompute re-solves in one commit, undo brings it back; "
+            + "the hexacopter's top plate widens from 208 to 220 with plate_r 110 in one commit, and one undo narrows it back");
     } catch (e) {
         if (out) {
             mkdirSync(out, { recursive: true });

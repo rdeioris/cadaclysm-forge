@@ -69,11 +69,15 @@ one step. A change in the panel moves every field that uses the parameter, a pat
 instances with its count, in one commit and one undo; a rename rewrites every expression
 that names it; a delete is refused while anything uses it, with *replace with its value*.
 The expressions are the document's own (`=...` in the node fields, `pi` among its words),
-so the file stays parametric for every reader. Not yet: sketch numbers (curve coordinates and
-dimensions take numbers only), copy to plane keeps numbers rather than expressions, and a
-body's X, Y or Z expression is written against its sketch plane's position when it is
-typed, so moving that plane later leaves the body where the plane takes it until the
-parameter changes again.
+so the file stays parametric for every reader. A sketch's driving dimension takes an
+expression the same way, in the dialog or over its label (`ƒx ⌀22`); a change in the panel
+re-solves every sketch it reaches and moves what is built on it, in the same commit. A driven
+dimension reports the geometry and takes none. Not yet: a body's X, Y or Z expression is
+written against its sketch plane's position when it is typed, so moving that plane later
+leaves the body where the plane takes it until the parameter changes again; curve
+coordinates take numbers (a dimension holds an expression); and a parameter changed outside
+the forge leaves sketch dimensions where they were last solved -- the forge then shows a
+notice naming them, whose *recompute* re-solves them in one commit.
 
 ## Architecture
 
