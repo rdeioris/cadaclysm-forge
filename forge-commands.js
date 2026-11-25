@@ -62,7 +62,8 @@
 // `rechamfer`, `remove`, `refillet`, `fillet`, `split` (5.3c); `pattern`, `pattern_feature`,
 // `mirror` (see Patterns); `move` (bodies moved about a pivot, their places composed;
 // `moveBodies`) and `sketch_move` (a sketch's curves moved as a block: `edit` under its own
-// name); `set` / `edit` of curves,
+// name); `params` (the document's parameters and the fields they move, `writeParams`; an
+// item's `exprs` is written as `applyExprs` says); `set` / `edit` of curves,
 // sketches, held items and every body: a body's in-plane move and its place in the world, a
 // rename, a hide (5.3d). `state` (a version-1 file's items, whole) is refused: the page
 // sends it for no file it opens, and a forge file of before is not loaded (spec, decision 2;
@@ -237,6 +238,7 @@ import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
 import { buildModel, freeModel, madeByCall, curveName, pruneConstraints } from "./forge-constraints.js";
+import { references } from "./forge-exprs.js";
 
 /// How close the pieces of a curve must meet (the page's `LOOP_TOLERANCE`).
 const LOOP_TOLERANCE = 1e-3;
@@ -570,6 +572,11 @@ export class Draft {
         this.over.set(id, null);
         this.ops.push({ op: "remove", id });
         this._wrote(id);
+    }
+
+    /// Parameter `name` set to `value` (a literal, or "=expression"; null removes it).
+    param(name, value) {
+        this.ops.push({ op: "param", name, value });
     }
 
     /// Node `id` as `node`, whose kind differs: removed, and added again at its place.
@@ -1887,8 +1894,8 @@ const PLACE_DIRECT = {
 
 /// The direct fields by page kind: `(nodes, c, d) => [node, path, k]` (the node field
 /// holds `=(text) - k`; k is 0 but for X / Y / Z), or undefined where the item's nodes have
-/// no such field. A verb is found by its kind, as `bodyHeld` reads it. A coil's radius and
-/// wire are not direct (the wire is two node fields), nor are the verbs' other numbers.
+/// no such field. A verb is found by its kind, as `bodyHeld` reads it. A coil's wire is not
+/// direct (it is two node fields: the circle's radius, the wire's lift).
 const helperOf = (nodes, c, role) => nodes.find((nd) => nd.id === helperId(c.id, role));
 const DIRECT = {
     ...Object.fromEntries(Object.entries(QUICK).map(([kind, [, make]]) => {
@@ -1896,7 +1903,7 @@ const DIRECT = {
         const fields = Object.keys(node).filter((x) => x !== "kind" && x !== "anchor");
         return [kind, Object.fromEntries(fields.map((f, k) => [`dims.${k}`, (nodes) => fieldAt(verbOf(nodes, node.kind), f)]))];
     })),
-    coil: { "dims.2": (nodes, c) => fieldAt(helperOf(nodes, c, "coil"), "pitch"), "dims.3": (nodes, c) => fieldAt(helperOf(nodes, c, "coil"), "turns") },
+    coil: { "dims.0": (nodes, c) => fieldAt(helperOf(nodes, c, "wire"), "by", 0), "dims.2": (nodes, c) => fieldAt(helperOf(nodes, c, "coil"), "pitch"), "dims.3": (nodes, c) => fieldAt(helperOf(nodes, c, "coil"), "turns") },
     pipe: { "dims.0": (nodes) => fieldAt(verbOf(nodes, "solid.pipe"), "radius"), "dims.1": (nodes) => fieldAt(verbOf(nodes, "solid.pipe"), "thickness") },
     solid: { height: (nodes) => fieldAt(verbOf(nodes, isExtrude), "distance"), taper: (nodes) => fieldAt(verbOf(nodes, isExtrude), "taper") },
     revolution: { angle: (nodes) => fieldAt(verbOf(nodes, (k) => k.startsWith("solid.revolve")), "angle") },
@@ -1929,6 +1936,58 @@ function applyExprs(d, nodes, c) {
         const holder = path.slice(0, -1).reduce((v, p) => v?.[p], nd);
         if (!holder || num(holder[last]) === undefined) continue;
         holder[last] = k ? `=(${text.slice(1)}) ${k < 0 ? "+" : "-"} ${Math.abs(k)}` : text;
+    }
+}
+
+/// Page field `key` of item `c` (an `exprs` key: a dotted path, "dims.1", "place.turn.2")
+/// set to `value`; X / Y / Z the body's place in the world, as the panel's rows are: its
+/// plane's point (`worldPivotOf`) plus its place's offset.
+function setKey(d, c, key, value) {
+    if (Object.hasOwn(PLACE_KEYS, key)) {
+        const place = placeOfBody(c) ?? noPlace();
+        place.offset[PLACE_KEYS[key]] = value - worldPivotOf(d, c, headId(c.id))[PLACE_KEYS[key]];
+        c.place = place;
+        return;
+    }
+    const path = key.split(".");
+    let holder = c;
+    for (const k of path.slice(0, -1)) {
+        holder = Array.isArray(holder) ? holder[Number(k)] : get(holder, k);
+        if (!isMap(holder) && !Array.isArray(holder)) fail(`params: #${c.id} has no \`${key}\``);
+    }
+    const last = path[path.length - 1];
+    if (Array.isArray(holder) && !(Number.isInteger(Number(last)) && Number(last) >= 0 && Number(last) < holder.length)) fail(`params: #${c.id} has no \`${key}\``);
+    holder[Array.isArray(holder) ? Number(last) : last] = value;
+}
+
+/// `{ op: "params", set, values }`: parameters set (`set`: name -> a literal, "=expression",
+/// or null to remove it) and the page fields they move (`values`: `{ id, key, value?, expr? }`,
+/// each item's field `key` set to the number `value`, its `exprs[key]` to `expr` -- null takes
+/// it off -- where given), in one commit: the parameters set first, the items written, the
+/// removed parameters last. Refused where a removed parameter is still named by an item's
+/// `exprs`, naming the items by their page names.
+function writeParams(d, cmd) {
+    const set = orElse(get(cmd, "set"), {});
+    if (!isMap(set)) fail("params: `set` is not a map of parameters");
+    const rows = orElse(get(cmd, "values"), []);
+    if (!Array.isArray(rows)) fail("params: `values` is not a list");
+    for (const [name, v] of Object.entries(set)) if (v !== null) d.param(name, kept(v));
+    for (const row of rows) {
+        const n = idOf(get(row, "id"));
+        if (n === undefined || !d.item(n)) fail(`params: #${n ?? get(row, "id") ?? "?"} is not an item`);
+        const key = get(row, "key");
+        if (typeof key !== "string" || !key) fail(`params: #${n}: a row without a \`key\``);
+        const c = readItem(d, n);
+        if (get(row, "value") !== undefined) setKey(d, c, key, num(row.value) ?? fail(`params: #${n} \`${key}\` is not a number`));
+        if (Object.hasOwn(row, "expr")) c.exprs = mergeExprs(c.exprs, { [key]: row.expr });
+        writeAny(d, n, c);
+    }
+    const gone = Object.keys(set).filter((name) => set[name] === null);
+    for (const name of gone) {
+        const users = d.model.items().map((it) => it.id).filter((n) => d.item(n)).map((n) => readItem(d, n))
+            .filter((c) => isMap(c.exprs) && Object.values(c.exprs).some((e) => typeof e === "string" && references(e).includes(name)));
+        if (users.length) fail(`${name} is used by ${users.map((c) => nameText(c.name)).join(", ")}`);
+        d.param(name, null);
     }
 }
 
@@ -2987,6 +3046,9 @@ function build(model, cmd, env, broken) {
         // of them moved instead, in the one batch.
         case "move":
             moveBodies(d, cmd);
+            break;
+        case "params":
+            writeParams(d, cmd);
             break;
         // A sketch's curves moved as a block: `edit`'s items, under a name of its own. `sketch`
         // is the sketch, or the origin plane ("top", "front", "right") of curves on none.

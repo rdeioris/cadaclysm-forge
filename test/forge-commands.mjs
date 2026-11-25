@@ -14,6 +14,7 @@ import { buildModel, freeModel, solveModel, writeBack, addConstraint, removeCons
 import { isBody } from "../forge-model.js";
 import { docPicks } from "../forge-picks.js";
 import { readFileSync } from "node:fs";
+import { renameIn } from "../forge-exprs.js";
 
 const wasm = await loadWasm();
 const K = "cadaclysm_blacksmith_";
@@ -2024,6 +2025,8 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
         { "dims.0": "=r0", "dims.1": "=h0" }, [["i1", ["r"], "=r0"], ["i1", ["h"], "=h0"]]).free();
     direct([{ op: "primitive", id: 1, kind: "box", plane: "top", dims: [4, 6, 8] }], { a: 4, b: 6 }, 1,
         { "dims.0": "=a", "dims.1": "=b", "dims.2": "=a + b - 2" }, [["i1", ["x"], "=a"], ["i1", ["y"], "=b"], ["i1", ["z"], "=a + b - 2"]]).free();
+    direct([{ op: "primitive", id: 1, kind: "coil", plane: "top", dims: [15, 2, 8, 4] }], { cr: 15, cp: 8 }, 1,
+        { "dims.0": "=cr", "dims.2": "=cp", "dims.3": "=2 * 2" }, [["i1_wire", ["by", 0], "=cr"], ["i1_coil", ["pitch"], "=cp"], ["i1_coil", ["turns"], "=2 * 2"]]).free();
     // A pipe's radius and wall.
     direct([{ op: "add", id: 1, kind: "line", plane: "front", shape: { x0: 0, y0: 0, x1: 0, y1: 20 } }, { op: "pipe", id: 2, path: 1, dims: [1, 0.5] }],
         { pr: 1, pw: "=pr / 2" }, 2, { "dims.0": "=pr", "dims.1": "=pw" }, [["i2", ["radius"], "=pr"], ["i2", ["thickness"], "=pw"]]).free();
@@ -2080,6 +2083,90 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
         assert.strictEqual(t.node("i3").meta.forge.exprs["transform.scale"], "=s");
         t.free();
     }
+}
+
+// Parameters: `params` sets them (`set`: a literal, "=expr", null to remove) and writes the
+// page fields they move (`values`: `{ id, key, value?, expr? }`), in one commit and one undo
+// step. A rename is the page's batch: the new name, every user's expression renamed, the
+// old name removed. A parameter an item's expression still names is not removed.
+{
+    const t = fresh();
+    const params = () => JSON.parse(wasm[K + "document_params"](t.doc));
+    const undo = () => t.model.refresh(wasm[K + "document_undo"](t.doc));
+    // Adding one: one commit; one undo takes it out.
+    const { op } = t.run({ op: "params", set: { arm_r: 275 } });
+    assert.deepStrictEqual(op.ops, [{ op: "param", name: "arm_r", value: 275 }]);
+    assert.strictEqual(op.message, "forge: params");
+    assert.deepStrictEqual(params(), { arm_r: 275 });
+    undo();
+    assert.deepStrictEqual(params(), {});
+    // Changing one with the fields it moves: a direct field (the box's width: its node keeps
+    // the expression) and a forge-resolved one (the coil's wire: its nodes hold numbers).
+    t.run({ op: "params", set: { w: 30 } });
+    t.run({ op: "primitive", id: 1, kind: "box", plane: "top", dims: [30, 10, 10] });
+    t.run({ op: "set", id: 1, exprs: { "dims.0": "=w" } });
+    t.run({ op: "primitive", id: 2, kind: "coil", plane: "top", dims: [15, 2, 8, 4] });
+    t.run({ op: "set", id: 2, exprs: { "dims.1": "=w / 15" } });
+    assert.deepStrictEqual([t.node("i1").x, t.node("i2_circle").r], ["=w", 2]);
+    const width = () => {
+        const b = solidNow(t, "i1").bounds;
+        return b[3] - b[0];
+    };
+    assert.ok(close(width(), 30));
+    const { op: moved } = t.run({ op: "params", set: { w: 45 }, values: [{ id: 1, key: "dims.0", value: 45 }, { id: 2, key: "dims.1", value: 3 }] });
+    assert.deepStrictEqual(moved.ops[0], { op: "param", name: "w", value: 45 });
+    assert.deepStrictEqual([t.item(1).dims, t.node("i1").x, t.item(1).exprs], [[45, 10, 10], "=w", { "dims.0": "=w" }]);
+    assert.deepStrictEqual([t.item(2).dims[1], t.node("i2_circle").r, t.item(2).exprs], [3, 3, { "dims.1": "=w / 15" }]);
+    assert.ok(close(width(), 45));
+    undo();
+    assert.deepStrictEqual(params(), { w: 30 });
+    assert.deepStrictEqual([t.item(1).dims[0], t.item(2).dims[1], t.node("i2_circle").r], [30, 2, 2]);
+    assert.ok(close(width(), 30));
+    // X / Y / Z rows: the plane's point plus the place's offset, as the panel shows them.
+    t.run({ op: "sketch", id: 3, mode: "offset", base: "top", offset: 10 });
+    t.run({ op: "primitive", id: 4, kind: "box", plane: 3, dims: [4, 4, 4] });
+    t.run({ op: "params", set: { top: 25 }, values: [{ id: 4, key: "Z", value: 25, expr: "=top" }, { id: 4, key: "X", value: 7 }, { id: 4, key: "place.turn.2", value: 15 }] });
+    assert.deepStrictEqual(t.item(4).place, { offset: [7, 0, 15], turn: [0, 0, 15] });
+    assert.deepStrictEqual([t.item(4).exprs, t.node("i4").by], [{ Z: "=top" }, [7, 0, "=(top) - 10"]]);
+    assert.ok(close(solidNow(t, "i4").bounds[2], 25));
+    // A rename, as the page sends it: one commit, one undo.
+    t.run({ op: "params", set: { twice: "=w * 2" } });
+    t.run({ op: "set", id: 1, name: "Arm tube" });
+    t.run({ op: "set", id: 2, name: "Motor mount" });
+    const renamed = (e) => renameIn(e, "w", "width");
+    const rename = {
+        op: "params",
+        set: { width: params().w, twice: renamed(params().twice), w: null },
+        values: [1, 2].map((id) => ({ id, key: Object.keys(t.item(id).exprs)[0], expr: renamed(Object.values(t.item(id).exprs)[0]) })),
+    };
+    const rev = t.revision();
+    t.run(rename);
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual(params(), { top: 25, twice: "=width * 2", width: 30 });
+    assert.deepStrictEqual([t.item(1).exprs, t.node("i1").x, t.item(1).dims[0]], [{ "dims.0": "=width" }, "=width", 30]);
+    assert.deepStrictEqual([t.item(2).exprs, t.item(2).dims[1]], [{ "dims.1": "=width / 15" }, 2]);
+    undo();
+    assert.deepStrictEqual(params(), { top: 25, twice: "=w * 2", w: 30 });
+    assert.deepStrictEqual([t.item(1).exprs, t.node("i1").x], [{ "dims.0": "=w" }, "=w"]);
+    t.model.refresh(wasm[K + "document_redo"](t.doc));
+    // Removing one in use is refused, naming its users; one no item uses goes.
+    const refusal = (cmd) => {
+        try {
+            commandOps(t.model, cmd, { kernel: wasm, picks: docPicks(wasm, t.doc, t.model) });
+        } catch (e) {
+            return e.message;
+        }
+        return undefined;
+    };
+    assert.strictEqual(refusal({ op: "params", set: { width: null } }), "width is used by Arm tube, Motor mount");
+    assert.strictEqual(refusal({ op: "params", set: { top: null } }), "top is used by Box 2");
+    // ... unless the same command takes its users off it.
+    assert.strictEqual(refusal({ op: "params", set: { top: null }, values: [{ id: 4, key: "Z", value: 25, expr: null }] }), undefined);
+    t.run({ op: "params", set: { twice: null } });
+    assert.deepStrictEqual(params(), { top: 25, width: 30 });
+    assert.strictEqual(refusal({ op: "params", set: { width: 1 }, values: [{ id: 99, key: "dims.0", value: 1 }] }), "params: #99 is not an item");
+    assert.strictEqual(refusal({ op: "params", set: {}, values: [{ id: 1, key: "dims.0", value: "x" }] }), "params: #1 `dims.0` is not a number");
+    t.free();
 }
 
 console.log("forge-commands: ok");
