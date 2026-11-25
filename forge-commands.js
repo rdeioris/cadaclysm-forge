@@ -237,8 +237,9 @@ import { headId, helperId, itemOfId, isFacePlaneId, CURVE_KINDS, isBodyKind, isM
 import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
-import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS } from "./forge-constraints.js";
-import { references } from "./forge-exprs.js";
+import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue } from "./forge-constraints.js";
+import { references, evaluate } from "./forge-exprs.js";
+import { UNITS } from "./forge-model.js";
 
 /// How close the pieces of a curve must meet (the page's `LOOP_TOLERANCE`).
 const LOOP_TOLERANCE = 1e-3;
@@ -1962,18 +1963,33 @@ function setKey(d, c, key, value) {
     holder[Array.isArray(holder) ? Number(last) : last] = value;
 }
 
-/// `{ op: "params", set, values }`: parameters set (`set`: name -> a literal, "=expression",
+/// `{ op: "params", set, values, sketches? }`: parameters set (`set`: name -> a literal, "=expression",
 /// or null to remove it) and the page fields they move (`values`: `{ id, key, value?, expr?,
 /// instances? }`, each item's field `key` set to the number `value`, its `exprs[key]` to
 /// `expr` -- null takes it off -- where given; a pattern re-made with its instances, as `set`
 /// re-makes it, `instances` the ids a larger count takes), in one commit: the parameters set
-/// first, the items written, the removed parameters last. Refused where a removed parameter is still named by an item's
-/// `exprs`, naming the items by their page names.
+/// first, the items written, the removed parameters last. A row keyed `dim:<record id>` on a
+/// sketch sets that record's `expr` only (null takes it off): its value follows its
+/// expression. Then every sketch whose dimension expressions now give other values is
+/// re-solved and its moved curves written (`resolveSketches`), in the same commit; `sketches`
+/// (ids) narrows that to those sketches -- a `params` with only `sketches` re-solves what a
+/// change made outside the forge left stale (`staleDimensions`). Refused where a removed
+/// parameter is still named by an item's `exprs` or a dimension's `expr`, naming the items by
+/// their page names, then the dimensions.
 function writeParams(d, cmd) {
     const set = orElse(get(cmd, "set"), {});
     if (!isMap(set)) fail("params: `set` is not a map of parameters");
     const rows = orElse(get(cmd, "values"), []);
     if (!Array.isArray(rows)) fail("params: `values` is not a list");
+    let pick = null;
+    if (get(cmd, "sketches") !== undefined) {
+        if (!Array.isArray(cmd.sketches)) fail("params: `sketches` is not a list");
+        pick = new Set(cmd.sketches.map((v) => {
+            const n = idOf(v);
+            if (n === undefined || !isSketch(d.item(n))) fail(`params: #${n ?? v} is not a sketch`);
+            return n;
+        }));
+    }
     knownNames(d, "params", [...Object.values(set), ...rows.map((row) => get(row, "expr"))], set);
     for (const [name, v] of Object.entries(set)) if (v !== null) d.param(name, kept(v));
     for (const row of rows) {
@@ -1982,6 +1998,11 @@ function writeParams(d, cmd) {
         const key = get(row, "key");
         if (typeof key !== "string" || !key) fail(`params: #${n}: a row without a \`key\``);
         const c = readItem(d, n);
+        const dim = /^dim:(0|[1-9][0-9]*)$/.exec(key);
+        if (dim) {
+            writeDimensionRow(d, n, c, Number(dim[1]), row);
+            continue;
+        }
         if (get(row, "value") !== undefined) setKey(d, c, key, num(row.value) ?? fail(`params: #${n} \`${key}\` is not a number`));
         if (Object.hasOwn(row, "expr")) c.exprs = mergeExprs(c.exprs, { [key]: row.expr });
         // A pattern's instances follow its count: the ids a larger count takes, as `set`'s.
@@ -1990,11 +2011,110 @@ function writeParams(d, cmd) {
     }
     const gone = Object.keys(set).filter((name) => set[name] === null);
     for (const name of gone) {
-        const users = d.model.items().map((it) => it.id).filter((n) => d.item(n)).map((n) => readItem(d, n))
-            .filter((c) => isMap(c.exprs) && Object.values(c.exprs).some((e) => typeof e === "string" && references(e).includes(name)));
-        if (users.length) fail(`${name} is used by ${users.map((c) => nameText(c.name)).join(", ")}`);
-        d.param(name, null);
+        const items = d.model.items().map((it) => it.id).filter((n) => d.item(n)).map((n) => readItem(d, n));
+        const users = new Set(items.filter((c) => isMap(c.exprs) && Object.values(c.exprs).some((e) => typeof e === "string" && references(e).includes(name))).map((c) => nameText(c.name)));
+        for (const c of items) {
+            if (!Array.isArray(c.constraints)) continue;
+            for (const k of c.constraints) if (isMap(k) && typeof k.expr === "string" && references(k.expr).includes(name)) users.add(dimLabel(c, k));
+        }
+        if (users.size) fail(`${name} is used by ${[...users].join(", ")}`);
     }
+    const next = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+    for (const [name, v] of Object.entries(set)) {
+        if (v === null) delete next[name];
+        else next[name] = kept(v);
+    }
+    resolveSketches(d, next, pick);
+    for (const name of gone) d.param(name, null);
+}
+
+/// A `params` row `dim:<id>` on sketch `n` (its fields `c`): record `id`'s `expr` set, or
+/// taken off by a null; a `value` is refused (the command evaluates and solves).
+function writeDimensionRow(d, n, c, id, row) {
+    if (!isSketch(d.item(n))) fail(`params: #${n} is not a sketch`);
+    if (get(row, "value") !== undefined) fail("params: a dimension's value follows its expression");
+    const list = Array.isArray(c.constraints) ? c.constraints : [];
+    const at = list.findIndex((k) => isMap(k) && k.id === id);
+    if (at < 0) fail(`params: ${nameText(c.name)} has no dimension ${id}`);
+    const k = clone(list[at]);
+    if (Object.hasOwn(row, "expr")) {
+        if (row.expr === null) delete k.expr;
+        else k.expr = clone(row.expr);
+    }
+    c.constraints = list.map((x, i) => (i === at ? k : clone(x)));
+    writeItem(d, n, c);
+}
+
+/// Every sketch's driving dimensions that hold an expression (`pick`: only those sketches'),
+/// as the draft has them, in model order: `{ c, k }`, the sketch's fields and the record.
+function dimensionLinks(d, pick) {
+    const out = [];
+    for (const it of d.model.items()) {
+        if (it.of !== undefined || !isSketch(it) || !d.item(it.id) || (pick && !pick.has(it.id))) continue;
+        const c = readItem(d, it.id);
+        if (!Array.isArray(c.constraints)) continue;
+        for (const k of c.constraints) if (isMap(k) && typeof k.expr === "string" && DIMENSIONS.has(k.kind) && k.driving !== false) out.push({ c, k });
+    }
+    return out;
+}
+
+/// The dimension expressions evaluated with the parameters `params` (one evaluation for
+/// all), and each sketch where one now gives another value set and solved
+/// (`solveDimensions`): its moved curves and its records written. An expression that does
+/// not evaluate refuses with "<label>: <error>"; a sketch that does not solve with
+/// "<label> = <value as shown>: <why>".
+function resolveSketches(d, params, pick) {
+    const links = dimensionLinks(d, pick);
+    if (!links.length) return;
+    const got = evaluate(d.kernel, UNITS, params, links.map((l) => l.k.expr));
+    const changes = new Map();   // sketch id -> { c, values: record id -> stored value }
+    links.forEach(({ c, k }, i) => {
+        if (got[i].error !== undefined) fail(`${dimLabel(c, k)}: ${got[i].error}`);
+        const v = dimensionValue(k.kind, got[i].value), was = num(k.value);
+        if (was !== undefined && Math.abs(v - was) <= 1e-12 * Math.max(1, Math.abs(was))) return;
+        if (!changes.has(c.id)) changes.set(c.id, { c, values: new Map() });
+        changes.get(c.id).values.set(k.id, v);
+    });
+    for (const { c, values } of changes.values()) {
+        const curves = d.model.items().filter((it) => it.of === undefined && isCurve(it) && d.item(it.id)).map((it) => readItem(d, it.id)).filter((x) => x.plane === c.id && isCurveKind(x.kind));
+        const out = solveDimensions(d.kernel, c, curves, values);
+        if (out.error) {
+            const k = c.constraints.find((x) => isMap(x) && x.id === out.error.id) ?? { kind: "constraint", id: out.error.id };
+            const v = values.get(k.id) ?? num(k.value) ?? NaN;
+            fail(`${dimLabel(c, k)} = ${Math.round((k.kind === "angle" ? v * 180 / Math.PI : v) * 1000) / 1000}: ${out.error.text}`);
+        }
+        for (const { id, shape } of out.shapes) {
+            const x = readItem(d, id);
+            x.shape = shape;
+            dropAirfoil(x, { shape });
+            writeItem(d, id, x);
+        }
+        writeItem(d, c.id, { ...c, constraints: out.constraints });
+    }
+}
+
+/// The dimensions whose expressions, evaluated with the document's parameters now, give
+/// values other than the ones stored (beyond 1e-9 relative), or do not evaluate: what a
+/// parameter changed outside the forge (another client, a script, a file) left behind. Each
+/// `{ sketch, id, label, value, now }` (or `error` for `now`), in model order; a `params`
+/// with `sketches` re-solves them.
+export function staleDimensions(model) {
+    const d = new Draft(model);
+    const links = dimensionLinks(d, null);
+    if (!links.length) return [];
+    const params = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+    const got = evaluate(d.kernel, UNITS, params, links.map((l) => l.k.expr));
+    const out = [];
+    links.forEach(({ c, k }, i) => {
+        const value = num(k.value), label = dimLabel(c, k);
+        if (got[i].error !== undefined) {
+            out.push({ sketch: c.id, id: k.id, label, value, error: got[i].error });
+            return;
+        }
+        const now = dimensionValue(k.kind, got[i].value);
+        if (value === undefined || Math.abs(now - value) > 1e-9 * Math.max(1, Math.abs(value))) out.push({ sketch: c.id, id: k.id, label, value, now });
+    });
+    return out;
 }
 
 /// Every name the expressions `texts` refer to is a parameter the document has, one `set`

@@ -9,7 +9,7 @@
 import assert from "node:assert";
 import { loadWasm } from "./package.mjs";
 import { Model, UNITS } from "../forge-model.js";
-import { command, commandOps, readItem, Draft, sketchFillet, trimmedCurves, kernelTakes, pageItems, touchesPlane } from "../forge-commands.js";
+import { command, commandOps, readItem, Draft, sketchFillet, trimmedCurves, kernelTakes, pageItems, touchesPlane, staleDimensions } from "../forge-commands.js";
 import { buildModel, freeModel, solveModel, writeBack, addConstraint, removeConstraint, dragModel, setValue } from "../forge-constraints.js";
 import { isBody } from "../forge-model.js";
 import { docPicks } from "../forge-picks.js";
@@ -2380,6 +2380,184 @@ const undoOnce = (t) => t.model.refresh(wasm[K + "document_undo"](t.doc));
     assert.strictEqual(t.item(1).name, "Plate");
     t.run({ op: "edit", items: [{ id: 1, constraints: ghost.map((k) => (k.id === 4 ? { ...k, value: 70 } : k)) }] });
     refused(t, { op: "edit", items: [{ id: 1, constraints: ghost.map((k) => (k.id === 3 ? { ...k, value: 20 } : k)) }] }, /^edit: `ghost` is not a parameter$/);
+    t.free();
+}
+
+// A parameter change re-solves every sketch whose dimensions it reaches, and writes the moved
+// curves, in the same commit as the parameter: one undo takes all of it back.
+{
+    const t = plateDoc({ plate_r: 104, hole_d: 22, hole_ring: 80 }, { 2: "=plate_r", 3: "=hole_d", 4: "=hole_ring" });
+    const polygon = t.item(2).shape;
+    const before = JSON.stringify(t.nodes()), paramsBefore = docParams(t);
+    let rev = t.revision();
+    t.run({ op: "params", set: { hole_d: 30 } });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.ok(near(t.item(3).shape.r, 15), JSON.stringify(t.item(3).shape));
+    assert.deepStrictEqual([t.item(1).constraints[2].value, t.item(1).constraints[2].expr], [30, "=hole_d"]);
+    assert.deepStrictEqual(t.item(2).shape, polygon);
+    undoOnce(t);
+    assert.strictEqual(JSON.stringify(t.nodes()), before);
+    assert.deepStrictEqual(docParams(t), paramsBefore);
+    // Two at once.
+    rev = t.revision();
+    t.run({ op: "params", set: { plate_r: 120, hole_ring: 70 } });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.ok(near(t.item(2).shape.r, 120), JSON.stringify(t.item(2).shape));
+    assert.ok(near(Math.hypot(t.item(3).shape.cx, t.item(3).shape.cy), 70), JSON.stringify(t.item(3).shape));
+    undoOnce(t);
+    assert.strictEqual(JSON.stringify(t.nodes()), before);
+    // A value the kernel refuses: refused whole, the parameter as it was.
+    refused(t, { op: "params", set: { hole_d: -4 } }, /^Sketch 1 › diameter 3 = -4: a radius or a diameter must be positive$/);
+    assert.deepStrictEqual(docParams(t), paramsBefore);
+    refused(t, { op: "params", set: { plate_r: "=nope + 1" } }, /^params: `nope` is not a parameter$/);
+    // A rename, as the panel sends it: the record's text changes, nothing moves.
+    rev = t.revision();
+    const { op } = t.run({ op: "params", set: { hole_d: null, hole: 22 }, values: [{ id: 1, key: "dim:3", expr: "=hole" }] });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual([t.item(1).constraints[2].expr, t.item(1).constraints[2].value], ["=hole", 22]);
+    assert.ok(!op.ops.some((o) => o.op === "set" && ["i2", "i3"].includes(o.id)), JSON.stringify(op.ops));
+    undoOnce(t);
+    // A rename that misses the record, and a delete, are refused naming it; a body on the
+    // parameter too: items first, then dimensions.
+    refused(t, { op: "params", set: { hole_d: null, hole: 22 } }, /^hole_d is used by Sketch 1 › diameter 3$/);
+    refused(t, { op: "params", set: { hole_d: null } }, /^hole_d is used by Sketch 1 › diameter 3$/);
+    t.run({ op: "primitive", id: 9, kind: "box", plane: "top", dims: [22, 10, 10] });
+    t.run({ op: "set", id: 9, exprs: { "dims.0": "=hole_d" } });
+    refused(t, { op: "params", set: { hole_d: null } }, /^hole_d is used by Box 1, Sketch 1 › diameter 3$/);
+    undoOnce(t);
+    undoOnce(t);
+    // Replace with its value: the link goes, the value stays.
+    rev = t.revision();
+    t.run({ op: "params", set: { hole_d: null }, values: [{ id: 1, key: "dim:3", expr: null }] });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual([Object.hasOwn(t.item(1).constraints[2], "expr"), t.item(1).constraints[2].value, docParams(t).hole_d], [false, 22, undefined]);
+    undoOnce(t);
+    // A dimension row's checks.
+    refused(t, { op: "params", values: [{ id: 1, key: "dim:3", value: 5 }] }, /^params: a dimension's value follows its expression$/);
+    refused(t, { op: "params", values: [{ id: 1, key: "dim:99", expr: "=hole_d" }] }, /^params: Sketch 1 has no dimension 99$/);
+    refused(t, { op: "params", values: [{ id: 2, key: "dim:3", expr: "=hole_d" }] }, /^params: #2 is not a sketch$/);
+    // A sketch with no linked record builds no session.
+    t.run({ op: "sketch", id: 10, mode: "offset", base: "top", offset: 20 });
+    t.run({ op: "add", id: 11, kind: "circle", plane: 10, shape: { cx: 0, cy: 0, r: 5 } });
+    t.run({ op: "edit", items: [{ id: 10, constraints: [{ id: 1, kind: "radius", refs: [{ curve: 11, at: "curve" }], value: 5, driving: true }] }] });
+    const made = [];
+    const kernel = t.model.kernel;
+    t.model.kernel = new Proxy(kernel, {
+        get(k, key) {
+            const v = k[key];
+            return key === K + "sketch_new" ? (...a) => { const h = v(...a); made.push(h); return h; } : v;
+        },
+    });
+    try {
+        t.run({ op: "params", set: { hole_d: 24 } });
+    } finally {
+        t.model.kernel = kernel;
+    }
+    assert.strictEqual(made.length, 1, "only Sketch 1 is solved");
+    assert.ok(near(t.item(3).shape.r, 12));
+    assert.strictEqual(t.item(11).shape.r, 5);
+    t.free();
+}
+
+// The bodies built on a re-solved sketch follow it: a plate's solid over the polygon and its
+// hole, hole_d 22 -> 30.
+{
+    const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
+    t.run({ op: "surface", id: 4, loops: [[2], [3]], plane: 1 });
+    t.run({ op: "solid", id: 5, from: 4, height: 2.5 });
+    const volume = (r) => (3 * Math.sqrt(3) / 2 * 104 * 104 - Math.PI * r * r) * 2.5;
+    assert.ok(close(solidNow(t, "i5").volume, volume(11), 1e-6), JSON.stringify(solidNow(t, "i5")));
+    t.run({ op: "params", set: { hole_d: 30 } });
+    assert.ok(close(solidNow(t, "i5").volume, volume(15), 1e-6), JSON.stringify(solidNow(t, "i5")));
+    t.free();
+}
+
+// A 3-4-5 triangle, its lengths `exprs`: three lines, their ends coincident; `full`: line 3's
+// start fixed and line 2 horizontal, so nothing is left free.
+function triangleDoc(params, exprs, full = true) {
+    const t = fresh();
+    t.run({ op: "params", set: params });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 4, y1: 0 } });
+    t.run({ op: "add", id: 3, kind: "line", plane: 1, shape: { x0: 4, y0: 0, x1: 4, y1: 3 } });
+    t.run({ op: "add", id: 4, kind: "line", plane: 1, shape: { x0: 4, y0: 3, x1: 0, y1: 0 } });
+    const at = (curve, a) => ({ curve, at: a });
+    const records = [
+        { id: 1, kind: "coincident", refs: [at(2, "end"), at(3, "start")] },
+        { id: 2, kind: "coincident", refs: [at(3, "end"), at(4, "start")] },
+        { id: 3, kind: "coincident", refs: [at(4, "end"), at(2, "start")] },
+        { id: 4, kind: "length", refs: [at(2, "curve")], value: 4, driving: true, expr: exprs[0] },
+        { id: 5, kind: "length", refs: [at(3, "curve")], value: 3, driving: true, expr: exprs[1] },
+        { id: 6, kind: "length", refs: [at(4, "curve")], value: 5, driving: true, expr: exprs[2] },
+        ...(full ? [{ id: 7, kind: "fix", refs: [at(3, "start")] }, { id: 8, kind: "horizontal", refs: [at(2, "start"), at(2, "end")] }] : []),
+    ];
+    t.run({ op: "edit", items: [{ id: 1, constraints: records }] });
+    return t;
+}
+const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
+
+// A change the sketch cannot take is refused whole, naming the sketch and the dimension; one
+// it takes only as a whole (scaled by 4) goes through where nothing is left free, and is
+// refused where the sketch is free to move.
+{
+    const t = triangleDoc({ a: 4, b: 3, c: 5 }, ["=a", "=b", "=c"]);
+    refused(t, { op: "params", set: { c: 10 } }, /^Sketch 1 › length 6 = 10: the sketch does not solve near coincident 1, coincident 2$/);
+    assert.strictEqual(docParams(t).c, 5);
+    t.free();
+    const s = triangleDoc({ k: 1 }, ["=4*k", "=3*k", "=5*k"]);
+    const rev = s.revision();
+    s.run({ op: "params", set: { k: 4 } });
+    assert.strictEqual(s.revision(), rev + 1);
+    assert.deepStrictEqual([2, 3, 4].map((n) => near(lengthOf(s.item(n).shape), [16, 12, 20][n - 2])), [true, true, true], JSON.stringify([2, 3, 4].map((n) => s.item(n).shape)));
+    assert.deepStrictEqual(s.item(1).constraints.slice(3, 6).map((k) => k.value), [16, 12, 20]);
+    s.free();
+    const u = triangleDoc({ k: 1 }, ["=4*k", "=3*k", "=5*k"], false);
+    refused(u, { op: "params", set: { k: 4 } }, /^Sketch 1 › length 4 = 16: the sketch can't get there step by step; add constraints to hold it$/);
+    u.free();
+}
+
+// An angle: its expression in degrees, stored in radians.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { t: 30 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
+    t.run({ op: "add", id: 3, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10 * Math.cos(Math.PI / 6), y1: 10 * Math.sin(Math.PI / 6) } });
+    const at = (curve, a) => ({ curve, at: a });
+    t.run({ op: "edit", items: [{ id: 1, constraints: [
+        { id: 1, kind: "coincident", refs: [at(2, "start"), at(3, "start")] },
+        { id: 2, kind: "fix", refs: [at(2, "start")] },
+        { id: 3, kind: "horizontal", refs: [at(2, "start"), at(2, "end")] },
+        { id: 4, kind: "angle", refs: [at(2, "curve"), at(3, "curve")], value: Math.PI / 6, driving: true, expr: "=t" },
+    ] }] });
+    t.run({ op: "params", set: { t: 45 } });
+    assert.ok(Math.abs(t.item(1).constraints[3].value - Math.PI / 4) < 1e-12);
+    const a = t.item(2).shape, b = t.item(3).shape;
+    const deg = (Math.atan2(b.y1 - b.y0, b.x1 - b.x0) - Math.atan2(a.y1 - a.y0, a.x1 - a.x0)) * 180 / Math.PI;
+    assert.ok(Math.abs(Math.abs(deg) - 45) < 1e-9, String(deg));
+    t.free();
+}
+
+// An expression that does not evaluate: refused naming the dimension, in the kernel's words.
+{
+    const t = plateDoc({ a: 104, b: 1 }, { 2: "=a" });
+    refused(t, { op: "params", set: { a: "=b", b: "=a" } }, /^Sketch 1 › distance 2: .*cycle/);
+    t.free();
+}
+
+// A parameter changed outside the forge (another client, a script): the dimensions on it are
+// stale (`staleDimensions`), and `params` with `sketches` re-solves them, one commit.
+{
+    const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
+    assert.deepStrictEqual(staleDimensions(t.model), []);
+    t.raw({ op: "param", name: "hole_d", value: 26 });
+    assert.deepStrictEqual(staleDimensions(t.model), [{ sketch: 1, id: 3, label: "Sketch 1 › diameter 3", value: 22, now: 26 }]);
+    refused(t, { op: "params", sketches: [2] }, /^params: #2 is not a sketch$/);
+    const rev = t.revision();
+    t.run({ op: "params", sketches: [1] });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.ok(near(t.item(3).shape.r, 13));
+    assert.deepStrictEqual(staleDimensions(t.model), []);
     t.free();
 }
 console.log("forge-commands: ok");
