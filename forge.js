@@ -35,7 +35,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
     return `cadaclysm ${b.version} · ${b.branch} ${b.commit} · ${b.time.replace("T", " ").replace(/Z$/, " UTC")}`;
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
-import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry } from "./forge-exprs.js";
+import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry, toShown, fromShown, namesIn } from "./forge-exprs.js";
 import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, staleDimensions, isDirectKey } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
@@ -879,7 +879,7 @@ function commit(cmd, { here = false } = {}) {
     } catch (error) {
         if (error instanceof NeedsGeometry && !here) return commitResolved(cmd);
         afterChange();
-        refuse(String(error?.message ?? error));
+        refuse(namesIn(String(error?.message ?? error), bodyNames()));
         return false;
     }
     toWorker({ kind: "op", op: JSON.stringify(out.op) });
@@ -920,7 +920,7 @@ async function commitResolved(cmd) {
     }
     endPreview();   // a frame previewed while the answer was out
     try { model.refresh(wasm.cadaclysm_blacksmith_document_apply(doc, answer.op, undefined), JSON.parse(answer.op)); }
-    catch (error) { afterChange(); refuse(String(error?.message ?? error)); return false; }
+    catch (error) { afterChange(); refuse(namesIn(String(error?.message ?? error), bodyNames())); return false; }
     toWorker({ kind: "op", op: answer.op });
     committed(cmd);
     return true;
@@ -3691,7 +3691,9 @@ function evalText(text, extra) {
 // A field's text: { value, expr? , define? } (define: { name, value } -- a parameter it
 // makes), { error }, or { empty }. `min` / `max` bound the value.
 function typedText(text, { min, max } = {}) {
-    const t = parseTyped(text);
+    const stored = fromShown(text, bodyNames());   // `Top plate.max.z` -> `i12.max.z`
+    if (stored.error !== undefined) return { error: stored.error };
+    const t = parseTyped(stored.text);
     if (t.empty) return t;
     let r, define;
     if (t.number !== undefined) r = { value: t.number };
@@ -3702,7 +3704,7 @@ function typedText(text, { min, max } = {}) {
         define = { name: t.define.name, value: literal.number !== undefined ? literal.number : t.define.expr };
         r = evalText(t.expr, { [define.name]: define.value });
     } else r = evalText(t.expr);
-    if (r.error !== undefined) return { error: r.error };
+    if (r.error !== undefined) return { error: namesIn(r.error, bodyNames()) };
     if (r.pending) return { pending: true, expr: t.expr, ...(define ? { define } : {}) };
     return bounded(r.value, { min, max }, t.expr, define);
 }
@@ -3716,13 +3718,18 @@ function typedTextAsync(text, bounds = {}) {
     const t = typedText(text, bounds);
     if (!t.pending) return Promise.resolve(t);
     return evalLive([t.expr], t.define ? { [t.define.name]: t.define.value } : undefined).then(
-        ([r]) => (r.error !== undefined ? { error: r.error } : bounded(r.value, bounds, t.expr, t.define)),
+        ([r]) => (r.error !== undefined ? { error: namesIn(r.error, bodyNames()) } : bounded(r.value, bounds, t.expr, t.define)),
         (e) => ({ error: String(e?.message ?? e) }));
 }
 // The field's text as `typedText` takes it, its `data-min` / `data-max` the bounds.
 function typedValue(el) { return typedText(el.value, el.dataset); }
-// The expression as a field shows it to edit: without its `=` where that reads the same.
-const editText = (expr) => { const bare = expr.slice(1); return parseTyped(bare).expr === expr ? bare : expr; };
+// The expression as a field shows it to edit: a body it reads by its name (`toShown`), without
+// its `=` where that reads the same.
+const editText = (expr) => { const shown = toShown(expr, bodyNames()); const bare = shown.slice(1); return parseTyped(bare).expr === shown ? bare : shown; };
+// The bodies' page names by id: what a reference to a body shows (`toShown`) and reads back.
+function bodyNames() {
+    return new Map(curves.filter((c) => isBody(c) && !c.local).map((c) => [c.id, String(c.name ?? "")]));
+}
 // The field shows `value` (rounded), unless it has focus; ƒx when `expr`.
 function showValue(el, value, expr) {
     el._shown = expr ? { value, expr } : { value };
@@ -3738,7 +3745,12 @@ function markExpr(el) {
     if (!row) return;
     const expr = el._shown?.expr;
     row.classList.toggle("expr", !!expr);
-    if (expr) { row.title = `${editText(expr)} = ${round(el._shown.value)}`; row.dataset.exprTitle = "1"; }
+    if (expr) {
+        // A reference to a body shows its id too: "Top plate.max.z = 36 (i12.max.z)".
+        const shown = editText(expr), stored = parseTyped(expr.slice(1)).expr === expr ? expr.slice(1) : expr;
+        row.title = `${shown} = ${round(el._shown.value)}${toShown(expr, bodyNames()) !== expr ? ` (${stored})` : ""}`;
+        row.dataset.exprTitle = "1";
+    }
     else if (row.dataset.exprTitle) { row.removeAttribute("title"); delete row.dataset.exprTitle; }
 }
 // What the field stands for now: { value, expr? } -- the shown one (its expression evaluated
@@ -4017,7 +4029,9 @@ function refuseCell(el, why) {
 // A parameter's expression typed: the parameter and every field it moves, one commit.
 function setParam(name, text, el) {
     const params = JSON.parse(docParams());
-    const t = parseTyped(text);
+    const stored = fromShown(text, bodyNames());
+    if (stored.error !== undefined) { refuseCell(el, `${name}: ${stored.error}`); return; }
+    const t = parseTyped(stored.text);
     if (t.empty || t.define) { refuseCell(el, `${name}: a number or an expression`); return; }
     const v = t.number !== undefined ? t.number : t.expr;
     if (v === params[name]) { el.removeAttribute("aria-invalid"); return; }
