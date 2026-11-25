@@ -36,7 +36,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
 import { parseTyped, badName, references, renameIn, evaluate as evaluateExprs } from "./forge-exprs.js";
-import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves } from "./forge-commands.js";
+import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, staleDimensions } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
 import * as sk from "./forge-constraints.js";
@@ -1190,9 +1190,31 @@ function afterChange({ reset = false } = {}) {
     renderList();
     renderTimeline();
     renderParams();
+    renderStale();
     schedule();
     wakeSettled();
 }
+// The dimensions a parameter changed outside the forge left stale (another client, a
+// script, a file: `staleDimensions`), after every change: a notice beside the status line
+// naming the first and how many more, and *recompute*, which re-solves their sketches in one
+// commit (`params` with `sketches`). A change in the panel re-solves everything it reaches,
+// so it leaves none.
+const staleEl = document.getElementById("stale");
+const staleTextEl = document.getElementById("stale-text");
+let staleSketches = [];
+function renderStale() {
+    let stale = [];
+    try { stale = staleDimensions(model); } catch (error) { console.warn("stale dimensions:", error); }
+    staleSketches = [...new Set(stale.map((s) => s.sketch))];
+    staleEl.hidden = !stale.length;
+    if (!stale.length) { staleTextEl.textContent = ""; return; }
+    const first = stale[0];
+    const angle = byId(first.sketch)?.constraints?.find((k) => k.id === first.id)?.kind === "angle";
+    const shown = (v) => (angle ? `${round(v * 180 / Math.PI)}°` : `${round(v)}`);
+    const what = first.error !== undefined ? `${first.label}: ${first.error}` : `${first.label} is ${shown(first.value)}, its expression gives ${shown(first.now)}`;
+    staleTextEl.textContent = stale.length > 1 ? `${what} (and ${stale.length - 1} more)` : what;
+}
+document.getElementById("stale-recompute").addEventListener("click", () => { if (staleSketches.length) run({ op: "params", sketches: [...staleSketches] }); });
 // The page's items where they differ from the document's (a drag in progress, a pending
 // run, a typed field's in-place value): an `edit`'s items, `{ id, ...fields }`.
 function localEdits() {

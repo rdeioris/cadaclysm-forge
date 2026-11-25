@@ -1834,11 +1834,38 @@ async function checkSketchExpressions(cdp, base, { webgl2, out }) {
         if (await params() !== JSON.stringify({ plate_r: 110, plate_t: 3, ring: 80 })) throw new Error(`the load has ${await params()}`);
         await typeCell("plate_r", "expr", "112");
         if (!near((await shape(P)).r, 112) || !near((await shape(copyPolygon)).r, 112)) throw new Error(`after the load, plate_r 112 leaves ${JSON.stringify([await shape(P), await shape(copyPolygon)])}`);
+        if (!(await evaluate(`document.getElementById("stale").hidden`))) throw new Error("a stale notice shows with nothing stale");
+
+        // A parameter changed outside the forge (a raw `param` op, as another client writes
+        // it): loaded, the notice names the first stale dimension and how many more; recompute
+        // re-solves them in one commit and the notice goes; undo brings both back.
+        const { loadWasm } = await import("./package.mjs");
+        const kernel = await loadWasm();
+        const K = "cadaclysm_blacksmith_";
+        const outside = kernel[K + "document_load"](await T("save()"));
+        kernel[K + "document_apply"](outside, JSON.stringify({ op: "param", name: "plate_r", value: 100 }), undefined);
+        const edited = kernel[K + "document_save"](outside);
+        kernel[K + "document_free"](outside);
+        await T(`load(${JSON.stringify(edited)})`);
+        await settled();
+        const notice = () => evaluate(`(() => { const el = document.getElementById("stale"); return { hidden: el.hidden, text: document.getElementById("stale-text").textContent }; })()`);
+        let n = await notice();
+        if (n.hidden || !/^Sketch \d+ › distance 2 is 112, its expression gives 100 \(and 1 more\)$/.test(n.text)) throw new Error(`the loaded document's notice: ${JSON.stringify(n)}`);
+        if (!near((await shape(P)).r, 112)) throw new Error("the load moved the plate by itself");
+        const head7 = await head();
+        await evaluate(`document.getElementById("stale-recompute").click()`);
+        await sleep(100); await settled();
+        if (await head() !== head7 + 1) throw new Error(`recompute is ${(await head()) - head7} commits`);
+        if (!near((await shape(P)).r, 100) || !near((await shape(copyPolygon)).r, 100)) throw new Error(`recompute leaves ${JSON.stringify([await shape(P), await shape(copyPolygon)])}`);
+        if (!(n = await notice()).hidden) throw new Error(`the notice stays after recompute: ${JSON.stringify(n)}`);
+        await T("undo()"); await sleep(100); await settled();
+        if (!near((await shape(P)).r, 112) || (await notice()).hidden) throw new Error("undo of recompute does not bring the plate and the notice back");
 
         await sleep(300);
         if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
         console.log("ok - sketch expressions: hole_d in the dialog's row links diameter 3 (one commit, ƒx ⌀22); a double-click on a label opens its editor, plate_r links it; ring = 80 makes the parameter and links distance 4 in one commit, one undo takes both; 2,5 stays red with the kernel's words; driven drops the expression and takes no typing; a parameter is not made with a tool open; "
-            + "in the panel plate_r 120 / hole_d 30 re-solve the plate in one commit each, one undo puts hole_d back, -4 is refused naming the dimension, a rename follows into it, a delete names it and replace with its value unlinks it; copy to plane keeps offset plate_t * 10 and the records' expressions, plate_t and plate_r move both, and a save and load keep it all");
+            + "in the panel plate_r 120 / hole_d 30 re-solve the plate in one commit each, one undo puts hole_d back, -4 is refused naming the dimension, a rename follows into it, a delete names it and replace with its value unlinks it; copy to plane keeps offset plate_t * 10 and the records' expressions, plate_t and plate_r move both, and a save and load keep it all; "
+            + "a parameter changed outside the forge shows the stale notice, recompute re-solves in one commit, undo brings it back");
     } catch (e) {
         if (out) {
             mkdirSync(out, { recursive: true });
