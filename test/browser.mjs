@@ -1457,7 +1457,8 @@ async function checkParameters(cdp, base, { webgl2 }) {
         // Open the panel; add: p1 = 0, its name cell focused; named arm, valued 100.
         await evaluate(`document.getElementById("params-open").click()`);
         if (await evaluate(`document.getElementById("params").hidden`)) throw new Error("the parameters button does not open the panel");
-        await evaluate(`document.getElementById("params-add").click()`);
+        // focus() first, as a mouse click on a button gives it the focus: the panel must still focus the new name.
+        await evaluate(`(() => { const b = document.getElementById("params-add"); b.focus(); b.click(); })()`);
         await sleep(100); await settled();
         if (JSON.stringify(await params()) !== JSON.stringify({ p1: 0 })) throw new Error(`add makes ${JSON.stringify(await params())}`);
         if (!(await evaluate(`document.activeElement === ${cell("p1", "name")}`))) throw new Error("the new parameter's name is not focused");

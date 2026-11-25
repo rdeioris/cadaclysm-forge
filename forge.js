@@ -3793,7 +3793,7 @@ function renderParams(force = false) {
     if (paramsEl.hidden) return;
     const text = docParams();
     if (!force && text === paramsShown) return;
-    if (!force && paramsEl.contains(document.activeElement) && document.activeElement !== paramsFilterEl) return;   // the focusout shows it
+    if (!force && paramsFocus === null && paramsEl.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement !== paramsFilterEl) return;   // a cell being typed in: the focusout shows it
     if (text !== paramsShown) paramsNoteEl.replaceChildren();
     paramsShown = text;
     const params = JSON.parse(text);
