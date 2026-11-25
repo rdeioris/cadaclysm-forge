@@ -2311,4 +2311,75 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     t.free();
 }
 
+
+// ---- phase 2: sketch dimensions take expressions ----
+
+// The hexagon plate of the dimension blocks: Sketch 1 on Top, a polygon r 104 (#2) and a hole
+// at (80, 0) r 11 (#3), its records fix centre (1), distance centre-vertex:0 104 (2), diameter
+// 22 (3), distance centre-hole 80 (4); `exprs` (record id -> text) on the records.
+const plateRecords = (exprs = {}) => [
+    { id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] },
+    { id: 2, kind: "distance", refs: [{ curve: 2, at: "centre" }, { curve: 2, at: "vertex:0" }], value: 104, driving: true },
+    { id: 3, kind: "diameter", refs: [{ curve: 3, at: "curve" }], value: 22, driving: true },
+    { id: 4, kind: "distance", refs: [{ curve: 2, at: "centre" }, { curve: 3, at: "centre" }], value: 80, driving: true },
+].map((k) => (exprs[k.id] ? { ...k, expr: exprs[k.id] } : k));
+function plateDoc(params, exprs) {
+    const t = fresh();
+    if (params) t.run({ op: "params", set: params });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "polygon", plane: 1, shape: { cx: 0, cy: 0, r: 104, sides: 6, angle: 0 } });
+    t.run({ op: "add", id: 3, kind: "circle", plane: 1, shape: { cx: 80, cy: 0, r: 11 } });
+    t.run({ op: "edit", items: [{ id: 1, constraints: plateRecords(exprs) }] });
+    return t;
+}
+const docParams = (t) => JSON.parse(wasm[K + "document_params"](t.doc));
+const undoOnce = (t) => t.model.refresh(wasm[K + "document_undo"](t.doc));
+
+// A record's `expr` round-trips: the head's `forge_constraints` holds it, a save and a load
+// give the same records.
+{
+    const t = plateDoc({ hole_d: 22, plate_r: 104 }, { 2: "=plate_r", 3: "=hole_d" });
+    assert.strictEqual(t.item(1).constraints[1].expr, "=plate_r");
+    assert.strictEqual(t.item(1).constraints[2].expr, "=hole_d");
+    assert.deepStrictEqual(t.node("i1").forge_constraints.map((k) => k.expr), [undefined, "=plate_r", "=hole_d", undefined]);
+    const items = pageItems(t.model);
+    const again = wasm[K + "document_load"](wasm[K + "document_save"](t.doc));
+    assert.deepStrictEqual(pageItems(new Model(wasm, again)), items);
+    wasm[K + "document_free"](again);
+    t.free();
+}
+
+// A record's `expr` is checked where it is written: a dimension that drives, a text that
+// begins with =, names the document has. Refused in the command's words, nothing applied.
+{
+    const t = plateDoc({ hole_d: 22, plate_r: 104 });
+    const edit = (records) => ({ op: "edit", items: [{ id: 1, constraints: records }] });
+    const horizontal = { id: 5, kind: "horizontal", refs: [{ curve: 2, at: "centre" }, { curve: 3, at: "centre" }], expr: "=hole_d" };
+    refused(t, edit([...plateRecords(), horizontal]), /^edit: Sketch 1 › horizontal 5 is not a dimension: it takes no expression$/);
+    const driven = plateRecords().map((k) => (k.id === 3 ? { ...k, driving: false, expr: "=hole_d" } : k));
+    refused(t, edit(driven), /^edit: Sketch 1 › diameter 3 is driven: a driven dimension takes no expression$/);
+    refused(t, edit(plateRecords({ 3: "=nope" })), /^edit: `nope` is not a parameter$/);
+    refused(t, edit(plateRecords({ 3: "nope" })), /^edit: Sketch 1 › diameter 3: an expression begins with =$/);
+    // A parameter and the record naming it, one command: one commit, one undo takes both.
+    const rev = t.revision();
+    t.run({ op: "params", set: { ring: 80 }, sketchEdits: [{ id: 1, constraints: plateRecords({ 4: "=ring" }) }] });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual([docParams(t).ring, t.item(1).constraints[3].expr], [80, "=ring"]);
+    undoOnce(t);
+    assert.deepStrictEqual([docParams(t).ring, t.item(1).constraints[3].expr], [undefined, undefined]);
+    t.free();
+}
+
+// A record written by another client naming no parameter is not checked again while it
+// stays as it is: the sketch's other edits go through. Changed, it is checked.
+{
+    const t = plateDoc({ hole_d: 22 });
+    const ghost = plateRecords({ 3: "=ghost" });
+    t.raw({ op: "set", id: "i1", fields: { forge_constraints: ghost } });
+    t.run({ op: "set", id: 1, name: "Plate" });
+    assert.strictEqual(t.item(1).name, "Plate");
+    t.run({ op: "edit", items: [{ id: 1, constraints: ghost.map((k) => (k.id === 4 ? { ...k, value: 70 } : k)) }] });
+    refused(t, { op: "edit", items: [{ id: 1, constraints: ghost.map((k) => (k.id === 3 ? { ...k, value: 20 } : k)) }] }, /^edit: `ghost` is not a parameter$/);
+    t.free();
+}
 console.log("forge-commands: ok");

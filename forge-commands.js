@@ -237,7 +237,7 @@ import { headId, helperId, itemOfId, isFacePlaneId, CURVE_KINDS, isBodyKind, isM
 import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
-import { buildModel, freeModel, madeByCall, curveName, pruneConstraints } from "./forge-constraints.js";
+import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS } from "./forge-constraints.js";
 import { references } from "./forge-exprs.js";
 
 /// How close the pieces of a curve must meet (the page's `LOOP_TOLERANCE`).
@@ -577,6 +577,7 @@ export class Draft {
     /// Parameter `name` set to `value` (a literal, or "=expression"; null removes it).
     param(name, value) {
         this.ops.push({ op: "param", name, value });
+        (this.paramsSet ??= {})[name] = value;
     }
 
     /// Node `id` as `node`, whose kind differs: removed, and added again at its place.
@@ -891,6 +892,7 @@ const sketchClass = {
         return out;
     },
     write(d, n, c, pending) {
+        checkRecordExprs(d, d.op ?? "edit", n, c);
         const frames = sketchFrame(d, n, c, pending);
         applyExprs(d, frames, c);
         const held = frameParams(frames[frames.length - 1]);
@@ -2003,11 +2005,35 @@ function knownNames(d, op, texts, set = {}) {
     const exprs = texts.filter((e) => typeof e === "string" && e.startsWith("="));
     if (!exprs.length) return;
     const have = new Set(Object.keys(JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc))));
-    for (const [name, v] of Object.entries(set)) {
+    for (const [name, v] of Object.entries({ ...d.paramsSet, ...set })) {
         if (v === null) have.delete(name);
         else have.add(name);
     }
     for (const e of exprs) for (const name of references(e)) if (!have.has(name) && !d.has(name)) fail(`${op}: \`${name}\` is not a parameter`);
+}
+
+/// A dimension record as messages name it: "Sketch 1 › diameter 3".
+const dimLabel = (c, k) => `${nameText(c.name)} › ${String(get(k, "kind")).replace(/_/g, " ")} ${get(k, "id")}`;
+
+/// Sketch `c`'s records' expressions checked where they are written (`sketchClass.write`):
+/// each record that differs from the one with its id the model's head holds (absent counts
+/// as different) and has an `expr` must be a dimension that drives, its text beginning "=",
+/// every name in it known (`knownNames`). A record the command leaves as it was is not
+/// checked again, so another client's dangling name blocks no unrelated edit.
+function checkRecordExprs(d, op, n, c) {
+    if (!Array.isArray(c.constraints)) return;
+    const stored = d.model.node(headId(n))?.forge_constraints;
+    const before = new Map((Array.isArray(stored) ? stored : []).filter(isMap).map((k) => [k.id, k]));
+    const texts = [];
+    for (const k of c.constraints) {
+        if (!isMap(k) || !Object.hasOwn(k, "expr")) continue;
+        if (before.has(k.id) && same(before.get(k.id), k)) continue;
+        if (!DIMENSIONS.has(k.kind)) fail(`${op}: ${dimLabel(c, k)} is not a dimension: it takes no expression`);
+        if (k.driving === false) fail(`${op}: ${dimLabel(c, k)} is driven: a driven dimension takes no expression`);
+        if (typeof k.expr !== "string" || !k.expr.startsWith("=")) fail(`${op}: ${dimLabel(c, k)}: an expression begins with =`);
+        texts.push(k.expr);
+    }
+    knownNames(d, op, texts);
 }
 
 /// `exprs` with `patch`'s keys over it, a null one taken out; undefined when none is left
@@ -3017,6 +3043,7 @@ function airfoilEdit(d, n, cmd) {
 function build(model, cmd, env, broken) {
     const d = new Draft(model, env, broken);
     const op = opOf(cmd);
+    d.op = op;
     adoptHeld(d);
     switch (op) {
         case "add": {
