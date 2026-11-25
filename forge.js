@@ -3336,7 +3336,7 @@ tiltEl.addEventListener("input", () => {
     if (!isSketch(c) || c.mode !== "angle") return;
     const t = liveTyped(tiltEl);
     if (!t) return;
-    if (copying(c)) { setCopyPlane({ tilt: t.value }); return; }
+    if (copying(c)) { setCopyPlane({ tilt: t.value }, { tilt: t.expr ?? null }); return; }
     runField(c, "tilt", t);   // the rebuild sees the frame change and moves everything on the sketch
 });
 wireExpr(tiltEl, { target: () => { const c = current(); return isSketch(c) && c.mode === "angle" && !copying(c) ? { c, key: "tilt" } : null; } });
@@ -3346,7 +3346,7 @@ offsetEl.addEventListener("input", () => {
     if (!isSketch(c)) return;
     const t = liveTyped(offsetEl);
     if (!t) return;
-    if (copying(c)) { setCopyPlane({ offset: t.value }); return; }
+    if (copying(c)) { setCopyPlane({ offset: t.value }, { offset: t.expr ?? null }); return; }
     runField(c, "offset", t);
 });
 wireExpr(offsetEl, { target: () => { const c = current(); return isSketch(c) && !copying(c) ? { c, key: "offset" } : null; } });
@@ -3503,8 +3503,8 @@ function syncToolbar() {
         // A copy to a plane's mode chosen and waiting for its pick shows as chosen.
         const mode = copying(c) ? (tool.copy.pendingMode ?? c.mode) : c.mode;
         modeEl.value = mode; baseEl.value = c.base;
-        showValue(offsetEl, c.offset, copying(c) ? undefined : c.exprs?.offset);
-        showValue(tiltEl, c.tilt, copying(c) ? undefined : c.exprs?.tilt);
+        showValue(offsetEl, c.offset, copying(c) ? tool.copy.fields.exprs?.offset : c.exprs?.offset);
+        showValue(tiltEl, c.tilt, copying(c) ? tool.copy.fields.exprs?.tilt : c.exprs?.tilt);
         baseField.hidden = offsetField.hidden = mode !== "offset";
         pickHingeEl.hidden = tiltField.hidden = mode !== "angle";
         pickPathEl.hidden = mode !== "path";
@@ -3844,18 +3844,37 @@ function valueAt(c, key) {
     const v = key.split(".").reduce((o, p) => o?.[p], c);
     return typeof v === "number" ? v : undefined;
 }
-const fieldName = (c, key) => `${c.name} ${(isBody(c) ? fieldsOf(c).find((f) => f.key === key)?.label : undefined) ?? key}`;
+// A sketch dimension's key among an item's expressions: `dim:<record id>` (a `params` row's key).
+const isDimKey = (key) => /^dim:\d+$/.test(key);
+// Every expression of item `c`, as [key, text]: its `exprs`, then a sketch's dimensions'
+// (`dim:<id>`, each record holding a text).
+function exprEntries(c) {
+    const out = Object.entries(c.exprs ?? {});
+    if (isSketch(c)) for (const k of c.constraints ?? []) if (typeof k.expr === "string") out.push([`dim:${k.id}`, k.expr]);
+    return out;
+}
+// A field as messages name it: "Box 1 width", "Sketch 1 › diameter 3".
+function fieldName(c, key) {
+    if (isDimKey(key)) {
+        const id = Number(key.slice(4)), k = c.constraints?.find((x) => x.id === id);
+        return `${c.name} › ${(k?.kind ?? "dimension").replace(/_/g, " ")} ${id}`;
+    }
+    return `${c.name} ${(isBody(c) ? fieldsOf(c).find((f) => f.key === key)?.label : undefined) ?? key}`;
+}
 // Under parameters `next`: every item field whose expression's value changes, as `params`
-// rows ({ id, key, value }), all in one evaluate; or { error } naming the item and field.
+// rows ({ id, key, value }), all in one evaluate; or { error } naming the item and field. A
+// sketch dimension's expression is evaluated too, so an error names it before anything is
+// sent, but makes no row: the command sets and solves those.
 function recomputeFor(next) {
     const at = [];
-    for (const c of curves) if (!c.local && c.exprs) for (const [key, expr] of Object.entries(c.exprs)) if (typeof expr === "string") at.push({ c, key, expr });
+    for (const c of curves) if (!c.local) for (const [key, expr] of exprEntries(c)) if (typeof expr === "string") at.push({ c, key, expr });
     if (!at.length) return { values: [] };
     const got = evaluateExprs(wasm, UNITS, next, at.map((r) => r.expr));
     const values = [];
     for (let k = 0; k < at.length; k++) {
         const { c, key } = at[k];
         if (got[k].error !== undefined) return { error: `${fieldName(c, key)}: ${got[k].error}` };
+        if (isDimKey(key)) continue;
         const now = valueAt(c, key);
         if (now === undefined || Math.abs(now - got[k].value) > 1e-12) values.push({ id: c.id, key, value: got[k].value });
     }
@@ -3895,7 +3914,9 @@ function setParam(name, text, el) {
     const r = recomputeFor(next);
     if (r.error !== undefined) { refuseCell(el, r.error); return; }
     el.removeAttribute("aria-invalid");
-    run({ op: "params", set: { [name]: v }, values: r.values });
+    // Refused (a sketch that does not solve): the cell keeps its text, red, the status line
+    // holding the command's words.
+    Promise.resolve(run({ op: "params", set: { [name]: v }, values: r.values })).then((ok) => { if (ok === false) el.setAttribute("aria-invalid", "true"); });
 }
 // A rename: every expression naming it renamed, in one commit.
 function renameParam(old, name, el) {
@@ -3911,8 +3932,9 @@ function renameParam(old, name, el) {
     }
     set[old] = null;
     const values = [];
-    for (const c of curves) if (!c.local && c.exprs) for (const [key, e] of Object.entries(c.exprs)) {
-        const r = renameIn(e, old, name);
+    for (const c of curves) if (!c.local) for (const [key, e] of exprEntries(c)) {
+        if (typeof e !== "string") continue;
+        const r = renameIn(e, old, name);   // a dimension's row: its expression only
         if (r !== e) values.push({ id: c.id, key, expr: r });
     }
     el.removeAttribute("aria-invalid");
@@ -3921,7 +3943,7 @@ function renameParam(old, name, el) {
 // What names parameter `name`: the item fields ({ c, key }) and the other parameters.
 function usersOf(name, params) {
     const fields = [];
-    for (const c of curves) if (!c.local && c.exprs) for (const [key, e] of Object.entries(c.exprs)) if (typeof e === "string" && references(e).includes(name)) fields.push({ c, key });
+    for (const c of curves) if (!c.local) for (const [key, e] of exprEntries(c)) if (typeof e === "string" && references(e).includes(name)) fields.push({ c, key });
     const others = Object.keys(params).filter((n) => n !== name && typeof params[n] === "string" && references(params[n]).includes(name));
     return { fields, others };
 }
@@ -3930,7 +3952,8 @@ function deleteParam(name) {
     const params = JSON.parse(docParams());
     const { fields, others } = usersOf(name, params);
     if (!fields.length && !others.length) { run({ op: "params", set: { [name]: null } }); return; }
-    const users = [...new Set(fields.map(({ c }) => c.name)), ...others];
+    // The items first, then the dimensions by their field names, each once (the command's words).
+    const users = [...new Set([...fields.filter(({ key }) => !isDimKey(key)).map(({ c }) => c.name), ...fields.filter(({ key }) => isDimKey(key)).map(({ c, key }) => fieldName(c, key))]), ...others];
     const why = `${name} is used by ${users.join(", ")}`;
     const replace = document.createElement("button");
     replace.className = "param-replace";
@@ -3951,7 +3974,8 @@ function replaceParam(name) {
     const set = {};
     for (const n of others) set[n] = renameIn(params[n], name, `(${own.value})`);
     set[name] = null;
-    const values = fields.map(({ c, key }) => ({ id: c.id, key, value: valueAt(c, key) ?? own.value, expr: null }));
+    // A dimension's row takes its expression off only: its value stays the one it holds.
+    const values = fields.map(({ c, key }) => (isDimKey(key) ? { id: c.id, key, expr: null } : { id: c.id, key, value: valueAt(c, key) ?? own.value, expr: null }));
     paramsNoteEl.replaceChildren();
     run({ op: "params", set, values });
 }
@@ -7044,12 +7068,17 @@ async function runCopySketch(session) {
     hintEl.textContent = `the copy follows the plane's fields · OK or Enter keeps ${s.made !== null ? "it" : "nothing"} · Esc cancels`;
     if (!ok) hintEl.textContent = `${statusEl.textContent} · ${hintEl.textContent}`;
 }
-// A plane field of the copy changed: the session's fields, the command run again.
-function setCopyPlane(fields) {
+// A plane field of the copy changed: the session's fields, the command run again. `exprs`:
+// the fields' expressions (`offset`, `tilt`; null takes one off), which the copy keeps.
+function setCopyPlane(fields, exprs) {
     const s = tool?.copy;
     if (!s) return;
     if ("face" in fields || "mid" in fields) delete s.fields.faceRefs;
     Object.assign(s.fields, structuredClone(fields));
+    if (exprs) {
+        const merged = mergedExprs(s.fields.exprs, exprs);
+        if (merged) s.fields.exprs = merged; else delete s.fields.exprs;
+    }
     s.pendingMode = null;
     return rerunSession("copy", runCopySketch);
 }

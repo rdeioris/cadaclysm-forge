@@ -1756,9 +1756,89 @@ async function checkSketchExpressions(cdp, base, { webgl2, out }) {
         await typeEditor("wid = 3", "Escape");
         await key("Escape", "Escape", 27);
 
+        // Part 2, the panel: a parameter change re-solves the sketch, one commit.
+        const cell = (name, which) => `document.querySelector('#params-rows .param-row[data-name="${name}"] .param-${which}')`;
+        const typeCell = async (name, which, text) => {
+            const ok = await evaluate(`(() => { const el = ${cell(name, which)}; if (!el) return false; el.focus(); el.value = ${JSON.stringify(text)};
+                el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); return true; })()`);
+            if (!ok) throw new Error(`no ${which} cell for ${name}`);
+            await sleep(100); await settled();
+        };
+        const shape = async (id) => (await T("items()")).find((c) => c.id === id)?.shape;
+        const near = (a, b, tol = 1e-6) => Math.abs(a - b) <= tol;
+        await T("select([])");
+        await evaluate(`document.getElementById("params-open").click()`);
+        await sleep(100); await settled();
+        const head3 = await head();
+        await typeCell("plate_r", "expr", "120");
+        if (await head() !== head3 + 1) throw new Error(`plate_r 120 is ${(await head()) - head3} commits`);
+        if (!near((await shape(P)).r, 120) || !near((await shape(H)).r, 11)) throw new Error(`plate_r 120 leaves ${JSON.stringify([await shape(P), await shape(H)])}`);
+        await typeCell("hole_d", "expr", "30");
+        if (!near((await shape(H)).r, 15)) throw new Error(`hole_d 30 leaves the hole ${JSON.stringify(await shape(H))}`);
+        await T("undo()"); await sleep(100); await settled();
+        if ((await T("params()")).hole_d !== 22 || !near((await shape(H)).r, 11)) throw new Error(`one undo of hole_d 30 leaves ${await params()} ${JSON.stringify(await shape(H))}`);
+
+        // hole_d -4: refused whole, the cell red, the sketch named.
+        const head4 = await head();
+        await typeCell("hole_d", "expr", "-4");
+        const refusedSaid = await T("status()");
+        if (!(await evaluate(`${cell("hole_d", "expr")}.getAttribute("aria-invalid") === "true"`))) throw new Error("hole_d -4 leaves the cell plain");
+        if (!/Sketch \d+ › diameter 3 = -4/.test(refusedSaid.text) || (await T("params()")).hole_d !== 22 || await head() !== head4) throw new Error(`hole_d -4: ${JSON.stringify(refusedSaid)} ${await params()}`);
+        await evaluate(`(() => { const el = ${cell("hole_d", "expr")}; el.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); })()`);
+        await sleep(100); await settled();
+
+        // Rename: the record follows, the label stays ƒx ⌀22.
+        await typeCell("hole_d", "name", "hole");
+        if ((await record(S, 3)).expr !== "=hole") throw new Error(`the rename leaves diameter 3 ${JSON.stringify(await record(S, 3))}`);
+        await until("the label still ƒx ⌀22", async () => (await label(S, 3))?.text === "ƒx ⌀22");
+
+        // Delete: refused, naming the dimension; replace with its value: plain 22, one commit.
+        const head5 = await head();
+        await evaluate(`${cell("hole", "delete")}.click()`);
+        await sleep(100); await settled();
+        const note = await evaluate(`document.getElementById("params-note").textContent`);
+        if (!note.startsWith("hole is used by Sketch") || await head() !== head5) throw new Error(`the delete of hole: ${JSON.stringify(note)}`);
+        await evaluate(`document.querySelector("#params-note .param-replace").click()`);
+        await sleep(100); await settled();
+        k = await record(S, 3);
+        if (k.expr !== undefined || k.value !== 22 || (await T("params()")).hole !== undefined || await head() !== head5 + 1) throw new Error(`replace with its value leaves ${JSON.stringify(k)} ${await params()}`);
+        await until("the label ⌀22", async () => (await label(S, 3))?.text === "⌀22");
+
+        // Copy to plane, its offset `plate_t * 10`: the copy keeps the expression and the records'.
+        await run({ op: "params", set: { plate_t: 2.5 } });
+        await T(`select([${S}])`);
+        await sleep(100); await settled();
+        await evaluate(`document.getElementById("copy-sketch").click()`);
+        await sleep(100); await settled();
+        await evaluate(`(() => { const el = document.getElementById("offset"); el.focus(); el.value = "plate_t * 10"; el.dispatchEvent(new Event("input", { bubbles: true }));
+            el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); })()`);
+        await sleep(100); await settled();
+        await evaluate(`document.getElementById("dialog-ok").click()`);
+        await sleep(100); await settled();
+        const copy = (await T("items()")).find((c) => c.kind === "sketch" && c.id > H);
+        if (!copy || copy.offset !== 25 || copy.exprs?.offset !== "=plate_t * 10") throw new Error(`the copy is ${JSON.stringify(copy && { id: copy.id, offset: copy.offset, exprs: copy.exprs })}`);
+        if (copy.constraints.find((x) => x.id === 2)?.expr !== "=plate_r") throw new Error(`the copy's distance 2 is ${JSON.stringify(copy.constraints.find((x) => x.id === 2))}`);
+        const copyPolygon = (await T("items()")).find((c) => c.plane === copy.id && c.kind === "polygon").id;
+        await typeCell("plate_t", "expr", "3");
+        if ((await T("items()")).find((c) => c.id === copy.id).offset !== 30) throw new Error("plate_t 3 does not put the copy at 30");
+        const head6 = await head();
+        await typeCell("plate_r", "expr", "110");
+        if (await head() !== head6 + 1 || !near((await shape(P)).r, 110) || !near((await shape(copyPolygon)).r, 110)) throw new Error(`plate_r 110 leaves ${JSON.stringify([await shape(P), await shape(copyPolygon)])}`);
+
+        // Save, load: the expressions and parameters stay, plate_r 112 still moves both.
+        const text = await T("save()");
+        await T(`load(${JSON.stringify(text)})`);
+        await settled();
+        const loaded = (await T("items()")).find((c) => c.id === copy.id);
+        if (loaded.exprs?.offset !== "=plate_t * 10" || (await record(S, 2)).expr !== "=plate_r" || loaded.constraints.find((x) => x.id === 2)?.expr !== "=plate_r") throw new Error("the load drops an expression");
+        if (await params() !== JSON.stringify({ plate_r: 110, plate_t: 3, ring: 80 })) throw new Error(`the load has ${await params()}`);
+        await typeCell("plate_r", "expr", "112");
+        if (!near((await shape(P)).r, 112) || !near((await shape(copyPolygon)).r, 112)) throw new Error(`after the load, plate_r 112 leaves ${JSON.stringify([await shape(P), await shape(copyPolygon)])}`);
+
         await sleep(300);
         if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
-        console.log("ok - sketch expressions: hole_d in the dialog's row links diameter 3 (one commit, ƒx ⌀22); a double-click on a label opens its editor, plate_r links it; ring = 80 makes the parameter and links distance 4 in one commit, one undo takes both; 2,5 stays red with the kernel's words; driven drops the expression and takes no typing; a parameter is not made with a tool open");
+        console.log("ok - sketch expressions: hole_d in the dialog's row links diameter 3 (one commit, ƒx ⌀22); a double-click on a label opens its editor, plate_r links it; ring = 80 makes the parameter and links distance 4 in one commit, one undo takes both; 2,5 stays red with the kernel's words; driven drops the expression and takes no typing; a parameter is not made with a tool open; "
+            + "in the panel plate_r 120 / hole_d 30 re-solve the plate in one commit each, one undo puts hole_d back, -4 is refused naming the dimension, a rename follows into it, a delete names it and replace with its value unlinks it; copy to plane keeps offset plate_t * 10 and the records' expressions, plate_t and plate_r move both, and a save and load keep it all");
     } catch (e) {
         if (out) {
             mkdirSync(out, { recursive: true });
