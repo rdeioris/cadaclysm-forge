@@ -4103,27 +4103,17 @@ function commitParam(name, v, next, el) {
     // holding the command's words.
     Promise.resolve(run({ op: "params", set: { [name]: v }, values: r.values })).then((ok) => { if (ok === false) el.setAttribute("aria-invalid", "true"); });
 }
-// A rename: every expression naming it renamed, in one commit.
+// A rename: the kernel's `param_rename` (every expression naming it, the other parameters and
+// the variants), the forge's own records with it, in one commit (the `params` command's
+// `rename`). The page's words first, for a name it can refuse before the round trip; the
+// kernel's after.
 function renameParam(old, name, el) {
     if (name === old) { el.removeAttribute("aria-invalid"); return; }
     const params = JSON.parse(docParams());
     const why = badName(name, Object.keys(params).filter((n) => n !== old));
     if (why) { refuseCell(el, why); return; }
-    const set = { [name]: typeof params[old] === "string" ? renameIn(params[old], old, name) : params[old] };
-    for (const [n, e] of Object.entries(params)) {
-        if (n === old || typeof e !== "string") continue;
-        const r = renameIn(e, old, name);
-        if (r !== e) set[n] = r;
-    }
-    set[old] = null;
-    const values = [];
-    for (const c of curves) if (!c.local) for (const [key, e] of exprEntries(c)) {
-        if (typeof e !== "string") continue;
-        const r = renameIn(e, old, name);   // a dimension's row: its expression only
-        if (r !== e) values.push({ id: c.id, key, expr: r });
-    }
     el.removeAttribute("aria-invalid");
-    run({ op: "params", set, values });
+    Promise.resolve(run({ op: "params", rename: { from: old, to: name } })).then((ok) => { if (ok === false) el.setAttribute("aria-invalid", "true"); });
 }
 // What names parameter `name`: the item fields ({ c, key }) and the other parameters.
 function usersOf(name, params) {

@@ -1791,6 +1791,35 @@ async function checkReferences(cdp, base, { webgl2, shots }) {
         await evaluate("document.activeElement?.blur()");
         await sleep(100); await settled();
 
+        // A parameter that follows the plates, typed in the panel's add row: its value cell shows the
+        // worker's figure; renamed, a box's field that uses it follows.
+        const cell = (name, which) => `document.querySelector('#params-rows .param-row[data-name="${name}"] .param-${which}')`;
+        const typeCell = async (name, which, text) => {
+            const ok = await evaluate(`(() => { const el = ${cell(name, which)}; if (!el) return false; el.focus(); el.value = ${JSON.stringify(text)};
+                el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); return true; })()`);
+            if (!ok) throw new Error(`no ${which} cell for ${name}`);
+            await sleep(100); await settled();
+        };
+        await evaluate(`document.getElementById("params-open").click()`);
+        await evaluate(`(() => { const b = document.getElementById("params-add"); b.focus(); b.click(); })()`);
+        await sleep(100); await settled();
+        const added = Object.keys(await T("params()"))[0];
+        await typeCell(added, "name", "gap");
+        await typeCell("gap", "expr", "Lid.min.z - Bottom plate.max.z");
+        if ((await T("params()")).gap !== stored) throw new Error(`gap holds ${JSON.stringify(await T("params()"))}`);
+        await until("gap's figure from the worker", async () => (await evaluate(`${cell("gap", "value")}.textContent`)) === "38.5", 30000);
+        if ((await evaluate(`${cell("gap", "expr")}.value`)) !== "Lid.min.z - Bottom plate.max.z") throw new Error("gap's cell does not show the names");
+        const E = await T("nextId()");
+        await run({ op: "primitive", id: E, kind: "box", plane: "top", dims: [10, 10, 38.5] });
+        await run({ op: "set", id: E, place: { offset: [-200, 0, 0], turn: [0, 0, 0] }, exprs: { "dims.2": "=gap" } });
+        const head3 = await head();
+        await typeCell("gap", "name", "standoff_h");
+        if (await head() !== head3 + 1) throw new Error(`the rename is ${(await head()) - head3} commits`);
+        if (JSON.stringify(Object.keys(await T("params()"))) !== JSON.stringify(["standoff_h"]) || (await item(E)).exprs?.["dims.2"] !== "=standoff_h") {
+            throw new Error(`the rename leaves ${JSON.stringify({ params: await T("params()"), exprs: (await item(E)).exprs })}`);
+        }
+        await evaluate(`document.getElementById("params-close").click()`);
+
         // Delete Lid: refused, naming the standoff's height; replace with its value: one commit.
         await T(`select([${P}])`);
         await sleep(100);
@@ -1798,7 +1827,7 @@ async function checkReferences(cdp, base, { webgl2, shots }) {
         await evaluate(`document.getElementById("delete").click()`);
         await sleep(200); await settled();
         said = await status();
-        if (!said.error || !said.text.startsWith("Lid is followed by Standoff height") || await head() !== head2 || !(await item(P))) throw new Error(`the delete of Lid: ${JSON.stringify(said)}`);
+        if (!said.error || !said.text.startsWith("Lid is followed by Standoff height, standoff_h") || await head() !== head2 || !(await item(P))) throw new Error(`the delete of Lid: ${JSON.stringify(said)}`);
         await shot("4-delete-refused");
         await evaluate(`document.querySelector("#status .delete-replace").click()`);
         await sleep(200); await settled();
@@ -1806,6 +1835,7 @@ async function checkReferences(cdp, base, { webgl2, shots }) {
         if (await item(P)) throw new Error("Lid is still there");
         s = await item(S);
         if (s.exprs !== undefined || !near(s.dims[1], 38.5)) throw new Error(`the standoff after the replace: ${JSON.stringify({ dims: s.dims, exprs: s.exprs })}`);
+        if ((await T("params()")).standoff_h !== 38.5) throw new Error(`standoff_h after the replace: ${JSON.stringify(await T("params()"))}`);
         await until("the standoff still 38.5 tall", async () => { const b = await boxOf(S); return b && near(b.hi[2], 41); }, 60000);
 
         // A reference again, through a save and a load: shown by name.
@@ -1819,7 +1849,7 @@ async function checkReferences(cdp, base, { webgl2, shots }) {
 
         await sleep(300);
         if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
-        console.log("ok - references: Alt-click in Front keeps the field's focus, the chooser preselects the front face's axis, arrows to min.z, typing takes the row; Alt-click in Top preselects max.z; one commit holds =i<top>.min.z - i<bottom>.max.z, shown by name, the standoff spans the gap; the plate up 5 moves it with no commit; renamed Lid shows Lid.min.z; the standoff cannot follow itself; an Alt-drag in Perspective orbits; a dimension refuses a body; the delete of Lid is refused, replace with its value is one commit; a reference survives save and load by name");
+        console.log("ok - references: Alt-click in Front keeps the field's focus, the chooser preselects the front face's axis, arrows to min.z, typing takes the row; Alt-click in Top preselects max.z; one commit holds =i<top>.min.z - i<bottom>.max.z, shown by name, the standoff spans the gap; the plate up 5 moves it with no commit; renamed Lid shows Lid.min.z; the standoff cannot follow itself; an Alt-drag in Perspective orbits; a dimension refuses a body; a parameter typed in the panel follows the plates (the worker's 38.5) and its rename reaches a box; the delete of Lid is refused, replace with its value is one commit; a reference survives save and load by name");
     } finally {
         await close();
     }
