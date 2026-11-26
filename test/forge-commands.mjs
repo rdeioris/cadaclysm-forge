@@ -14,7 +14,7 @@ import { buildModel, freeModel, solveModel, writeBack, addConstraint, removeCons
 import { isBody } from "../forge-model.js";
 import { docPicks } from "../forge-picks.js";
 import { readFileSync } from "node:fs";
-import { renameIn, evalAll } from "../forge-exprs.js";
+import { renameIn, evalAll, readsGeometry } from "../forge-exprs.js";
 
 const wasm = await loadWasm();
 const K = "cadaclysm_blacksmith_";
@@ -2839,6 +2839,49 @@ const zSpan = (t, id) => {
     // A body nothing follows deletes as before.
     t.run({ op: "delete", ids: [20] });
     assert.strictEqual(t.node("i20"), undefined);
+    t.free();
+}
+// The cut-down hexacopter of phase 1 with its two plates: the standoff's height follows them
+// (`=i<top>.min.z - i<bottom>.max.z`, not `top_z - plate_t`). After a full evaluate it is 33.5;
+// top_z 36 -> 40, one `params` commit with the rows the page sends (no row for the standoff:
+// it reads a body), puts it at 37.5; one undo puts both back.
+{
+    const t = fresh();
+    const params = { plate_t: 2.5, top_z: 36, arm_r: 275, tube_r: 10, pitch: "=4.5 in", r: "=44 mm" };
+    t.run({ op: "params", set: params });
+    t.run({ op: "primitive", id: 5, kind: "box", plane: "top", dims: [200, 200, 2.5] });
+    t.run({ op: "set", id: 5, name: "Bottom plate", exprs: { "dims.2": "=plate_t" } });
+    t.run({ op: "primitive", id: 6, kind: "box", plane: "top", dims: [200, 200, 2.5] });
+    t.run({ op: "set", id: 6, name: "Top plate", place: { offset: [0, 0, 36], turn: [0, 0, 0] }, exprs: { "dims.2": "=plate_t", Z: "=top_z" } });
+    t.run({ op: "primitive", id: 1, kind: "cylinder", plane: "top", dims: [3, 33.5] });
+    t.run({ op: "set", id: 1, name: "Standoff", place: { offset: [80, 0, 2.5], turn: [0, 0, 0] }, exprs: { "dims.1": "=i6.min.z - i5.max.z" } });
+    t.run({ op: "sketch", id: 2, mode: "offset", base: "top", offset: 19.25 });
+    t.run({ op: "set", id: 2, name: "Arm sketch", exprs: { offset: "=top_z / 2 + plate_t / 2" } });
+    t.run({ op: "primitive", id: 3, kind: "box", plane: "top", dims: [20, 20, 5] });
+    t.run({ op: "set", id: 3, name: "Motor mount", place: { offset: [275, 0, 0], turn: [0, 0, 0] }, exprs: { X: "=arm_r" } });
+    const height = () => {
+        const b = solidNow(t, "i1").bounds;
+        return b[5] - b[2];
+    };
+    wasm[K + "document_evaluate"](t.doc, false);
+    assert.ok(close(height(), 33.5, 1e-9), String(height()));
+    assert.deepStrictEqual(evalAll(wasm, t.doc, ["=i6.min.z - i5.max.z"]), [{ value: 33.5 }]);
+    const nodes = JSON.stringify(t.nodes()), rev = t.revision();
+    // The rows the page sends (forge.js `recomputeFor`): every expression that reads no body,
+    // evaluated under top_z 40, the changed ones -- the plate's Z and the arm sketch's offset.
+    const rows = [5, 6, 1, 2, 3].flatMap((n) => Object.entries(t.item(n).exprs ?? {}).map(([key, expr]) => ({ n, key, expr })));
+    const moved = rows.filter((r) => !readsGeometry(r.expr, docParams(t)));
+    const got = evalAll(wasm, t.doc, moved.map((r) => r.expr), { top_z: 40 });
+    const values = moved.map((r, k) => ({ id: r.n, key: r.key, value: got[k].value, was: evalAll(wasm, t.doc, [r.expr])[0].value })).filter((r) => r.value !== r.was).map(({ was, ...r }) => r);
+    assert.deepStrictEqual(values, [{ id: 6, key: "Z", value: 40 }, { id: 2, key: "offset", value: 21.25 }]);
+    t.run({ op: "params", set: { top_z: 40 }, values });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.ok(close(height(), 37.5, 1e-9), String(height()));
+    assert.deepStrictEqual(t.item(1).exprs, { "dims.1": "=i6.min.z - i5.max.z" });
+    undoOnce(t);
+    assert.deepStrictEqual(docParams(t).top_z, 36);
+    assert.strictEqual(JSON.stringify(t.nodes()), nodes);
+    assert.ok(close(height(), 33.5, 1e-9), String(height()));
     t.free();
 }
 console.log("forge-commands: ok");

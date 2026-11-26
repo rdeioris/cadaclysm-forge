@@ -72,12 +72,22 @@ The expressions are the document's own (`=...` in the node fields, `pi` among it
 so the file stays parametric for every reader. A sketch's driving dimension takes an
 expression the same way, in the dialog or over its label (`ƒx ⌀22`); a change in the panel
 re-solves every sketch it reaches and moves what is built on it, in the same commit. A driven
-dimension reports the geometry and takes none. Not yet: a body's X, Y or Z expression is
-written against its sketch plane's position when it is typed, so moving that plane later
-leaves the body where the plane takes it until the parameter changes again; curve
-coordinates take numbers (a dimension holds an expression); and a parameter changed outside
-the forge leaves sketch dimensions where they were last solved -- the forge then shows a
-notice naming them, whose *recompute* re-solves them in one commit.
+dimension reports the geometry and takes none.
+
+A field can follow geometry. While a field has focus, Alt-click a body to follow it
+(`Top plate.min.z`): a list under the pointer offers the body's max and min along each axis
+and its centroid's coordinates, the one the clicked face points along picked first; Enter
+takes it. The field follows when the body moves. It shows the body's name and stores its id,
+so renaming the body renames what every field shows. A body's and a plane's own fields, and
+parameters, may follow a body; a sketch dimension may not. A body something follows is not
+deleted: the forge names the fields that follow it, with *replace with its value*.
+
+Not yet: a body's X, Y or Z expression is written against its sketch plane's position when
+it is typed, so moving that plane later leaves the body where the plane takes it until the
+parameter changes again; curve coordinates take numbers (a dimension holds an expression); a
+sketch dimension cannot follow a body; and a parameter changed outside the forge leaves
+sketch dimensions where they were last solved -- the forge then shows a notice naming them,
+whose *recompute* re-solves them in one commit.
 
 ## Architecture
 
@@ -97,8 +107,8 @@ flowchart LR
         SC -- "document_evaluate_with, result_solid,<br/>face_ref / find_face, step, mesh_file" --> WW
         SC -- "showSolid, showCurves,<br/>setFaceColours" --> V
     end
-    Page -- "open · op · preview / endPreview · undo / redo / switch<br/>resolve · pick · export · wanted · skip" --> Worker
-    Worker -- "progress · built / failed / forgotten<br/>resolved · picked · exported · opFailed · crashed" --> Page
+    Page -- "open · op · preview / endPreview · undo / redo / switch<br/>resolve · pick · eval · export · wanted · skip" --> Worker
+    Worker -- "progress · built / failed / forgotten<br/>resolved · picked · evaluated · exported · opFailed · crashed" --> Page
     Page -- "view.create (the canvas) · view.input · view.pick · view.call" --> V
     V -- "view.frame · view.tapped · view.picked · view.ready" --> Page
 ```
@@ -309,7 +319,9 @@ npm test
   `test/fixtures/golden/` and checks every step's items and bodies.
 - `forge-constraints.mjs` tests the sketch solver layer on a real wasm sketch session.
 - `forge-exprs.mjs` tests the expression fields' text (numbers, expressions, `name = value`,
-  references, renames, names refused) and checks the words it knows against the kernel's.
+  references, renames, names refused, references to bodies shown by name), checks the words
+  it knows against the kernel's, and renames every recorded expression both ways, its own
+  and the kernel's `param_rename`: byte for byte the same.
 - `forge-input.mjs`, `forge-cameras.mjs`, `forge-order.mjs`, `forge-items.mjs`,
   `forge-wanted.mjs`, `projection.mjs`, `view-cube.mjs`, `manipulator.mjs` and
   `worker-crash.mjs` test the input routing, the cameras, the command order, the shown-item
@@ -339,7 +351,12 @@ snap check in box-fillet's Top view with real pointer events:
 - Grid snaps land on the step.
 - With Alt held, nothing snaps.
 - A rectangle runs from another line's exact middle to a grid crossing.
-- A rectangle corner dragged in 2 px steps lets go exactly on a third line's middle. Chrome is found in the usual places. Pass
+- A rectangle corner dragged in 2 px steps lets go exactly on a third line's middle.
+
+The checks after it each have a `--no-...` flag (the list is at the top of `test/browser.mjs`).
+The references check Alt-clicks the plates of a standoff with real pointer events and follows
+them through a move, a rename, a parameter and a delete; `--shots <dir>` saves its
+screenshots. Chrome is found in the usual places. Pass
 `--chrome <path>` or set `CHROME` to use another browser.
 
 ## Files
