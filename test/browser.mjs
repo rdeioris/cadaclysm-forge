@@ -28,6 +28,8 @@
 //     node test/browser.mjs --no-parameters         # no Parameters panel check
 //     node test/browser.mjs --no-param-history      # no parameter undo / load / duplicate / pattern check
 //     node test/browser.mjs --no-sketch-expressions # no sketch dimension expression check
+//     node test/browser.mjs --no-references         # no Alt-click reference to a body check
+//     node test/browser.mjs --shots <dir>           # the references check also saves screenshots there
 //
 // Needs `npm run setup` first. Exits 1 on the first example that fails.
 import { spawn } from "node:child_process";
@@ -1626,6 +1628,203 @@ async function checkParamHistory(cdp, base, { webgl2 }) {
     }
 }
 
+// References to bodies (phase 3): a bottom plate, a top plate 36 over Top and a standoff on
+// the bottom plate. With the standoff's height row focused, in the four views: a real
+// Alt-click on the top plate's front face in Front opens the chooser there (Y preselected:
+// the face's plane), arrows take it to min.z, ` - ` typed takes the row and goes on; an
+// Alt-click on the bottom plate's top in Top preselects max.z; Enter takes it, Enter commits:
+// one commit, the node holds `=i<top>.min.z - i<bottom>.max.z`, the row shows the names, the
+// standoff spans the gap once built. The top plate moved up 5: the standoff follows with no
+// commit of its own. Renamed `Lid`: the row shows `Lid.min.z`, the node's text is the same.
+// The standoff cannot follow itself; an Alt-drag in Perspective orbits; a sketch dimension
+// cannot follow a body. A delete of Lid is refused naming the standoff's height, and
+// *replace with its value* deletes it in one commit, the height kept with no ƒx. A reference
+// made again survives a save and a load, shown by name. `shots`: screenshots there.
+async function checkReferences(cdp, base, { webgl2, shots }) {
+    const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    const T = (expr) => evaluate(`window.__forgeTest.${expr}`);
+    const run = async (cmd) => { await T(`run(${JSON.stringify(cmd)})`); await sleep(50); await settled(); };
+    const head = () => T("headCount()");
+    const item = async (id) => (await T("items()")).find((c) => c.id === id);
+    const status = () => T("status()");
+    const shot = async (name) => {
+        if (!shots) return;
+        mkdirSync(shots, { recursive: true });
+        const png = await send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(join(shots, `${name}.png`), Buffer.from(png.data, "base64"));
+    };
+    const row = (label) => `[...document.querySelectorAll("#props label.row")].find((l) => l.firstChild.textContent === ${JSON.stringify(label)})`;
+    const focusRow = async (label) => {
+        const ok = await evaluate(`(() => { const l = ${row(label)}; if (!l) return false; const el = l.querySelector("input"); el.focus(); el.select(); return true; })()`);
+        if (!ok) throw new Error(`no ${label} row`);
+        await sleep(50);
+    };
+    const active = () => evaluate(`(() => { const el = document.activeElement; return { tag: el?.tagName, value: el?.value, row: el?.closest?.(".row")?.firstChild?.textContent ?? null,
+        option: el?.getAttribute?.("aria-activedescendant") ?? null }; })()`);
+    const chooser = () => evaluate(`(() => { const c = document.getElementById("ref-chooser"); return c.hidden ? null : [...c.children].map((o) => ({ id: o.id, text: o.firstChild.textContent, value: o.lastChild.textContent, selected: o.getAttribute("aria-selected") === "true" })); })()`);
+    const origin = await evaluate(`(() => { const r = document.getElementById("overlay").getBoundingClientRect(); return [r.left, r.top]; })()`);
+    const at = async (view, p) => {
+        const q = await T(`screenOf(${view}, ${JSON.stringify(p)})`);
+        if (!q) throw new Error(`no pixel for ${JSON.stringify(p)} in view ${view}`);
+        return [origin[0] + q[0], origin[1] + q[1]];
+    };
+    const mouse = (type, [x, y], alt) => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left",
+        buttons: type === "mousePressed" ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1, modifiers: alt ? 1 : 0, pointerType: "mouse" });
+    async function altClick(px) {
+        await mouse("mouseMoved", px, true);
+        await sleep(150);
+        await mouse("mousePressed", px, true);
+        await mouse("mouseReleased", px, true);
+        await sleep(300);
+    }
+    const key = async (k, code, vk, text) => {
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk, ...(text ? { text } : {}) });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+        await sleep(60);
+    };
+    const typeText = async (s) => { for (const ch of s) await key(ch, ch === " " ? "Space" : "Minus", ch === " " ? 32 : 189, ch); };
+    const boxOf = async (id) => T(`box(${id})`);
+    const near = (a, b, tol = 1e-3) => Math.abs(a - b) <= tol;
+    try {
+        await settled();
+        const B = await T("nextId()"), P = B + 1, S = B + 2;
+        await run({ op: "primitive", id: B, kind: "box", plane: "top", dims: [120, 60, 2.5] });
+        await run({ op: "set", id: B, name: "Bottom plate", place: { offset: [200, 0, 0], turn: [0, 0, 0] } });
+        await run({ op: "primitive", id: P, kind: "box", plane: "top", dims: [60, 60, 6] });
+        await run({ op: "set", id: P, name: "Top plate", place: { offset: [200, 0, 36], turn: [0, 0, 0] } });
+        await run({ op: "primitive", id: S, kind: "cylinder", plane: "top", dims: [3, 30] });
+        await run({ op: "set", id: S, name: "Standoff", place: { offset: [245, 0, 2.5], turn: [0, 0, 0] } });
+        await evaluate(`document.querySelector('#viewbar [data-view="quad"]').click()`);
+        await sleep(200);
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: "f", code: "KeyF", windowsVirtualKeyCode: 70, text: "f" });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: "f", code: "KeyF", windowsVirtualKeyCode: 70 });
+        await sleep(500); await settled();
+        await T(`select([${S}])`);
+        await sleep(100); await settled();
+        const head0 = await head();
+
+        // Front: the top plate's front face; the chooser opens with min.y, the field keeps focus.
+        await focusRow("height");
+        await altClick(await at(2, [200, -30, 39]));
+        let a = await active(), list = await chooser();
+        if (a.tag !== "INPUT" || a.row !== "height") throw new Error(`the Alt-click took the focus: ${JSON.stringify(a)}`);
+        if (!list || list.length !== 9) throw new Error(`no chooser: ${JSON.stringify(list)} (status ${JSON.stringify(await status())})`);
+        const pre = list.find((o) => o.selected);
+        // The front face's plane is along Y: min.y or max.y, as Front looks.
+        if (!["Top plate.min.y", "Top plate.max.y"].includes(pre?.text) || a.option !== pre.id) throw new Error(`the chooser preselects ${JSON.stringify(pre)} (${a.option})`);
+        await until("the chooser's figures", async () => (await chooser())?.find((o) => o.text === "Top plate.min.z")?.value === "36", 20000);
+        await shot("2-alt-click-chooser");
+        for (let k = 0; k < 9 && (await chooser())?.find((o) => o.selected)?.text !== "Top plate.min.z"; k++) await key("ArrowUp", "ArrowUp", 38);
+        list = await chooser();
+        if (list.find((o) => o.selected)?.text !== "Top plate.min.z") throw new Error(`ArrowUp leaves ${JSON.stringify(list.find((o) => o.selected))}`);
+        if ((await active()).option !== list.find((o) => o.selected).id) throw new Error("the field's aria-activedescendant does not follow the list");
+        await typeText(" - ");
+        a = await active();
+        if (a.value !== "Top plate.min.z - " || await chooser() !== null) throw new Error(`typing took the row as ${JSON.stringify(a)}`);
+        // Top: the bottom plate's top face, beside the top plate: max.z.
+        await altClick(await at(0, [150, 0, 2.5]));
+        list = await chooser();
+        if (list?.find((o) => o.selected)?.text !== "Bottom plate.max.z") throw new Error(`the bottom plate's top preselects ${JSON.stringify(list?.find((o) => o.selected))}`);
+        await key("Enter", "Enter", 13);
+        a = await active();
+        if (a.value !== "Top plate.min.z - Bottom plate.max.z") throw new Error(`Enter on the chooser leaves ${JSON.stringify(a)}`);
+        await shot("1-follows-a-body-by-name");
+        await key("Enter", "Enter", 13);
+        await sleep(300); await settled();
+        let s = await item(S);
+        const stored = `=i${P}.min.z - i${B}.max.z`;
+        if (s.exprs?.["dims.1"] !== stored) throw new Error(`the standoff's height holds ${JSON.stringify(s.exprs)}`);
+        if (await head() !== head0 + 1) throw new Error(`the reference is ${(await head()) - head0} commits`);
+        await until("the standoff spanning the gap", async () => { const b = await boxOf(S); return b && near(b.lo[2], 2.5) && near(b.hi[2], 36); }, 60000);
+        const title = await evaluate(`${row("height")}.title`);
+        if (!title.startsWith("Top plate.min.z - Bottom plate.max.z = 33.5") || !title.includes(`(${stored.slice(1)})`)) throw new Error(`the height row's title is ${JSON.stringify(title)}`);
+
+        // The top plate up 5: the standoff follows, its row shows 38.5, no commit of its own.
+        const head1 = await head();
+        await run({ op: "set", id: P, place: { offset: [200, 0, 41], turn: [0, 0, 0] } });
+        await until("the standoff 5 taller", async () => { const b = await boxOf(S); return b && near(b.hi[2], 41); }, 60000);
+        await until("the height row at 38.5", async () => (await evaluate(`${row("height")}.querySelector("input").value`)) === "38.5", 20000);
+        if (await head() !== head1 + 1) throw new Error("the move made more than its own commit");
+
+        // Renamed Lid: the row shows it, the node's text is the same.
+        await run({ op: "set", id: P, name: "Lid" });
+        await T(`select([${S}])`);
+        await sleep(100); await settled();
+        await focusRow("height");
+        a = await active();
+        if (a.value !== "Lid.min.z - Bottom plate.max.z") throw new Error(`after the rename the row edits ${JSON.stringify(a.value)}`);
+        await shot("3-rename-spreads");
+        if ((await item(S)).exprs?.["dims.1"] !== stored) throw new Error("the rename changed the stored text");
+
+        // The standoff itself: refused.
+        await altClick(await at(2, [245, -3, 20]));
+        let said = await status();
+        if (!said.error || !said.text.includes("Standoff cannot follow itself")) throw new Error(`Alt-click on the standoff says ${JSON.stringify(said)}`);
+        if (await chooser() !== null) throw new Error("the chooser opened on the standoff itself");
+        // Perspective: an Alt-drag orbits, the field's text as it was.
+        const cam0 = JSON.stringify(await T("cameras()"));
+        const p0 = await at(1, [200, 0, 20]);
+        await mouse("mousePressed", p0, true);
+        for (let k = 1; k <= 6; k++) await mouse("mouseMoved", [p0[0] + 10 * k, p0[1] + 4 * k], true);
+        await mouse("mouseReleased", [p0[0] + 60, p0[1] + 24], true);
+        await sleep(300);
+        if (JSON.stringify(await T("cameras()")) === cam0) throw new Error("an Alt-drag in Perspective did not orbit");
+        a = await active();
+        if (a.value !== "Lid.min.z - Bottom plate.max.z" || await chooser() !== null) throw new Error(`the Alt-drag changed the field: ${JSON.stringify(a)}`);
+        await evaluate("document.activeElement?.blur()");
+        await sleep(100); await settled();
+
+        // A sketch dimension cannot follow a body.
+        const K = await T("nextId()"), C = K + 1;
+        await run({ op: "sketch", id: K, mode: "offset", base: "top", offset: 0 });
+        await run({ op: "add", id: C, kind: "circle", plane: K, shape: { cx: -150, cy: 0, r: 11 } });
+        await run({ op: "edit", items: [{ id: K, constraints: [{ id: 1, kind: "diameter", refs: [{ curve: C, at: "curve" }], value: 22, driving: true }] }] });
+        await until("the diameter's label", async () => (await T("dimensionLabels()")).some((d) => d.sketch === K && d.id === 1), 20000);
+        if (!(await T(`selectDimension(${K}, 1)`))) throw new Error("no label for diameter 1");
+        await sleep(100); await settled();
+        if (!(await evaluate(`(() => { const el = document.querySelector('input[data-dim="value"]'); if (!el) return false; el.focus(); return true; })()`))) throw new Error("no dimension row");
+        const sketchName = (await item(K)).name;
+        await altClick(await at(0, [150, 0, 2.5]));
+        said = await status();
+        if (!said.error || said.text !== `${sketchName} › diameter 1 follows parameters, not a body (Bottom plate.max.z)`) throw new Error(`Alt-click with a dimension focused says ${JSON.stringify(said)}`);
+        await evaluate("document.activeElement?.blur()");
+        await sleep(100); await settled();
+
+        // Delete Lid: refused, naming the standoff's height; replace with its value: one commit.
+        await T(`select([${P}])`);
+        await sleep(100);
+        const head2 = await head();
+        await evaluate(`document.getElementById("delete").click()`);
+        await sleep(200); await settled();
+        said = await status();
+        if (!said.error || !said.text.startsWith("Lid is followed by Standoff height") || await head() !== head2 || !(await item(P))) throw new Error(`the delete of Lid: ${JSON.stringify(said)}`);
+        await shot("4-delete-refused");
+        await evaluate(`document.querySelector("#status .delete-replace").click()`);
+        await sleep(200); await settled();
+        if (await head() !== head2 + 1) throw new Error(`replace with its value is ${(await head()) - head2} commits`);
+        if (await item(P)) throw new Error("Lid is still there");
+        s = await item(S);
+        if (s.exprs !== undefined || !near(s.dims[1], 38.5)) throw new Error(`the standoff after the replace: ${JSON.stringify({ dims: s.dims, exprs: s.exprs })}`);
+        await until("the standoff still 38.5 tall", async () => { const b = await boxOf(S); return b && near(b.hi[2], 41); }, 60000);
+
+        // A reference again, through a save and a load: shown by name.
+        await run({ op: "set", id: S, exprs: { "dims.1": `=i${B}.max.z * 10` } });
+        const text = await T("save()");
+        await T(`load(${JSON.stringify(text)})`);
+        await settled();
+        await T(`select([${S}])`);
+        await sleep(100); await settled();
+        await until("the loaded reference's figure", async () => (await evaluate(`${row("height")}.title`)).startsWith("Bottom plate.max.z * 10 = 25"), 30000);
+
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - references: Alt-click in Front keeps the field's focus, the chooser preselects the front face's axis, arrows to min.z, typing takes the row; Alt-click in Top preselects max.z; one commit holds =i<top>.min.z - i<bottom>.max.z, shown by name, the standoff spans the gap; the plate up 5 moves it with no commit; renamed Lid shows Lid.min.z; the standoff cannot follow itself; an Alt-drag in Perspective orbits; a dimension refuses a body; the delete of Lid is refused, replace with its value is one commit; a reference survives save and load by name");
+    } finally {
+        await close();
+    }
+}
+
 // A sketch's dimensions take expressions: the hexacopter's plate (a polygon r 104 held by a
 // centre-vertex distance, a hole held by its diameter and its distance from the centre).
 // Part 1, the editors: `hole_d` typed in the dialog's row links the diameter (ƒx ⌀22, one
@@ -2045,6 +2244,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - sketch expressions: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-references")) {
+            try {
+                await checkReferences(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2"), shots: options("--shots")[0] });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - references: ${e.message}`);
             }
         }
     } finally {

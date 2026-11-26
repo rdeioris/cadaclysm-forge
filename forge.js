@@ -35,7 +35,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
     return `cadaclysm ${b.version} · ${b.branch} ${b.commit} · ${b.time.replace("T", " ").replace(/Z$/, " UTC")}`;
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
-import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry, toShown, fromShown, namesIn } from "./forge-exprs.js";
+import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry, geometryOf, toShown, fromShown, namesIn } from "./forge-exprs.js";
 import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, staleDimensions, isDirectKey } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
@@ -1192,6 +1192,7 @@ function afterChange({ reset = false } = {}) {
     renderParams();
     renderStale();
     refreshLive();   // what follows a body, asked again behind the change (a parameter that reads one)
+    closeChooser();
     schedule();
     wakeSettled();
 }
@@ -2965,10 +2966,49 @@ function deleteCurve() {
     if (trimMode && doomed.has(trimMode.body.id)) setTrimMode(null);
     if (sketchTrim && sketchTrim.ids.some((id) => doomed.has(id))) setSketchTrim(false);
     if (filletMode && doomed.has(filletMode.body.id)) setFilletMode(null);
-    runStructural({ op: "delete", ids: [...selection] }, gone.filter(isCurve).map((c) => c.plane));   // a view looking at a deleted sketch looks at its origin plane again
+    const ids = [...selection], planes = gone.filter(isCurve).map((c) => c.plane);
+    // A body a field or a parameter follows: refused, naming them, with *replace with its value*.
+    const follow = followersOf(doomed);
+    if (follow.rows.length) {
+        const replace = document.createElement("button");
+        replace.className = "delete-replace";
+        replace.textContent = "replace with its value";
+        replace.title = "write each follower's figure into it, then delete";
+        replace.addEventListener("click", () => { say(""); runStructural({ op: "delete", ids, replace: follow.rows.map(({ label, ...row }) => row) }, planes); });
+        statusEl.replaceChildren(`${follow.names.join(", ")} is followed by ${follow.rows.map((r) => r.label).join(", ")}`, replace);
+        statusEl.classList.add("error");
+        return;
+    }
+    runStructural({ op: "delete", ids }, planes);   // a view looking at a deleted sketch looks at its origin plane again
     select(after?.id ?? before?.id ?? null);
     if (!curves.length) say("add a curve from the panel");
     else if (gone.some((c) => c.id === statusCurve)) say("");
+}
+
+// The fields and parameters that follow an item of `doomed` (a Set of ids): `{ names } ` of
+// the items followed, `rows` the `replace` rows a delete takes -- `{ id, key, value }` an item's
+// field at its figure now, `{ param, value }` a parameter at its value -- each with its `label`.
+function followersOf(doomed) {
+    const hits = (text) => references(text).map((r) => itemOfNode(r)).filter((n) => n !== null && n !== undefined && doomed.has(n));
+    const followed = new Set(), rows = [];
+    for (const c of curves) {
+        if (c.local || doomed.has(c.id)) continue;
+        for (const [key, text] of exprEntries(c)) {
+            const h = typeof text === "string" ? hits(text) : [];
+            if (!h.length) continue;
+            h.forEach((n) => followed.add(n));
+            rows.push({ id: c.id, key, value: valueAt(c, key) ?? 0, label: fieldName(c, key) });
+        }
+    }
+    const params = JSON.parse(docParams());
+    for (const [name, v] of Object.entries(params)) {
+        const h = typeof v === "string" ? hits(v) : [];
+        if (!h.length) continue;
+        h.forEach((n) => followed.add(n));
+        const live = liveParams.get(name);
+        rows.push({ param: name, value: live?.value ?? 0, label: name });
+    }
+    return { names: [...followed].map((n) => byId(n)?.name ?? `#${n}`), rows };
 }
 
 function renameCurve(id, name) {
@@ -3760,7 +3800,7 @@ function fieldTyped(el) {
     if (s && el.value === String(round(s.value)) && el.getAttribute("aria-invalid") !== "true") {
         if (!s.expr) return s;
         const r = evalText(s.expr);
-        return r.error === undefined ? { value: r.value, expr: s.expr } : { value: s.value, expr: s.expr };
+        return r.error === undefined && !r.pending ? { value: r.value, expr: s.expr } : { value: s.value, expr: s.expr };
     }
     const t = typedValue(el);
     return t.value === undefined || t.define ? { value: NaN } : { value: t.value, ...(t.expr ? { expr: t.expr } : {}) };
@@ -3937,7 +3977,8 @@ function renderParams(force = false) {
         nameEl.className = "param-name"; nameEl.value = name; nameEl.spellcheck = false; nameEl.title = "the name expressions use";
         const exprEl = document.createElement("input");
         exprEl.className = "param-expr"; exprEl.inputMode = "decimal"; exprEl.value = paramText(params[name]); exprEl.spellcheck = false;
-        exprEl.title = "a number, or an expression of the other parameters (4.5 in, top_z - plate_t)";
+        exprEl.title = "a number, or an expression of the other parameters (4.5 in, top_z - plate_t) -- Alt-click a body to follow it";
+        exprEl._expr = { param: name };
         const valueEl = document.createElement("span");
         valueEl.className = "param-value";
         if (values[k].pending) { valueEl.textContent = "…"; valueEl.title = "the worker gives it once the bodies are built"; }
@@ -4132,6 +4173,7 @@ function replaceParam(name) {
 // or nothing), true where it took -- false keeps the text, red, the status line holding what
 // `commit` said.
 function wireExpr(el, { target = null, calc = false, commit = null } = {}) {
+    el._expr = { target, calc, commit };   // an expression field: Alt-click a body inserts a reference (`refArmed`)
     el.addEventListener("focus", () => {
         if (el._shown?.expr && el.value === String(round(el._shown.value))) el.value = editText(el._shown.expr);
         el._at = el.value;
@@ -6576,6 +6618,17 @@ overlay.addEventListener("pointerdown", (e) => {
     overlay.setPointerCapture(e.pointerId);
     snapHeld = e.altKey;
     pointerAt = { px, view: i };
+    // Alt and the left button while an expression field has focus: a click picks a body for
+    // the field (`refPick`, from `pressAt`), a drag still orbits (Perspective) or pans. The
+    // View taps no Alt press: the router makes the click itself where the press never moved
+    // (its `shiftTap`), in every view.
+    refPress = e.button === 0 && e.altKey && e.pointerType === "mouse" ? refArmed() : null;
+    if (refPress) {
+        closeChooser();
+        if (i === 1) syncPivot();
+        router.forward(e, i, px, { shiftTap: true });
+        return;
+    }
     // Measure takes a left click anywhere but a view's name and the cube.
     if (measure && e.button === 0 && nameAt(px) < 0 && !onViewCube(px)) { userAct(() => measureClick(i, px)); return; }
     // A curve being drawn takes the click: its next point, in the view's plane (the
@@ -6672,6 +6725,7 @@ function handleUnderPress(i, px) {
 // selection, a point dropped. Run from `endDrag` when the button comes up where it went
 // down.
 function pressAt(i, px, e) {
+    if (refPress) { const armed = refPress; refPress = null; refPick(i, px, armed); return; }
     if (tool?.move?.picking) { pickMoveAt(i, px); return; }
     if (tool?.sketchMove?.picking) { pickSketchMoveAt(i, px); return; }
     if (tool?.copies?.picking) { pickCopiesCentre(i, px); return; }
@@ -8991,6 +9045,7 @@ function dimensionRows(sketch, k) {
     // A number, an expression or `name = value`, as a field takes them (`wireExpr`); the
     // dimension set and solved (`typedDimension`), or the row kept red with the reason said.
     wireExpr(input, { commit: () => (fresh() ? typedDimension(sketch.id, k.id, input.value) : false) });
+    input._expr.resolved = () => fieldName(sketch, `dim:${k.id}`);   // forge-resolved: follows no body
     row.append(k.kind === "angle" ? "angle°" : "value", input);
     showValue(input, shownValue(k), k.driving === false ? undefined : k.expr);
     const toggle = document.createElement("div");
@@ -9185,6 +9240,7 @@ function typedDimension(sketchId, id, text) {
     const t = typedText(text);
     if (t.empty) { say("a dimension takes a number or an expression", true); return false; }
     if (t.error !== undefined) { say(t.error, true); return false; }
+    if (t.pending) { say(followsNoBody(fieldName(sketch, `dim:${id}`), t.expr), true); return false; }
     if (t.define && tool) { say(`${t.define.name} = ...: finish ${tool.title} first (OK), then type it`, true); return false; }
     return setDimensionValue(sketchId, id, t.value, { expr: t.expr ?? null, define: t.define });
 }
@@ -9207,6 +9263,7 @@ function openDimensionEditor(hit) {
     el.style.top = `${Math.round(y - 1)}px`;
     overlay.parentElement.append(el);
     dimEditor = { el, sketch: hit.sketch, id: hit.id };
+    el._expr = { resolved: () => fieldName(sketch, `dim:${k.id}`) };   // forge-resolved: follows no body
     // What is typed, evaluated as it is typed: red with the kernel's words, or "= 22" -- nothing committed.
     el.addEventListener("input", () => {
         const t = typedText(el.value);
@@ -9283,6 +9340,138 @@ function pickThen(i, px, e, f) {
 }
 // A pick that a restart cut off (the client freed under it, or no view yet) answers this and
 // not null: null is empty space, which a click reads as "clear the selection".
+// ------------------------------------------------------------------ references to bodies
+//
+// While an expression field has focus, an Alt press on a body that never becomes a drag picks
+// it (`refPick`): a list under the pointer (`#ref-chooser`) offers what of it the field can
+// follow -- its bounds' max and min along each axis and its centroid's coordinates, each with
+// its figure from the worker -- the row the face's plane points along preselected. The field
+// keeps focus and drives the list (arrows, Enter, Esc; a typed character takes the row and
+// goes on typing); a click takes a row too. The row goes in at the caret as shown
+// (`Top plate.min.z`); nothing is committed until Enter or blur, as for typing. Refused: no
+// body under the pointer, a field the forge resolves itself (a sketch dimension: it cannot
+// follow a body), and a body that is the field's item or is built from it.
+const REF_ROWS = ["max.z", "min.z", "max.x", "min.x", "max.y", "min.y", "centroid.x", "centroid.y", "centroid.z"];
+const refChooserEl = document.getElementById("ref-chooser");
+let refPress = null;   // the Alt press's armed field, until its tap (or the next press)
+let chooser = null;    // { el, body, active, values }
+// The focused expression field a pick goes into: { el, at (its item and key, or null), resolved
+// (a forge-resolved field's name, or null) }; null when no expression field has focus.
+function refArmed() {
+    const el = document.activeElement;
+    if (!el || el.tagName !== "INPUT" || !el._expr || el.disabled) return null;
+    const x = el._expr;
+    const at = x.target?.() ?? null;
+    const resolved = x.resolved ? x.resolved() : at && !isDirectKey(at.c, at.key) ? fieldName(at.c, at.key) : null;
+    return { el, at, resolved };
+}
+overlay.addEventListener("mousedown", (e) => { if (e.altKey && e.button === 0 && refArmed()) e.preventDefault(); }, true);   // the field keeps focus
+// Decision 5's words: "Sketch 1 › distance 2 follows parameters, not a body (Top plate.max.z)".
+function followsNoBody(label, expr) {
+    const [path] = geometryOf(expr, JSON.parse(docParams()));
+    return `${label} follows parameters, not a body (${path !== undefined ? toShown(`=${path}`, bodyNames()).slice(1) : editText(expr)})`;
+}
+// Why item `c` may not follow body `t`, or null: `t` is `c`, or `t` is built from `c`.
+function cycleWhy(c, t) {
+    if (t.id === c.id) return `${c.name} cannot follow itself`;
+    let inputs = [];
+    try { inputs = JSON.parse(wasm.cadaclysm_blacksmith_document_inputs(doc, `i${t.id}`, true)); } catch { inputs = []; }
+    return inputs.some((x) => itemOfNode(x) === c.id) ? `${t.name} is built from ${c.name}: ${c.name} cannot follow it` : null;
+}
+// The row a face's plane preselects: along +axis max.<axis>, along -axis min.<axis>, else max.z.
+function refRowOf(body, index) {
+    const f = index === undefined ? null : faceFrame(body, index);
+    if (!f) return "max.z";
+    const k = [0, 1, 2].reduce((a, b) => (Math.abs(f.z[b]) > Math.abs(f.z[a]) ? b : a), 0);
+    return Math.abs(f.z[k]) > 1 - 1e-6 ? `${f.z[k] > 0 ? "max" : "min"}.${"xyz"[k]}` : "max.z";
+}
+async function refPick(i, px, armed) {
+    const hit = await pickBody(i, px);
+    if (document.activeElement !== armed.el) return;
+    const t = hit?.body;
+    if (!t || hit.ghost || !isBody(t) || isPattern(t) || t.local) { say("Alt-click a body", true); return; }
+    const row = refRowOf(t, hit.index);
+    if (armed.resolved) { say(followsNoBody(armed.resolved, `=i${t.id}.${row}`), true); return; }
+    const why = armed.at ? cycleWhy(armed.at.c, t) : null;
+    if (why) { say(why, true); return; }
+    openChooser(armed.el, t, row, i, px);
+}
+function openChooser(el, body, row, i, px) {
+    closeChooser();
+    chooser = { el, body, active: Math.max(0, REF_ROWS.indexOf(row)), values: null };
+    refChooserEl.replaceChildren(...REF_ROWS.map((r, k) => {
+        const o = document.createElement("div");
+        o.id = `ref-opt-${k}`;
+        o.setAttribute("role", "option");
+        const name = document.createElement("span");
+        name.textContent = `${body.name}.${r}`;
+        const value = document.createElement("span");
+        value.className = "ref-value";
+        value.textContent = "…";
+        o.append(name, value);
+        o.addEventListener("mousedown", (e) => e.preventDefault());   // the field keeps focus
+        o.addEventListener("click", () => { if (chooser) { chooser.active = k; takeRow(); } });
+        return o;
+    }));
+    const views = overlay.parentElement.getBoundingClientRect(), o = overlay.getBoundingClientRect();
+    refChooserEl.style.left = `${Math.round(o.left - views.left + px[0] + 8)}px`;
+    refChooserEl.style.top = `${Math.round(o.top - views.top + px[1] + 8)}px`;
+    refChooserEl.hidden = false;
+    el.setAttribute("aria-controls", "ref-chooser");
+    el.setAttribute("aria-expanded", "true");
+    markRow();
+    const asked = chooser;
+    evalLive(REF_ROWS.map((r) => `=i${body.id}.${r}`)).then((values) => {
+        if (chooser !== asked) return;
+        chooser.values = values;
+        values.forEach((v, k) => { refChooserEl.children[k].lastChild.textContent = v.value !== undefined ? String(round(v.value)) : "—"; refChooserEl.children[k].title = v.error ?? ""; });
+    }, () => {});
+    say(`${body.name}: pick what the field follows (arrows, Enter; Esc closes)`);
+}
+function markRow() {
+    if (!chooser) return;
+    [...refChooserEl.children].forEach((o, k) => o.setAttribute("aria-selected", String(k === chooser.active)));
+    chooser.el.setAttribute("aria-activedescendant", `ref-opt-${chooser.active}`);
+}
+// The active row's reference into the field at its selection, as shown; the list closed.
+function takeRow() {
+    if (!chooser) return;
+    const { el, body, active } = chooser;
+    closeChooser();
+    const text = toShown(`=i${body.id}.${REF_ROWS[active]}`, bodyNames()).slice(1);
+    const at = el.selectionStart ?? el.value.length, end = el.selectionEnd ?? at;
+    el.setRangeText(text, at, end, "end");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+function closeChooser() {
+    if (!chooser) return;
+    const { el } = chooser;
+    chooser = null;
+    refChooserEl.hidden = true;
+    refChooserEl.replaceChildren();
+    el.removeAttribute("aria-activedescendant");
+    el.removeAttribute("aria-controls");
+    el.removeAttribute("aria-expanded");
+}
+// The field's keys drive the list while it is open (before the field's own handlers).
+document.addEventListener("keydown", (e) => {
+    if (!chooser || e.target !== chooser.el) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        chooser.active = (chooser.active + (e.key === "ArrowDown" ? 1 : REF_ROWS.length - 1)) % REF_ROWS.length;
+        markRow();
+    } else if (e.key === "Enter") takeRow();
+    else if (e.key === "Escape") closeChooser();
+    else {
+        // A character typed takes the row first, then goes in after it.
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) takeRow();
+        return;
+    }
+    e.preventDefault();
+    e.stopImmediatePropagation();
+}, true);
+document.addEventListener("focusout", (e) => { if (chooser && e.target === chooser.el) closeChooser(); }, true);
+overlay.addEventListener("wheel", () => closeChooser(), { capture: true, passive: true });
+
 const STALE_PICK = Symbol("stale pick");
 // The worker answers a pick with the body's id (and a trim's `ghost`) beside the item: a hit on
 // anything that is no body (the grid, an image, a handle) comes back as no hit. The client keeps

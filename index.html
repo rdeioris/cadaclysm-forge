@@ -239,6 +239,12 @@
     #views .move-typed input { width: 72px; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 0; border-left: 1px solid var(--edge); border-radius: 0; padding: 0 4px; height: 16px; font: inherit; }
     #views input.dim-edit { position: absolute; z-index: 3; width: 76px; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--blue); border-radius: 0; padding: 0 4px; height: 18px; font: 11px system-ui, sans-serif; }
     #views input.dim-edit[aria-invalid="true"] { border-color: var(--error); }
+    #ref-chooser { position: absolute; z-index: 4; min-width: 150px; padding: 2px 0; background: var(--raised); border: 1px solid var(--edge); font: 12px system-ui, sans-serif; color: var(--fg); }
+    #ref-chooser[hidden] { display: none; }
+    #ref-chooser [role="option"] { display: flex; justify-content: space-between; gap: 12px; padding: 2px 8px; cursor: default; }
+    #ref-chooser [role="option"][aria-selected="true"] { background: var(--blue); color: var(--bg); }
+    #ref-chooser .ref-value { opacity: 0.8; font-variant-numeric: tabular-nums; }
+    #status .delete-replace { margin-left: 8px; font: inherit; }
     #text-file { background: var(--raised); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 12px; width: min(720px, 90vw); }
     #text-file::backdrop { background: rgba(0, 0, 0, .5); }
     #text-file p { margin: 0 0 8px; font-size: 13px; color: var(--muted); }
@@ -503,6 +509,8 @@
     <div id="views">
         <canvas id="view"></canvas>
         <canvas id="overlay"></canvas>
+        <!-- Alt-click a body while an expression field has focus: what of it the field follows. -->
+        <div id="ref-chooser" role="listbox" aria-label="follow" hidden></div>
         <div id="viewbar">
             <button data-view="0">Top</button>
             <button data-view="2">Front</button>
