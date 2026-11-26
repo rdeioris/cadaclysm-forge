@@ -3860,13 +3860,18 @@ function refreshLive() {
     }, 50);
 }
 // Item `c`'s page field `key` set to `v` where the page holds it: a body's row (X / Y / Z its
-// place in the world), else the field at that path.
+// place in the world), else the field at that path. The item as the document holds it
+// (`baseItems`) takes the figure too: it is the document's own value, never a page edit to
+// preview or commit.
 function setPageField(c, key, v) {
-    const row = isBody(c) ? fieldsOf(c).find((f) => f.key === key) : undefined;
-    if (row) { row.set(v); return; }
-    const path = key.split(".");
-    const holder = path.slice(0, -1).reduce((o, p) => o?.[p], c);
-    if (holder && typeof holder[path[path.length - 1]] === "number") holder[path[path.length - 1]] = v;
+    for (const it of [c, baseItems.get(c.id)]) {
+        if (!it) continue;
+        const row = isBody(it) ? fieldsOf(it).find((f) => f.key === key) : undefined;
+        if (row) { row.set(v); continue; }
+        const path = key.split(".");
+        const holder = path.slice(0, -1).reduce((o, p) => o?.[p], it);
+        if (holder && typeof holder[path[path.length - 1]] === "number") holder[path[path.length - 1]] = v;
+    }
 }
 
 // ------------------------------------------------------------------ the parameters
