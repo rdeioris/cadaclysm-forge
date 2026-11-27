@@ -237,7 +237,7 @@ import { headId, helperId, itemOfId, isFacePlaneId, CURVE_KINDS, isBodyKind, isM
 import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
-import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue } from "./forge-constraints.js";
+import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue, sketchLists } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
 
@@ -984,6 +984,8 @@ function sketchFrame(d, n, c, pending) {
 }
 
 const SKETCH_NODE_HELD = ["constraints", "faceRefs"];
+/// The sketch node fields the forge's session of the sketch gives (`writeSketchNodes`).
+const SKETCH_NODE_LISTS = ["entities", "constraints"];
 
 const sketchClass = {
     read(d, n, head) {
@@ -1010,6 +1012,9 @@ const sketchClass = {
             mf[k] = clone(v);
         }
         head.meta = { forge: mf };
+        // the node's lists are `writeSketchNodes`' to write: kept as they are here
+        const cur = d.node(head.id);
+        for (const k of SKETCH_NODE_LISTS) if (cur?.[k] !== undefined) head[k] = clone(cur[k]);
         return [...frames, head];
     },
 };
@@ -4007,8 +4012,105 @@ function build(model, cmd, env, broken) {
     }
     finish(d, cmd);
     rewriteCopies(d);
+    writeSketchNodes(d);
     return d;
 }
+
+/// The sketch item a curve head lies on (its `sketch`, else its `frame`: a sketch's head id);
+/// undefined for none.
+function sketchUnder(d, nd) {
+    const f = isMap(nd) ? (typeof nd.sketch === "string" ? nd.sketch : nd.frame) : undefined;
+    const s = typeof f === "string" ? itemOfId(f) : undefined;
+    return s !== undefined && f === headId(s) && isSketch(d.item(s)) ? s : undefined;
+}
+
+/// Every sketch this command touched -- its head, or the head of a curve on it (as the draft
+/// has the curve, or as the model had it: a curve moved off it or removed) in `d.over` -- its
+/// node's `entities` and `constraints` as the forge's session of it gives them
+/// (`sketchLists`: the curves where their shapes are, the records the session applies),
+/// written where they differ. A sketch with no records, or none the session holds, has no lists. Each one with lists has
+/// its head in `d.sketchesWritten` (the guard probes them) and its lists in `d.sketchLists`
+/// (for the guard's words). A record's expression that names something the document lacks is
+/// written as the record's stored value.
+function writeSketchNodes(d) {
+    const touched = new Set();
+    for (const id of d.over.keys()) {
+        const n = ownerOf(id);
+        if (n === undefined || id !== headId(n)) continue;
+        if (isSketch(d.item(n))) touched.add(n);
+        for (const nd of [d.node(id), d.model.node(id)]) {
+            const s = sketchUnder(d, nd);
+            if (s !== undefined) touched.add(s);
+        }
+    }
+    d.sketchesWritten ??= new Set();
+    d.sketchLists ??= new Map();
+    let params;
+    for (const s of [...touched].sort((a, b) => a - b)) {
+        const head = d.node(headId(s));
+        if (head?.kind !== "sketch") continue;   // a stand-in holds no lists
+        const sketch = readItem(d, s);
+        // a record's expression naming what the document does not have (another client's
+        // `=ghost`) goes in as its stored value: the node would not validate
+        params ??= d.params();
+        const known = (t) => typeof t === "string" && t.startsWith("=") && references(t).every((x) => Object.hasOwn(params, x));
+        const records = (Array.isArray(sketch.constraints) ? sketch.constraints : []).filter(isMap)
+            .map((k) => (Object.hasOwn(k, "expr") && !known(k.expr) ? (({ expr: _, ...rest }) => rest)(k) : k));
+        let want = { entities: undefined, constraints: undefined };
+        if (records.length) {
+            const curves = curvesOnSketch(d, s).filter((c) => isCurveKind(c.kind));
+            const m = buildModel(d.kernel, { ...sketch, constraints: records }, curves);
+            try {
+                const lists = sketchLists(m, curves, records);
+                d.sketchLists.set(s, { lists, curves, records });
+                // nothing the session holds (records on no curve): no lists, as with no records
+                if (lists.entities.length || lists.constraints.length) want = { entities: lists.entities, constraints: lists.constraints };
+            } finally {
+                freeModel(d.kernel, m);
+            }
+        }
+        const fields = {};
+        for (const k of SKETCH_NODE_LISTS) if (!same(head[k], want[k])) fields[k] = want[k] === undefined ? null : want[k];
+        if (Object.keys(fields).length) d.set(headId(s), fields);
+        if (want.entities !== undefined) d.sketchesWritten.add(headId(s));
+        else d.sketchesWritten.delete(headId(s));
+    }
+}
+
+/// Kernel words about sketch node `lists` (a `sketchLists` of the page's `curves` and
+/// `records`) in the forge's: "constraint i" as the record it came from ("diameter 3") or the
+/// curve it is part of ("Polygon 1's own constraint"); an entity id `` `<n>:<spot>` `` as its
+/// curve's name.
+function nodeWords(lists, curves, records, text) {
+    const curveOf = (n) => curves.find((c) => c.id === n);
+    return String(text)
+        .replace(/\bconstraint (\d+)/g, (m, i) => {
+            const f = lists.from[Number(i)];
+            if (f?.record !== undefined) {
+                const k = records.find((x) => x.id === f.record);
+                return k ? `${String(k.kind).replace(/_/g, " ")} ${k.id}` : m;
+            }
+            return f?.curve !== undefined ? `${curveName(curveOf(f.curve))}'s own constraint` : m;
+        })
+        .replace(/`(\d+):[a-z_:0-9]+`/g, (m, n) => (curveOf(Number(n)) ? curveName(curveOf(Number(n))) : m));
+}
+
+/// The guard: the probe `statuses` of a batch of draft `d`, asked for the heads of the
+/// sketches it wrote; refused where one does not evaluate ("Sketch 1: the document cannot hold
+/// the sketch the forge solved: <the kernel's words in the forge's names>").
+function sketchGuard(d, statuses) {
+    if (!Array.isArray(statuses)) return;
+    for (const id of d.sketchesWritten ?? []) {
+        const st = statuses.find((x) => x?.id === id);
+        if (!st || st.state === "ok") continue;
+        const s = itemOfId(id);
+        const got = d.sketchLists?.get(s);
+        const why = String(st.error ?? st.state).replace(new RegExp(`^${id}: `), "");
+        const words = got ? nodeWords(got.lists, got.curves, got.records, why) : why;
+        fail(`${d.item(s)?.name ?? `Sketch ${s}`}: ${SKETCH_REFUSED}${words}`);
+    }
+}
+const SKETCH_REFUSED = "the document cannot hold the sketch the forge solved: ";
 
 /// After every command (forge.js 1142-1150): a structural command's sketches' pruned
 /// constraints, and the curves its red records moved.
@@ -4091,8 +4193,9 @@ export function commandBatch(kernel, model, doc, cmd, env) {
         const d = build(model, cmd, env, broken);
         const ops = d.metaMoved ? [...d.ops, metaOp(d.forge())] : d.ops;
         const batch = { op: "batch", ops, message: `forge: ${opOf(cmd)}` };
+        let statuses;
         try {
-            call(kernel, "cadaclysm_blacksmith_document_probe", doc, JSON.stringify(batch), "[]");
+            statuses = JSON.parse(call(kernel, "cadaclysm_blacksmith_document_probe", doc, JSON.stringify(batch), JSON.stringify([...(d.sketchesWritten ?? [])])));
         } catch (e) {
             const m = /^i(0|[1-9][0-9]*)(?:_[^:\s]*)?: /.exec(e.message);
             const n = m ? Number(m[1]) : undefined;
@@ -4102,7 +4205,11 @@ export function commandBatch(kernel, model, doc, cmd, env) {
             }
             throw e;
         }
-        call(kernel, "cadaclysm_blacksmith_document_probe_end", doc);
+        try {
+            sketchGuard(d, statuses);
+        } finally {
+            call(kernel, "cadaclysm_blacksmith_document_probe_end", doc);
+        }
         return batch;
     }
 }
@@ -4129,6 +4236,21 @@ export function command(kernel, model, doc, cmd, env) {
         const d = build(model, cmd, env, broken);
         const ops = d.metaMoved ? [...d.ops, metaOp(d.forge())] : d.ops;
         const batch = { op: "batch", ops, message: `forge: ${opOf(cmd)}` };
+        if (d.sketchesWritten?.size) {
+            let statuses;
+            try {
+                statuses = JSON.parse(call(kernel, "cadaclysm_blacksmith_document_probe", doc, JSON.stringify(batch), JSON.stringify([...d.sketchesWritten])));
+            } catch {
+                statuses = undefined;
+            }
+            if (statuses !== undefined) {
+                try {
+                    sketchGuard(d, statuses);
+                } finally {
+                    call(kernel, "cadaclysm_blacksmith_document_probe_end", doc);
+                }
+            }
+        }
         let changed;
         try {
             changed = JSON.parse(call(kernel, "cadaclysm_blacksmith_document_apply", doc, JSON.stringify(batch), undefined));

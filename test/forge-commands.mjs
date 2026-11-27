@@ -2453,7 +2453,8 @@ const undoOnce = (t) => t.model.refresh(wasm[K + "document_undo"](t.doc));
     } finally {
         t.model.kernel = kernel;
     }
-    assert.strictEqual(made.length, 1, "only Sketch 1 is solved");
+    // Sketch 1's: its re-solve, then the session its node's lists come from
+    assert.strictEqual(made.length, 2, "only Sketch 1 is solved");
     assert.ok(near(t.item(3).shape.r, 12));
     assert.strictEqual(t.item(11).shape.r, 5);
     t.free();
@@ -2882,6 +2883,78 @@ const zSpan = (t, id) => {
     assert.deepStrictEqual(docParams(t).top_z, 36);
     assert.strictEqual(JSON.stringify(t.nodes()), nodes);
     assert.ok(close(height(), 33.5, 1e-9), String(height()));
+    t.free();
+}
+// ---- phase 4: sketches on the node ----
+
+// The plate's node lists, as the forge's session of Sketch 1 gives them (`sketchLists`): its
+// polygon and hole, the curve entities construction, the polygon's own constraints, then the
+// applied records, `distance 2` as its expression.
+const PLATE_IDS = [["2:centre", false], ["2:ring", true], ...[0, 1, 2, 3, 4, 5].map((i) => [`2:vertex:${i}`, false]),
+    ...[0, 1, 2, 3, 4, 5].map((i) => [`2:side:${i}`, true]), ["3:centre", false], ["3:curve", true]];
+const PLATE_CONSTRAINTS = [
+    ...[0, 1, 2, 3, 4, 5].map((i) => ({ kind: "point_on_circle", point: `2:vertex:${i}`, circle: "2:ring" })),
+    ...[1, 2, 3, 4, 5].map((i) => ({ kind: "equal_length", a: "2:side:0", b: `2:side:${i}` })),
+    { kind: "fix", entity: "2:centre" },
+    { kind: "distance", a: "2:centre", b: "2:vertex:0", value: "=plate_r" },
+    { kind: "diameter", circle: "3:curve", value: 22 },
+    { kind: "distance", a: "2:centre", b: "3:centre", value: 80 }];
+const statusOn = (t, id) => JSON.parse(wasm[K + "document_evaluate"](t.doc, true)).find((s) => s.id === id);
+const pointsOf = (node) => Object.fromEntries((node.entities ?? []).filter((e) => e.point).map((e) => [e.id, e.point]));
+{
+    const t = plateDoc({ plate_r: 104 }, { 2: "=plate_r" });
+    const i1 = t.node("i1");
+    assert.deepStrictEqual(i1.entities.map((e) => [e.id, e.construction === true]), PLATE_IDS);
+    assert.deepStrictEqual(i1.constraints, PLATE_CONSTRAINTS);
+    assert.deepStrictEqual(i1.forge_constraints, plateRecords({ 2: "=plate_r" }));
+    assert.deepStrictEqual(pointsOf(i1)["3:centre"], [80, 0]);
+    assert.deepStrictEqual(pointsOf(i1)["2:centre"], [0, 0]);
+    assert.strictEqual(statusOn(t, "i1").state, "ok", JSON.stringify(statusOn(t, "i1")));
+    // A move: the hole's shape alone, as a drag commits it, rewrites its centre in that commit.
+    const rev = t.revision();
+    const { op } = t.run({ op: "edit", items: [{ id: 3, shape: { cx: 70, cy: 0, r: 11 } }] });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual(pointsOf(t.node("i1"))["3:centre"], [70, 0]);
+    assert.ok(op.ops.some((o) => o.op === "set" && o.id === "i1" && o.fields.entities), JSON.stringify(op.ops));
+    // Untouched: a body on Top names no sketch node.
+    const box = t.run({ op: "primitive", id: 9, kind: "box", plane: "top", dims: [10, 10, 10] });
+    assert.ok(!box.op.ops.some((o) => o.id === "i1"), JSON.stringify(box.op.ops));
+    // A red record: a second distance to the hole's centre, 90 while distance 4 holds it at
+    // 80, stays a record and is not a constraint.
+    const red = { id: 5, kind: "distance", refs: [{ curve: 2, at: "centre" }, { curve: 3, at: "centre" }], value: 90, driving: true };
+    t.run({ op: "edit", items: [{ id: 1, constraints: [...plateRecords({ 2: "=plate_r" }), red] }] });
+    assert.deepStrictEqual(t.node("i1").forge_constraints.at(-1), red);
+    assert.deepStrictEqual(t.node("i1").constraints, PLATE_CONSTRAINTS);
+    assert.strictEqual(statusOn(t, "i1").state, "ok");
+    // Another client sets the parameter: the node still solves.
+    t.raw({ op: "param", name: "plate_r", value: 120 });
+    assert.strictEqual(statusOn(t, "i1").state, "ok", JSON.stringify(statusOn(t, "i1")));
+    t.free();
+}
+// No records: a sketch with curves and no records keeps no lists, its node as phase 3 wrote it.
+{
+    const t = fresh();
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
+    t.run({ op: "add", id: 3, kind: "circle", plane: 1, shape: { cx: 20, cy: 0, r: 4 } });
+    assert.strictEqual(JSON.stringify(t.node("i1")), '{"id":"i1","kind":"sketch","name":"Sketch 1","meta":{"forge":{"kind":"sketch","mode":"offset","hinge":null,"path":null,"face":null,"mid":null,"points":null}},"frame":"i1_frame"}');
+    // records, then none again: the lists go
+    t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "start" }] }] }] });
+    assert.strictEqual(t.node("i1").entities.length, 5);
+    t.run({ op: "edit", items: [{ id: 1, constraints: [] }] });
+    assert.deepStrictEqual([t.node("i1").entities, t.node("i1").constraints], [undefined, undefined]);
+    t.free();
+}
+// The guard: the kernel refuses a sketch the forge's session holds (a line 1e-10 long, which
+// the forge's collapse test skips as tiny to begin with and the kernel's does not): the command
+// is refused in the forge's words, nothing applied.
+{
+    const t = fresh();
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
+    t.run({ op: "add", id: 3, kind: "line", plane: 1, shape: { x0: 20, y0: 0, x1: 20 + 1e-10, y1: 0 } });
+    refused(t, { op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "start" }] }] }] },
+        /^Sketch 1: the document cannot hold the sketch the forge solved: fix 1 shrinks Line 2 to a point$/);
     t.free();
 }
 console.log("forge-commands: ok");
