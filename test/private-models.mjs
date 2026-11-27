@@ -4,7 +4,7 @@
 // ten steps (`sameBranch`). Only counts are printed: files, sketches, parameters, refusals,
 // failures -- never a path, a name or a figure of a model. Without the variable it skips.
 //
-// Run: FORGE_PRIVATE_MODELS=<folder> node test/private-models.mjs   (after npm run setup)
+// Run with the FORGE_PRIVATE_MODELS variable set to a local folder, after npm run setup.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { loadWasm } from "./package.mjs";
