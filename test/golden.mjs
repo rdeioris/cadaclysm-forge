@@ -12,6 +12,11 @@
 //     node test/golden.mjs            # every sequence
 //     node test/golden.mjs a-rect     # those whose file name contains a word, each listed
 //     GOLDEN_VERBOSE=1 node test/golden.mjs   # every sequence listed: how far it replays
+//
+// Known red on a package newer than the last release (the parameters branch's): only
+// forge-kinds-v2-spline-fillet.json moves, Solid 2 bounds[3] 25.79126 for 25.79272 and Face 1
+// bounds[1] 1.67390 for 1.67371 (`GOLDEN_ALL=1` lists them). Kernel drift since that release,
+// to be judged before the next one: not re-pinned here.
 import assert from "node:assert";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
