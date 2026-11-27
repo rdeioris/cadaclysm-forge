@@ -15,8 +15,8 @@ if (!existsSync(join(here, "..", "pkg", "cadaclysm_bg.wasm"))) {
 }
 const words = process.argv.slice(2);
 // browser.mjs is the headless-Chrome check (`npm run test:browser`), run.mjs this file,
-// package.mjs the loader the others share.
-const tests = readdirSync(here).filter((f) => f.endsWith(".mjs") && !["run.mjs", "package.mjs", "browser.mjs"].includes(f))
+// package.mjs the loader the others share, sketch-checks.mjs the sketch checks two of them share.
+const tests = readdirSync(here).filter((f) => f.endsWith(".mjs") && !["run.mjs", "package.mjs", "browser.mjs", "sketch-checks.mjs"].includes(f))
     .filter((f) => !words.length || words.some((w) => f.includes(w))).sort();
 let passed = 0;
 for (const t of tests) {

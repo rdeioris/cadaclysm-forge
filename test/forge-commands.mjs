@@ -13,7 +13,8 @@ import { command, commandOps, readItem, Draft, sketchFillet, trimmedCurves, kern
 import { buildModel, freeModel, solveModel, writeBack, addConstraint, removeConstraint, dragModel, setValue } from "../forge-constraints.js";
 import { isBody } from "../forge-model.js";
 import { docPicks } from "../forge-picks.js";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { sameBranch, census } from "./sketch-checks.mjs";
 import { renameIn, evalAll, readsGeometry } from "../forge-exprs.js";
 
 const wasm = await loadWasm();
@@ -3165,4 +3166,77 @@ const sameF32 = (a, b) => a.length === b.length && a.every((x, i) => Object.is(x
     assert.deepStrictEqual([items.find((c) => c.id === 3).shape, items.find((c) => c.id === 1).constraints[3].value], [{ cx: 80, cy: 0, r: 11 }, 80]);
     t.free();
 }
+// ---- the Risks (spec) ----
+
+// The hexacopter, its arms and its top plate in one document. arm_r 275 -> 320 reaches no
+// sketch: one commit, every sketch node's lists byte for byte and every switched curve's
+// drawing bit for bit as they were, the motor mount 45 along X. The plate's own parameters in
+// one large jump land where ten small steps do (`sameBranch`), every hole and the polygon's
+// first vertex at the angles they had.
+{
+    const t = plateDoc({ plate_r: 104, hole_d: 22, hole_ring: 80, plate_t: 2.5, top_z: 36, arm_r: 275, tube_r: 10 }, { 2: "=plate_r", 3: "=hole_d", 4: "=hole_ring" });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8, 9, 10] });
+    const holes = [3, ...t.model.items().filter((it) => it.kind === "circle" && it.id !== 3).map((it) => it.id)];
+    assert.strictEqual(holes.length, 6);
+    t.run({ op: "surface", id: 11, loops: [[2], ...holes.map((n) => [n])], plane: 1 });
+    t.run({ op: "solid", id: 12, from: 11, height: 2.5 });
+    t.run({ op: "set", id: 12, exprs: { height: "=plate_t" } });
+    t.run({ op: "primitive", id: 13, kind: "cylinder", plane: "top", dims: [3, 33.5] });
+    t.run({ op: "set", id: 13, name: "Standoff", exprs: { "dims.1": "=top_z - plate_t" } });
+    t.run({ op: "sketch", id: 14, mode: "offset", base: "top", offset: 19.25 });
+    t.run({ op: "set", id: 14, name: "Arm sketch", exprs: { offset: "=top_z / 2 + plate_t / 2" } });
+    t.run({ op: "primitive", id: 15, kind: "box", plane: "top", dims: [20, 20, 5] });
+    t.run({ op: "set", id: 15, name: "Motor mount", place: { offset: [275, 0, 0], turn: [0, 0, 0] }, exprs: { X: "=arm_r" } });
+    t.run({ op: "primitive", id: 16, kind: "cylinder", plane: 14, dims: [10, 250] });
+    t.run({ op: "set", id: 16, name: "Arm tube", exprs: { "dims.0": "=tube_r" } });
+
+    const lists = () => JSON.stringify(t.nodes().filter((n) => n.kind === "sketch").map((n) => [n.id, n.entities, n.constraints]));
+    const switched = t.nodes().filter((n) => n.kind.startsWith("curve.from_sketch")).map((n) => n.id);
+    assert.ok(switched.length >= 7, JSON.stringify(switched));
+    const drawings = () => switched.map((id) => Buffer.from(beziersOf(t, id).buffer).toString("hex"));
+    const sketchesBefore = lists(), drawnBefore = drawings(), mount = solidNow(t, "i15").bounds;
+    const rev = t.revision();
+    t.run({ op: "params", set: { arm_r: 320 } });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.strictEqual(lists(), sketchesBefore);
+    assert.deepStrictEqual(drawings(), drawnBefore);
+    assert.ok(close(solidNow(t, "i15").bounds, mount.map((v, i) => (i % 3 === 0 ? v + 45 : v)), 1e-9), JSON.stringify([solidNow(t, "i15").bounds, mount]));
+
+    // one jump against ten steps
+    const angle = (s) => Math.atan2(s.cy, s.cx);
+    const holeAngles = holes.map((n) => angle(t.item(n).shape)), turn = t.item(2).shape.angle;
+    const { failures, jump } = sameBranch(wasm, t.doc, { plate_r: 200, hole_ring: 150, hole_d: 40 }, 10);
+    try {
+        assert.deepStrictEqual(failures, []);
+        const at = (n) => readItem(new Draft(jump.model), n).shape;
+        assert.ok(near(at(2).r, 200) && near(Math.hypot(at(3).cx, at(3).cy), 150) && near(at(3).r, 20), JSON.stringify([at(2), at(3)]));
+        holes.forEach((n, k) => assert.ok(near(angle(at(n)), holeAngles[k]), `#${n}: ${angle(at(n))} vs ${holeAngles[k]}`));
+        assert.ok(near(at(2).angle, turn), JSON.stringify(at(2)));
+    } finally {
+        jump.free();
+    }
+    t.free();
+}
+
+// The census: every file with forge records (the examples, the fixtures, the golden corpus's
+// documents), upgraded: every sketch node evaluates, every switched curve draws as a plain
+// curve of its read-back shape, every body as before.
+{
+    const roots = [["examples"], ["test", "fixtures"], ["test", "fixtures", "golden", "documents"]];
+    const files = roots.flatMap((r) => readdirSync(new URL(`../${r.join("/")}/`, import.meta.url)).filter((f) => f.endsWith(".json")).map((f) => `${r.join("/")}/${f}`));
+    let withRecords = 0, sketches = 0, curves = 0;
+    for (const file of files) {
+        const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
+        if (!text.includes("\"forge_constraints\"") || !text.includes("\"cadaclysm-blacksmith\"")) continue;
+        withRecords++;
+        const got = census(wasm, text);
+        assert.deepStrictEqual(got.failures, [], file);
+        assert.ok(got.sketches > 0 && got.curves > 0, `${file}: ${JSON.stringify(got)}`);
+        sketches += got.sketches;
+        curves += got.curves;
+    }
+    assert.ok(withRecords >= 2, `${withRecords} files with records`);
+    console.log(`census: ${withRecords} files, ${sketches} sketches, ${curves} switched curves`);
+}
+
 console.log("forge-commands: ok");
