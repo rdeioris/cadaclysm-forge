@@ -2453,8 +2453,9 @@ const undoOnce = (t) => t.model.refresh(wasm[K + "document_undo"](t.doc));
     } finally {
         t.model.kernel = kernel;
     }
-    // Sketch 1's: its re-solve, then the session its node's lists come from
-    assert.strictEqual(made.length, 2, "only Sketch 1 is solved");
+    // Sketch 1's: its re-solve, the readback's (its node holds expressions), then the session
+    // its node's lists come from
+    assert.strictEqual(made.length, 3, "only Sketch 1 is solved");
     assert.ok(near(t.item(3).shape.r, 12));
     assert.strictEqual(t.item(11).shape.r, 5);
     t.free();
@@ -3072,6 +3073,80 @@ const curveItems = (t) => pageItems(t.model).filter((c) => c.kind !== "sketch");
             ["curve.from_sketch_chain", `i${s}`, "curve.from_sketch", `${h}:curve`], `copy ${s}`);
         assert.strictEqual(t.statusOf(`i${h}`).state, "ok");
     }
+    t.free();
+}
+// The readback: another client moves a sketch (a raw parameter op): the forge reads each record
+// with an expression at its evaluated value, and the switched curves where a session built at
+// those values puts them -- the node's own solve -- with no command run.
+const sameF32 = (a, b) => a.length === b.length && a.every((x, i) => Object.is(x, b[i]));
+{
+    const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
+    t.raw({ op: "param", name: "hole_d", value: 30 });
+    assert.ok(near(t.item(3).shape.r, 15), JSON.stringify(t.item(3).shape));
+    assert.strictEqual(t.item(1).constraints[2].value, 30);
+    const got = beziersOf(t, "i3");
+    const doc = wasm[K + "document_new"](UNITS);
+    try {
+        wasm[K + "document_apply"](doc, JSON.stringify({ op: "add", node: { id: "c", kind: "curve.circle", ...t.item(3).shape } }), undefined);
+        wasm[K + "document_evaluate"](doc, true);
+        const want = Float32Array.from(wasm[K + "document_result_beziers"](doc, "c", IDENTITY));
+        assert.ok(sameF32(got, want), `${got} / ${want}`);
+    } finally {
+        wasm[K + "document_free"](doc);
+    }
+    t.free();
+}
+// An angle: raw t 30 -> 45, the record reads pi/4 and the lines stand 45 degrees apart.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { t: 30 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
+    t.run({ op: "add", id: 3, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10 * Math.cos(Math.PI / 6), y1: 10 * Math.sin(Math.PI / 6) } });
+    const at = (curve, a) => ({ curve, at: a });
+    t.run({ op: "edit", items: [{ id: 1, constraints: [
+        { id: 1, kind: "coincident", refs: [at(2, "start"), at(3, "start")] },
+        { id: 2, kind: "fix", refs: [at(2, "start")] },
+        { id: 3, kind: "horizontal", refs: [at(2, "start"), at(2, "end")] },
+        { id: 4, kind: "angle", refs: [at(2, "curve"), at(3, "curve")], value: Math.PI / 6, driving: true, expr: "=t" },
+    ] }] });
+    t.raw({ op: "param", name: "t", value: 45 });
+    assert.ok(Math.abs(t.item(1).constraints[3].value - Math.PI / 4) < 1e-12, String(t.item(1).constraints[3].value));
+    const a = t.item(2).shape, b = t.item(3).shape;
+    const deg = (Math.atan2(b.y1 - b.y0, b.x1 - b.x0) - Math.atan2(a.y1 - a.y0, a.x1 - a.x0)) * 180 / Math.PI;
+    assert.ok(Math.abs(Math.abs(deg) - 45) < 1e-9, String(deg));
+    t.free();
+}
+// Only where needed: no session for sketches with no "=" value; one for two reads in a row of
+// one with an expression.
+{
+    const counted = (t, f) => {
+        const made = [];
+        const kernel = t.model.kernel;
+        t.model.kernel = new Proxy(kernel, { get(k, key) { const v = k[key]; return key === K + "sketch_new" ? (...a) => { const h = v(...a); made.push(h); return h; } : v; } });
+        try {
+            f();
+        } finally {
+            t.model.kernel = kernel;
+        }
+        return made.length;
+    };
+    const plain = plateDoc({ plate_r: 104 });
+    assert.strictEqual(counted(plain, () => pageItems(plain.model)), 0);
+    plain.free();
+    const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
+    t.raw({ op: "param", name: "hole_d", value: 30 });
+    assert.strictEqual(counted(t, () => { pageItems(t.model); pageItems(t.model); }), 1);
+    t.free();
+}
+// Foreign text: a record expression naming what the document lacks (another client's) leaves
+// the sketch's raw shapes and stored values, and nothing throws.
+{
+    const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
+    const ghost = plateRecords({ 3: "=hole_d", 4: "=ghost" });
+    t.raw({ op: "set", id: "i1", fields: { forge_constraints: ghost } });
+    const items = pageItems(t.model);
+    assert.deepStrictEqual([items.find((c) => c.id === 3).shape, items.find((c) => c.id === 1).constraints[3].value], [{ cx: 80, cy: 0, r: 11 }, 80]);
     t.free();
 }
 console.log("forge-commands: ok");

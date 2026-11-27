@@ -237,7 +237,7 @@ import { headId, helperId, itemOfId, isFacePlaneId, CURVE_KINDS, isBodyKind, isM
 import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
-import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue, sketchLists, curveEntities } from "./forge-constraints.js";
+import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue, sketchLists, curveEntities, writeBack } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
 
@@ -877,7 +877,7 @@ function switchOf(d, n, c) {
     const chain = ["rect", "polygon", "polyline"].includes(c.kind);
     if (!chain && !["line", "arc", "circle", "nurbs"].includes(c.kind)) return undefined;
     if (c.kind === "nurbs" && c.shape.closed) return undefined;
-    const records = readItem(d, s).constraints;
+    const records = readItem(d, s, { raw: true }).constraints;
     if (!Array.isArray(records) || !records.some((k) => isMap(k) && Array.isArray(k.refs) && k.refs.some((r) => get(r, "curve") === n))) return undefined;
     let got;
     try {
@@ -2248,7 +2248,7 @@ function dimensionLinks(d, pick) {
     const out = [];
     for (const it of d.model.items()) {
         if (it.of !== undefined || !isSketch(it) || !d.item(it.id) || (pick && !pick.has(it.id))) continue;
-        const c = readItem(d, it.id);
+        const c = readItem(d, it.id, { raw: true });   // the stored values: what a re-solve compares
         if (!Array.isArray(c.constraints)) continue;
         for (const k of c.constraints) if (isMap(k) && typeof k.expr === "string" && DIMENSIONS.has(k.kind) && k.driving !== false) out.push({ c, k });
     }
@@ -2274,7 +2274,7 @@ function resolveSketches(d, params, pick) {
         changes.get(c.id).values.set(k.id, v);
     });
     for (const { c, values } of changes.values()) {
-        const curves = d.model.items().filter((it) => it.of === undefined && isCurve(it) && d.item(it.id)).map((it) => readItem(d, it.id)).filter((x) => x.plane === c.id && isCurveKind(x.kind));
+        const curves = d.model.items().filter((it) => it.of === undefined && isCurve(it) && d.item(it.id)).map((it) => readItem(d, it.id, { raw: true })).filter((x) => x.plane === c.id && isCurveKind(x.kind));
         const out = solveDimensions(d.kernel, c, curves, values);
         if (out.error) {
             const k = c.constraints.find((x) => isMap(x) && x.id === out.error.id) ?? { kind: "constraint", id: out.error.id };
@@ -2282,7 +2282,7 @@ function resolveSketches(d, params, pick) {
             fail(`${dimLabel(c, k)} = ${Math.round((k.kind === "angle" ? v * 180 / Math.PI : v) * 1000) / 1000}: ${out.error.text}`);
         }
         for (const { id, shape } of out.shapes) {
-            const x = readItem(d, id);
+            const x = readItem(d, id, { raw: true });
             x.shape = shape;
             dropAirfoil(x, { shape });
             writeItem(d, id, x);
@@ -2497,9 +2497,75 @@ function standIn(n, c, type, why) {
 
 const standInType = (c) => (c.kind === "sketch" ? "sketch" : c.kind === "pattern" ? "solid" : classOf(c.kind) === "curve" ? "curve" : c.kind === "held_profile" ? "profile" : bodyIsSheet(c) ? "sheet" : "solid");
 
+/// The readback's sessions, per model: `{ revision, map: key -> solvedOf's answer }`, dropped
+/// when the model's revision moves (`Model.refresh`).
+const SOLVED = new WeakMap();
+
+/// What sketch `s`'s node solves, as the forge reads it back: where the node's `constraints`
+/// hold an "=" value, each record with an expression at its value (`dimensionValue` of
+/// `evalAll`, the draft's parameters laid over the document's: `overridesFor`), and the shapes
+/// `writeBack` gives from `buildModel` of the sketch at those values over its curves read raw
+/// -- the same records in the same order from the same start as the node, so the node's solve.
+/// `{ values: record id -> value, shapes: curve id -> shape }`, or null: no expression, or one
+/// that does not evaluate (another client's `=ghost`), or a session that cannot be built --
+/// the raw shapes and stored values stand. One session per sketch per change (`SOLVED`), freed
+/// at once.
+function solvedOf(d, s) {
+    const head = d.node(headId(s));
+    if (head?.kind !== "sketch" || !Array.isArray(head.constraints)) return null;
+    if (!head.constraints.some((k) => isMap(k) && typeof k.value === "string" && k.value.startsWith("="))) return null;
+    const sketch = readItem(d, s, { raw: true });
+    const records = (Array.isArray(sketch.constraints) ? sketch.constraints : []).filter(isMap);
+    const links = records.filter((k) => typeof k.expr === "string" && DIMENSIONS.has(k.kind) && k.driving !== false);
+    if (!links.length) return null;
+    let got;
+    try {
+        const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+        got = evalAll(d.kernel, d.doc, links.map((k) => k.expr), overridesFor(now, d.params()));
+    } catch {
+        return null;
+    }
+    if (got.some((g) => g.error !== undefined || typeof g.value !== "number")) return null;
+    const values = new Map(links.map((k, i) => [k.id, dimensionValue(k.kind, got[i].value)]));
+    const curves = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind));
+    const key = JSON.stringify([head, curves.map((c) => d.node(headId(c.id))), [...values]]);
+    let cache = SOLVED.get(d.model);
+    if (cache?.revision !== d.model.revision) SOLVED.set(d.model, (cache = { revision: d.model.revision, map: new Map() }));
+    if (cache.map.has(key)) return cache.map.get(key);
+    let out = null;
+    try {
+        const at = records.map((k) => (values.has(k.id) ? { ...k, value: values.get(k.id) } : k));
+        const m = buildModel(d.kernel, { ...sketch, constraints: at }, curves);
+        try {
+            out = { values, shapes: new Map(writeBack(d.kernel, m, new Map(curves.map((c) => [c.id, c]))).map((x) => [x.id, x.shape])) };
+        } finally {
+            freeModel(d.kernel, m);
+        }
+    } catch {
+        out = null;
+    }
+    cache.map.set(key, out);
+    return out;
+}
+
+/// Item `c` (read off head `head`) as the sketch node solves it (`solvedOf`): a sketch's
+/// records at their values, a switched curve at its solved shape. Plain curves are never
+/// overlaid: their nodes do not follow.
+function readBack(d, n, head, c) {
+    if (c.kind === "sketch") {
+        const got = Array.isArray(c.constraints) ? solvedOf(d, n) : null;
+        if (got) c.constraints = c.constraints.map((k) => (isMap(k) && got.values.has(k.id) ? { ...k, value: got.values.get(k.id) } : k));
+    } else if (isSwitched(head) && typeof c.plane === "number") {
+        const shape = solvedOf(d, c.plane)?.shapes.get(n);
+        if (shape) c.shape = clone(shape);
+    }
+}
+
 /// Item `n`'s page fields, read off its nodes as the draft has them. A held item with no
-/// head of its own reads off its held node.
-export function readItem(d, n) {
+/// head of its own reads off its held node. A sketch whose node holds an expression, and a
+/// curve read off such a node, read what the node solves (`readBack`); `raw`: as the nodes
+/// hold them.
+export function readItem(d, n, { raw = false } = {}) {
     let head = d.node(headId(n));
     if (!head) {
         const it = d.item(n);
@@ -2518,6 +2584,7 @@ export function readItem(d, n) {
     const kind = typeof mf.kind === "string" ? mf.kind : (PAGE_CURVE_KINDS[head.kind] ?? "");
     const out = classFor(kind).read(d, n, head);
     if (head === d.node(headId(n))) directExprs(d, n, out);
+    if (!raw) readBack(d, n, head, out);
     return out;
 }
 
@@ -4098,7 +4165,7 @@ function writeSketchNodes(d) {
     for (const s of [...touched].sort((a, b) => a - b)) {
         const head = d.node(headId(s));
         if (head?.kind !== "sketch") continue;   // a stand-in holds no lists
-        const sketch = readItem(d, s);
+        const sketch = readItem(d, s, { raw: true });
         // a record's expression naming what the document does not have (another client's
         // `=ghost`) goes in as its stored value: the node would not validate
         params ??= d.params();
@@ -4107,7 +4174,7 @@ function writeSketchNodes(d) {
             .map((k) => (Object.hasOwn(k, "expr") && !known(k.expr) ? (({ expr: _, ...rest }) => rest)(k) : k));
         let want = { entities: undefined, constraints: undefined };
         if (records.length) {
-            const curves = curvesOnSketch(d, s).filter((c) => isCurveKind(c.kind));
+            const curves = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind));
             const m = buildModel(d.kernel, { ...sketch, constraints: records }, curves);
             try {
                 const lists = sketchLists(m, curves, records);
@@ -4124,7 +4191,7 @@ function writeSketchNodes(d) {
         if (want.entities !== undefined) d.sketchesWritten.add(headId(s));
         else d.sketchesWritten.delete(headId(s));
         // its curves whose switch (`switchOf`) is not their head's: written again
-        for (const c of curvesOnSketch(d, s)) {
+        for (const c of curvesOnSketch(d, s, true)) {
             const h = d.node(headId(c.id));
             if (!isCurveKind(c.kind) || !h || h.kind === "value.unresolved") continue;
             if (isSwitched(h) !== (switchOf(d, c.id, c) !== undefined)) writeItem(d, c.id, c);
