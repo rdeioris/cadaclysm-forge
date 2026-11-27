@@ -1,6 +1,6 @@
 // The forge's constraint layer against the real wasm (run `npm run setup` first).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadWasm } from "./package.mjs";
@@ -12,6 +12,10 @@ import { stackMarks } from "../forge-constraints.js";
 import { retryRefused, revertRetried, isConflictRefusal } from "../forge-constraints.js";
 import { mergedEnds, remapMerged, remapExploded } from "../forge-constraints.js";
 import { dimensionValue, solveDimensions } from "../forge-constraints.js";
+import { geometryOf } from "../forge-constraints.js";
+import { curveEntities, recordConstraint } from "../forge-constraints.js";
+import { Model, openDocument } from "../forge-model.js";
+import { pageItems } from "../forge-commands.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const w = await loadWasm();
@@ -811,5 +815,165 @@ function stackLinear(anchors) {
         assert.equal(shapes.has(2), false, "the line keeps its length");
         assert.ok(Math.abs(shapes.get(3).r - 3) < 1e-9);
     }
+}
+
+// ---- one mapping: the session and the node ----
+
+// curveEntities per kind: the spots cover spotsOf exactly, every entity is keyed by its first
+// spot (or `ring`), and the internal constraints are the curve's own.
+{
+    const one = (c) => {
+        const d = curveEntities(w, c);
+        assert.deepEqual(Object.keys(d.spots).sort(), spotsOf(c).slice().sort(), `${c.kind}: its spots`);
+        const ids = d.entities.map((e) => e.id);
+        assert.equal(new Set(ids).size, ids.length, `${c.kind}: ids once each`);
+        for (const e of d.entities) {
+            const at = e.id.slice(String(c.id).length + 1);
+            if (at === "ring") continue;
+            const first = spotsOf(c).find((s) => d.spots[s] === e.id);
+            assert.equal(at, first, `${c.kind}: ${e.id} is named by its first spot`);
+        }
+        for (const id of Object.values(d.spots)) assert.ok(ids.includes(id), `${c.kind}: spot ${id} is an entity`);
+        for (const k of d.internal) for (const r of k.refs) assert.ok(ids.includes(r), `${c.kind}: ${k.kind} binds ${r}`);
+        return d;
+    };
+    const kinds = (d) => d.internal.map((k) => [k.kind, k.refs]);
+    let d = one(curve(2, "line", { x0: 0, y0: 0, x1: 10, y1: 1 }));
+    assert.deepEqual(d.entities, [{ id: "2:start", point: [0, 0] }, { id: "2:end", point: [10, 1] }, { id: "2:curve", line: ["2:start", "2:end"] }]);
+    assert.deepEqual(kinds(d), []);
+    assert.equal(d.reversed, undefined);
+    d = one(curve(3, "arc", { x0: 10, y0: 0, xm: 13, ym: 3, x1: 10, y1: 6 }));
+    assert.equal(d.reversed, false);
+    assert.deepEqual(d.entities.at(-1), { id: "3:curve", arc: ["3:centre", "3:start", "3:end"] });
+    d = one(curve(3, "arc", { x0: 0, y0: 6, xm: 3, ym: 3, x1: 0, y1: 0 }));
+    assert.equal(d.reversed, true);
+    assert.deepEqual(d.entities.at(-1), { id: "3:curve", arc: ["3:centre", "3:end", "3:start"] });
+    assert.equal(d.entities[0].id, "3:centre");
+    assert.ok(d.entities[0].point[0] === 0 && d.entities[0].point[1] === 3, JSON.stringify(d.entities[0]));
+    d = one(curve(4, "circle", { cx: 20, cy: 20, r: 4 }));
+    assert.deepEqual(d.entities, [{ id: "4:centre", point: [20, 20] }, { id: "4:curve", circle: ["4:centre", 4] }]);
+    assert.deepEqual(kinds(d), []);
+    d = one(curve(5, "rect", { x0: 30, y0: 0, x1: 40, y1: 8 }));
+    assert.deepEqual(d.entities.slice(0, 4).map((e) => e.point), [[30, 0], [40, 0], [40, 8], [30, 8]]);
+    assert.deepEqual(kinds(d), [["horizontal", ["5:corner:0", "5:corner:1"]], ["vertical", ["5:corner:1", "5:corner:2"]],
+        ["horizontal", ["5:corner:2", "5:corner:3"]], ["vertical", ["5:corner:3", "5:corner:0"]]]);
+    d = one(curve(6, "polyline", { points: [[0, 0], [5, 4], [10, 0]], closed: false }));
+    assert.equal(d.spots.start, "6:vertex:0");
+    assert.equal(d.spots.end, "6:vertex:2");
+    assert.deepEqual(kinds(d), []);
+    d = one(curve(6, "polyline", { points: [[0, 0], [5, 4], [10, 0]], closed: true }));
+    assert.equal(d.entities.filter((e) => e.line).length, 3);
+    d = one(curve(7, "polygon", { cx: 0, cy: 0, r: 5, sides: 6, angle: 15 }));
+    assert.deepEqual(d.entities[1], { id: "7:ring", circle: ["7:centre", 5], construction: true });
+    assert.deepEqual(kinds(d), [
+        ...[0, 1, 2, 3, 4, 5].map((i) => ["point_on_circle", [`7:vertex:${i}`, "7:ring"]]),
+        ...[1, 2, 3, 4, 5].map((k) => ["equal_length", ["7:side:0", `7:side:${k}`]]),
+    ]);
+    d = one(curve(8, "ellipse", { cx: 50, cy: 50, rx: 6, ry: 3 }));
+    assert.deepEqual(d.entities, [{ id: "8:centre", point: [50, 50] }]);
+    d = one(curve(9, "nurbs", { points: [[0, 50], [5, 55], [10, 50], [15, 55]], weights: null, degree: 3, closed: false }));
+    assert.deepEqual(d.entities.at(-1), { id: "9:curve", nurbs: ["9:vertex:0", "9:vertex:1", "9:vertex:2", "9:vertex:3"], degree: 3, knots: [0, 0, 0, 0, 1, 1, 1, 1] });
+    d = one(curve(9, "nurbs", { points: [[0, 50], [5, 55], [10, 50]], weights: [1, 0.5, 1], degree: 3, closed: false }));
+    assert.deepEqual(d.entities.at(-1), { id: "9:curve", nurbs: ["9:vertex:0", "9:vertex:1", "9:vertex:2"], degree: 2, knots: [0, 0, 0, 1, 1, 1], weights: [1, 0.5, 1] });
+    d = one(curve(9, "nurbs", { points: [[0, 50], [5, 55], [10, 50], [5, 45]], weights: null, degree: 3, closed: true }));
+    assert.deepEqual(d.entities.map((e) => e.id), ["9:vertex:0", "9:vertex:1", "9:vertex:2", "9:vertex:3"]);
+    assert.deepEqual(kinds(d), []);
+    d = one(curve(10, "polycurve", { ends: [[60, 30], [70, 32]], closed: false }));
+    assert.deepEqual(kinds(d), [["fix", ["10:start"]], ["fix", ["10:end"]]]);
+    // refused shapes, in addCurve's words
+    assert.throws(() => curveEntities(w, curve(3, "arc", { x0: 0, y0: 0, xm: 1, ym: 0, x1: 2, y1: 0 })), (e) => e === "arc 3: its three points are in a line");
+    assert.throws(() => curveEntities(w, curve(6, "polyline", { points: [[0, 0]], closed: false })), (e) => e === "polyline 6: fewer than two points");
+    // a record: its refs through the spot ids, its value only on a dimension (an expression as
+    // its text), `sense` off auto, `end` on tangent_at_end; stale and unknown as constraintArgs was
+    const spotId = (c, at) => (c === 2 ? `2:${at}` : undefined);
+    const ref = (at) => ({ curve: 2, at });
+    assert.deepEqual(recordConstraint({ id: 1, kind: "distance", refs: [ref("start"), ref("end")], value: 4, expr: "=a" }, spotId), { kind: "distance", refs: ["2:start", "2:end"], driving: true, value: "=a" });
+    assert.deepEqual(recordConstraint({ id: 1, kind: "horizontal", refs: [ref("start"), ref("end")], driving: true }, spotId), { kind: "horizontal", refs: ["2:start", "2:end"], driving: true });
+    assert.deepEqual(recordConstraint({ id: 1, kind: "angle", refs: [ref("curve"), ref("curve")], value: 0.5, driving: false, sense: "negative" }, spotId), { kind: "angle", refs: ["2:curve", "2:curve"], driving: false, value: 0.5, sense: "negative" });
+    assert.deepEqual(recordConstraint({ id: 1, kind: "tangent_at_end", refs: [ref("curve"), ref("curve")] }, spotId).end, "start");
+    assert.equal(recordConstraint({ id: 7, kind: "fix", refs: [{ curve: 3, at: "start" }] }, spotId).stale, true);
+    assert.match(recordConstraint({ id: 7, kind: "nope", refs: [] }, spotId).error, /unknown constraint kind nope/);
+}
+
+// The session is as it was: every sketch of the constraints fixture and of the pattern example,
+// built, holds the geometry, the constraints, the applied records and the refusals
+// `fixtures/sessions-before.json` recorded before the mapping was shared (`SESSIONS_RECORD=1`
+// writes it again). Entities are keyed by owner spot, an inner one (a polygon's ring) by its
+// curve and its place among the curve's ids: never by kernel id.
+{
+    const files = ["test/fixtures/forge-constraints.json", "examples/pattern-mirror.json"];
+    const CURVE_KINDS = new Set(["line", "arc", "circle", "rect", "polyline", "polygon", "ellipse", "nurbs", "polycurve"]);
+    const sessions = {};
+    const record = (name, s, curves) => {
+            const m = buildModel(w, s, curves);
+            const key = (kid) => {
+                const o = m.owner.get(kid);
+                if (o) return `${o.curve}:${o.at}`;
+                const c = m.curveOf.get(kid);
+                return c === undefined ? `?${kid}` : `${c}:#${m.parts.get(c).ids.indexOf(kid)}`;
+            };
+            const geometry = Object.fromEntries([...geometryOf(w, m)].map(([kid, v]) => [key(kid), v]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+            const constraints = Array.from(w.cadaclysm_blacksmith_sketch_constraints(m.h)).map((kid) => [
+                KINDS[w.cadaclysm_blacksmith_sketch_constraint_kind(m.h, kid)],
+                Array.from(w.cadaclysm_blacksmith_sketch_constraint_refs(m.h, kid)).map(key),
+                w.cadaclysm_blacksmith_sketch_constraint_value(m.h, kid),
+                w.cadaclysm_blacksmith_sketch_constraint_driving(m.h, kid),
+            ]);
+            sessions[name] = { geometry, constraints, kernelOf: [...m.kernelOf.keys()], refused: m.refused, stale: m.stale };
+            freeModel(w, m);
+    };
+    for (const file of files) {
+        const doc = openDocument(w, readFileSync(join(here, "..", file), "utf8"));
+        const items = pageItems(new Model(w, doc));
+        for (const s of items.filter((it) => it.kind === "sketch")) {
+            const curves = items.filter((it) => it.of === undefined && it.plane === s.id && CURVE_KINDS.has(it.kind));
+            if (curves.length) record(`${file} ${s.id}`, s, curves);
+        }
+        w.cadaclysm_blacksmith_document_free(doc);
+    }
+    // Every curve kind in one sketch, both ways round for an arc, open and closed for a
+    // polyline and a spline, a weighted spline, with records on several of them: one red (a
+    // length against a distance on the same line) and one stale (a gone spot).
+    {
+        const cs = [
+            curve(2, "line", { x0: 0, y0: 0, x1: 10, y1: 1 }),
+            curve(3, "arc", { x0: 10, y0: 0, xm: 13, ym: 3, x1: 10, y1: 6 }),
+            curve(4, "arc", { x0: 0, y0: 26, xm: 3, ym: 23, x1: 0, y1: 20 }),
+            curve(5, "circle", { cx: 20, cy: 20, r: 4 }),
+            curve(6, "rect", { x0: 30, y0: 0, x1: 40, y1: 8 }),
+            curve(7, "polygon", { cx: 0, cy: 40, r: 5, sides: 6, angle: 15 }),
+            curve(8, "polyline", { points: [[50, 0], [55, 4], [60, 0]], closed: false }),
+            curve(9, "polyline", { points: [[50, 10], [56, 10], [53, 15]], closed: true }),
+            curve(10, "nurbs", { points: [[0, 50], [5, 55], [10, 50], [15, 55]], weights: null, degree: 3, closed: false }),
+            curve(11, "nurbs", { points: [[20, 50], [25, 56], [30, 50]], weights: [1, 0.5, 1], degree: 2, closed: false }),
+            curve(12, "nurbs", { points: [[40, 50], [45, 55], [50, 50], [45, 45]], weights: null, degree: 3, closed: true }),
+            curve(13, "ellipse", { cx: 50, cy: 30, rx: 6, ry: 3 }),
+            curve(14, "polycurve", { ends: [[60, 30], [70, 32]], closed: false }),
+        ];
+        const R = (id, kind, refs, value, more = {}) => ({ id, kind, refs: refs.map(([c, at]) => ({ curve: c, at })), ...(value === undefined ? {} : { value }), driving: true, ...more });
+        const s = sketch([
+            R(1, "fix", [[2, "start"]]),
+            R(2, "distance", [[2, "start"], [2, "end"]], 10),
+            R(3, "radius", [[5, "curve"]], 4.5),
+            R(4, "angle", [[2, "curve"], [6, "side:0"]], Math.PI / 30),
+            R(5, "coincident", [[2, "end"], [3, "start"]]),
+            R(6, "fix", [[2, "end"]]),
+            R(7, "horizontal", [[8, "vertex:0"], [8, "vertex:2"]]),
+            R(8, "point_on_circle", [[13, "centre"], [5, "curve"]]),
+            R(9, "length", [[9, "side:0"]], 6.5),
+            R(10, "equal_radius", [[5, "curve"], [4, "curve"]]),
+            R(11, "fix", [[2, "vertex:7"]]),
+            R(12, "tangent_at_end", [[10, "curve"], [8, "side:0"]], undefined, { end: "end" }),
+            R(13, "length", [[2, "curve"]], 30),
+        ]);
+        record("every kind", s, cs);
+    }
+    const path = join(here, "fixtures", "sessions-before.json");
+    if (process.env.SESSIONS_RECORD === "1") writeFileSync(path, JSON.stringify(sessions, null, 1) + "\n");
+    const before = JSON.parse(readFileSync(path, "utf8"));
+    const now = JSON.parse(JSON.stringify(sessions));   // as the file holds them (a valueless kind's NaN is null)
+    assert.ok(Object.keys(before).length >= 2, "sessions recorded");
+    assert.deepEqual(Object.keys(now), Object.keys(before));
+    for (const [name, s] of Object.entries(before)) assert.deepEqual(now[name], s, `the session of ${name}`);
 }
 console.log("forge-constraints.mjs: ok");

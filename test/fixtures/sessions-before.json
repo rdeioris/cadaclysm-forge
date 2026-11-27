@@ -1,0 +1,759 @@
+{
+ "test/fixtures/forge-constraints.json 1": {
+  "geometry": {
+   "2:corner:0": [
+    -60,
+    -20
+   ],
+   "2:corner:1": [
+    -20,
+    -20
+   ],
+   "2:corner:2": [
+    -20,
+    20
+   ],
+   "2:corner:3": [
+    -60,
+    20
+   ],
+   "3:end": [
+    30,
+    0
+   ],
+   "3:start": [
+    0,
+    0
+   ],
+   "4:end": [
+    30,
+    25
+   ],
+   "4:start": [
+    30,
+    0
+   ]
+  },
+  "constraints": [
+   [
+    "horizontal",
+    [
+     "2:corner:0",
+     "2:corner:1"
+    ],
+    null,
+    false
+   ],
+   [
+    "vertical",
+    [
+     "2:corner:1",
+     "2:corner:2"
+    ],
+    null,
+    false
+   ],
+   [
+    "horizontal",
+    [
+     "2:corner:2",
+     "2:corner:3"
+    ],
+    null,
+    false
+   ],
+   [
+    "vertical",
+    [
+     "2:corner:3",
+     "2:corner:0"
+    ],
+    null,
+    false
+   ],
+   [
+    "coincident",
+    [
+     "3:end",
+     "4:start"
+    ],
+    null,
+    false
+   ]
+  ],
+  "kernelOf": [
+   1
+  ],
+  "refused": [],
+  "stale": []
+ },
+ "examples/pattern-mirror.json 2": {
+  "geometry": {
+   "10:end": [
+    12.500000000000004,
+    21.650635094610966
+   ],
+   "10:start": [
+    0,
+    0
+   ],
+   "3:centre": [
+    25,
+    0
+   ],
+   "3:curve": [
+    4
+   ],
+   "4:centre": [
+    12.500000000000004,
+    21.650635094610966
+   ],
+   "4:curve": [
+    4
+   ],
+   "5:centre": [
+    -12.499999999999995,
+    21.65063509461097
+   ],
+   "5:curve": [
+    4
+   ],
+   "6:centre": [
+    -25,
+    3.061616997868383e-15
+   ],
+   "6:curve": [
+    4
+   ],
+   "7:centre": [
+    -12.50000000000001,
+    -21.650635094610962
+   ],
+   "7:curve": [
+    4
+   ],
+   "8:centre": [
+    12.499999999999984,
+    -21.650635094610976
+   ],
+   "8:curve": [
+    4
+   ],
+   "9:end": [
+    25,
+    0
+   ],
+   "9:start": [
+    0,
+    0
+   ]
+  },
+  "constraints": [
+   [
+    "coincident",
+    [
+     "9:end",
+     "3:centre"
+    ],
+    null,
+    false
+   ],
+   [
+    "coincident",
+    [
+     "10:start",
+     "9:start"
+    ],
+    null,
+    false
+   ],
+   [
+    "coincident",
+    [
+     "10:end",
+     "4:centre"
+    ],
+    null,
+    false
+   ],
+   [
+    "fix",
+    [
+     "9:start"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_radius",
+    [
+     "3:curve",
+     "4:curve"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_radius",
+    [
+     "4:curve",
+     "5:curve"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_radius",
+    [
+     "5:curve",
+     "6:curve"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_radius",
+    [
+     "6:curve",
+     "7:curve"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_radius",
+    [
+     "7:curve",
+     "8:curve"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_length",
+    [
+     "9:curve",
+     "10:curve"
+    ],
+    null,
+    false
+   ],
+   [
+    "angle",
+    [
+     "9:curve",
+     "10:curve"
+    ],
+    1.0471975511965976,
+    true
+   ],
+   [
+    "rotated",
+    [
+     "4:centre",
+     "5:centre",
+     "9:start",
+     "3:centre",
+     "4:centre"
+    ],
+    null,
+    false
+   ],
+   [
+    "rotated",
+    [
+     "5:centre",
+     "6:centre",
+     "9:start",
+     "3:centre",
+     "4:centre"
+    ],
+    null,
+    false
+   ],
+   [
+    "rotated",
+    [
+     "6:centre",
+     "7:centre",
+     "9:start",
+     "3:centre",
+     "4:centre"
+    ],
+    null,
+    false
+   ],
+   [
+    "rotated",
+    [
+     "7:centre",
+     "8:centre",
+     "9:start",
+     "3:centre",
+     "4:centre"
+    ],
+    null,
+    false
+   ]
+  ],
+  "kernelOf": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   11,
+   12,
+   13,
+   14,
+   15
+  ],
+  "refused": [],
+  "stale": []
+ },
+ "every kind": {
+  "geometry": {
+   "10:vertex:0": [
+    0,
+    50
+   ],
+   "10:vertex:1": [
+    5,
+    55
+   ],
+   "10:vertex:2": [
+    9.865965590513717,
+    50.13409120284368
+   ],
+   "10:vertex:3": [
+    15.134034409486283,
+    54.86590879715632
+   ],
+   "11:vertex:0": [
+    20,
+    50
+   ],
+   "11:vertex:1": [
+    25,
+    56
+   ],
+   "11:vertex:2": [
+    30,
+    50
+   ],
+   "12:vertex:0": [
+    40,
+    50
+   ],
+   "12:vertex:1": [
+    45,
+    55
+   ],
+   "12:vertex:2": [
+    50,
+    50
+   ],
+   "12:vertex:3": [
+    45,
+    45
+   ],
+   "13:centre": [
+    37.13453742060511,
+    25.71151247353504
+   ],
+   "14:end": [
+    70,
+    32
+   ],
+   "14:start": [
+    60,
+    30
+   ],
+   "2:end": [
+    9.945218953682733,
+    -1.0452846326765337
+   ],
+   "2:start": [
+    0,
+    0
+   ],
+   "3:centre": [
+    9.99999875060286,
+    2.5817206869668925
+   ],
+   "3:end": [
+    10,
+    6.209139661233686
+   ],
+   "3:start": [
+    9.945218953682733,
+    -1.0452846326765333
+   ],
+   "4:centre": [
+    0,
+    23.000000000003
+   ],
+   "4:end": [
+    0,
+    18.500000000039
+   ],
+   "4:start": [
+    0,
+    27.499999999958
+   ],
+   "5:centre": [
+    32.86546257939489,
+    24.28848752646496
+   ],
+   "5:curve": [
+    4.499999999981999
+   ],
+   "6:corner:0": [
+    30.201111832833668,
+    -2.575429351812914e-16
+   ],
+   "6:corner:1": [
+    39.79888816716633,
+    2.575429351812914e-16
+   ],
+   "6:corner:2": [
+    39.79888816716633,
+    8
+   ],
+   "6:corner:3": [
+    30.201111832833668,
+    8
+   ],
+   "7:#1": [
+    5
+   ],
+   "7:centre": [
+    0,
+    40
+   ],
+   "7:vertex:0": [
+    4.8296291314453415,
+    41.294095225512606
+   ],
+   "7:vertex:1": [
+    1.2940952255126048,
+    44.829629131445344
+   ],
+   "7:vertex:2": [
+    -3.5355339059327373,
+    43.53553390593274
+   ],
+   "7:vertex:3": [
+    -4.8296291314453415,
+    38.705904774487394
+   ],
+   "7:vertex:4": [
+    -1.2940952255126077,
+    35.170370868554656
+   ],
+   "7:vertex:5": [
+    3.535533905932737,
+    36.46446609406726
+   ],
+   "8:vertex:0": [
+    50.148931755671306,
+    -0.07449769118163503
+   ],
+   "8:vertex:1": [
+    54.851068244328694,
+    4.14899538236327
+   ],
+   "8:vertex:2": [
+    60,
+    -0.07449769118163503
+   ],
+   "9:vertex:0": [
+    49.75000000000025,
+    10
+   ],
+   "9:vertex:1": [
+    56.24999999999975,
+    10
+   ],
+   "9:vertex:2": [
+    53,
+    15
+   ]
+  },
+  "constraints": [
+   [
+    "horizontal",
+    [
+     "6:corner:0",
+     "6:corner:1"
+    ],
+    null,
+    false
+   ],
+   [
+    "vertical",
+    [
+     "6:corner:1",
+     "6:corner:2"
+    ],
+    null,
+    false
+   ],
+   [
+    "horizontal",
+    [
+     "6:corner:2",
+     "6:corner:3"
+    ],
+    null,
+    false
+   ],
+   [
+    "vertical",
+    [
+     "6:corner:3",
+     "6:corner:0"
+    ],
+    null,
+    false
+   ],
+   [
+    "point_on_circle",
+    [
+     "7:vertex:0",
+     "7:#1"
+    ],
+    null,
+    false
+   ],
+   [
+    "point_on_circle",
+    [
+     "7:vertex:1",
+     "7:#1"
+    ],
+    null,
+    false
+   ],
+   [
+    "point_on_circle",
+    [
+     "7:vertex:2",
+     "7:#1"
+    ],
+    null,
+    false
+   ],
+   [
+    "point_on_circle",
+    [
+     "7:vertex:3",
+     "7:#1"
+    ],
+    null,
+    false
+   ],
+   [
+    "point_on_circle",
+    [
+     "7:vertex:4",
+     "7:#1"
+    ],
+    null,
+    false
+   ],
+   [
+    "point_on_circle",
+    [
+     "7:vertex:5",
+     "7:#1"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_length",
+    [
+     "7:side:0",
+     "7:side:1"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_length",
+    [
+     "7:side:0",
+     "7:side:2"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_length",
+    [
+     "7:side:0",
+     "7:side:3"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_length",
+    [
+     "7:side:0",
+     "7:side:4"
+    ],
+    null,
+    false
+   ],
+   [
+    "equal_length",
+    [
+     "7:side:0",
+     "7:side:5"
+    ],
+    null,
+    false
+   ],
+   [
+    "fix",
+    [
+     "14:start"
+    ],
+    null,
+    false
+   ],
+   [
+    "fix",
+    [
+     "14:end"
+    ],
+    null,
+    false
+   ],
+   [
+    "fix",
+    [
+     "2:start"
+    ],
+    null,
+    false
+   ],
+   [
+    "distance",
+    [
+     "2:start",
+     "2:end"
+    ],
+    10,
+    true
+   ],
+   [
+    "radius",
+    [
+     "5:curve"
+    ],
+    4.5,
+    true
+   ],
+   [
+    "angle",
+    [
+     "2:curve",
+     "6:side:0"
+    ],
+    0.10471975511965977,
+    true
+   ],
+   [
+    "coincident",
+    [
+     "2:end",
+     "3:start"
+    ],
+    null,
+    false
+   ],
+   [
+    "fix",
+    [
+     "2:end"
+    ],
+    null,
+    false
+   ],
+   [
+    "horizontal",
+    [
+     "8:vertex:0",
+     "8:vertex:2"
+    ],
+    null,
+    false
+   ],
+   [
+    "point_on_circle",
+    [
+     "13:centre",
+     "5:curve"
+    ],
+    null,
+    false
+   ],
+   [
+    "length",
+    [
+     "9:side:0"
+    ],
+    6.5,
+    true
+   ],
+   [
+    "equal_radius",
+    [
+     "5:curve",
+     "4:curve"
+    ],
+    null,
+    false
+   ],
+   [
+    "tangent_at_end",
+    [
+     "10:curve",
+     "8:side:0"
+    ],
+    null,
+    false
+   ]
+  ],
+  "kernelOf": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   12
+  ],
+  "refused": [
+   {
+    "id": 13,
+    "error": "sketch_constrain: over-constrained: conflicts with []"
+   }
+  ],
+  "stale": [
+   11
+  ]
+ }
+}

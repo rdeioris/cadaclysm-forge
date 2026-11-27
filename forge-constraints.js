@@ -68,6 +68,139 @@ function clampedKnots(n, degree) {
     return [...range(degree + 1, () => 0), ...range(n - degree - 1, (i) => (i + 1) / (n - degree)), ...range(degree + 1, () => 1)];
 }
 
+// Curve item `c` as sketch entities, each keyed `<c.id>:<spot>` (its first spot in `spotsOf`
+// order) or `<c.id>:ring` (a polygon's construction ring), in the kind's JSON form (the
+// document's `sketch` node takes these, and the session is built from them):
+//   { entities: [{ id, point: [x, y] } | { id, line: [a, b] } | { id, circle: [centre, r] }
+//                | { id, arc: [centre, from, to] }
+//                | { id, nurbs: [p, ...], degree, knots, weights? }],
+//     internal: [{ kind, refs: [id, ...] }],   // the curve's own constraints, refs in C order
+//     spots: { [at]: id },                     // every spot of spotsOf(c)
+//     reversed?: boolean }                     // an arc added clockwise
+// A polygon's ring says `construction: true`. Throws addCurve's message for a shape the
+// kernel cannot hold.
+export function curveEntities(w, c) {
+    const s = c.shape, entities = [], internal = [], spots = {};
+    const key = (at) => `${c.id}:${at}`;
+    const add = (at, e) => { const id = key(at); entities.push({ id, ...e }); spots[at] = id; return id; };
+    const point = (at, x, y) => add(at, { point: [x, y] });
+    const line = (at, a, b) => add(at, { line: [a, b] });
+    const inner = (kind, refs) => internal.push({ kind, refs });
+    let reversed;
+    switch (c.kind) {
+        case "line": {
+            const a = point("start", s.x0, s.y0), b = point("end", s.x1, s.y1);
+            line("curve", a, b);
+            break;
+        }
+        case "arc": {
+            const a = [s.x0, s.y0], m = [s.xm, s.ym], b = [s.x1, s.y1];
+            const centre = circumcentre(a, m, b);
+            if (!centre) throw `arc ${c.id}: its three points are in a line`;
+            reversed = !((m[0] - a[0]) * (b[1] - m[1]) - (m[1] - a[1]) * (b[0] - m[0]) > 0);
+            const o = point("centre", centre[0], centre[1]), from = point("start", a[0], a[1]), to = point("end", b[0], b[1]);
+            add("curve", { arc: reversed ? [o, to, from] : [o, from, to] });
+            break;
+        }
+        case "circle":
+            add("curve", { circle: [point("centre", s.cx, s.cy), s.r] });
+            break;
+        case "rect": {
+            const xy = [[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y1], [s.x0, s.y1]];
+            const k = xy.map(([x, y], i) => point(`corner:${i}`, x, y));
+            k.forEach((_, i) => line(`side:${i}`, k[i], k[(i + 1) % 4]));
+            inner("horizontal", [k[0], k[1]]);
+            inner("vertical", [k[1], k[2]]);
+            inner("horizontal", [k[2], k[3]]);
+            inner("vertical", [k[3], k[0]]);
+            break;
+        }
+        case "polyline": {
+            const n = s.points.length;
+            if (n < 2) throw `polyline ${c.id}: fewer than two points`;
+            const v = s.points.map(([x, y], i) => point(`vertex:${i}`, x, y));
+            for (let i = 0; i < (s.closed ? n : n - 1); i++) line(`side:${i}`, v[i], v[(i + 1) % n]);
+            if (!s.closed) { spots.start = v[0]; spots.end = v[n - 1]; }
+            break;
+        }
+        case "polygon": {
+            const n = polygonSides(s);
+            const o = point("centre", s.cx, s.cy);
+            const ring = key("ring");
+            entities.push({ id: ring, circle: [o, s.r], construction: true });
+            const flat = regularPolygonPoints(w, s.cx, s.cy, s.r, n, s.angle ?? 0);
+            const v = range(n, (i) => point(`vertex:${i}`, flat[2 * i], flat[2 * i + 1]));
+            const sides = range(n, (i) => line(`side:${i}`, v[i], v[(i + 1) % n]));
+            for (const p of v) inner("point_on_circle", [p, ring]);
+            for (let i = 1; i < n; i++) inner("equal_length", [sides[0], sides[i]]);
+            break;
+        }
+        case "ellipse":
+            point("centre", s.cx, s.cy);
+            break;
+        case "nurbs": {
+            const n = s.points.length;
+            if (s.closed) {
+                s.points.forEach(([x, y], i) => point(`vertex:${i}`, x, y));
+                break;
+            }
+            if (n < 2) throw `nurbs ${c.id}: fewer than two control points`;
+            const degree = Math.max(1, Math.min(Math.round(s.degree ?? 3), n - 1));
+            const v = s.points.map(([x, y], i) => point(`vertex:${i}`, x, y));
+            const e = { nurbs: v, degree, knots: clampedKnots(n, degree) };
+            if (Array.isArray(s.weights) && s.weights.length === n) e.weights = s.weights.slice();
+            add("curve", e);
+            spots.start = v[0];
+            spots.end = v[n - 1];
+            break;
+        }
+        case "polycurve":
+            if (!s.closed && Array.isArray(s.ends) && s.ends.length === 2) {
+                const a = point("start", s.ends[0][0], s.ends[0][1]), b = point("end", s.ends[1][0], s.ends[1][1]);
+                inner("fix", [a]);
+                inner("fix", [b]);
+            }
+            break;
+        default:
+            break;
+    }
+    return reversed === undefined ? { entities, internal, spots } : { entities, internal, spots, reversed };
+}
+
+// The entity fields of each constraint kind, in C order: the document's `sketch` node's names
+// for them (the kernel's sketch JSON, `fields()`).
+export const FIELDS = Object.freeze({
+    coincident: ["a", "b"], point_on_line: ["point", "line"], point_on_circle: ["point", "circle"],
+    horizontal: ["a", "b"], vertical: ["a", "b"], parallel: ["a", "b"], perpendicular: ["a", "b"],
+    collinear: ["a", "b"], tangent: ["a", "b"], tangent_at_end: ["curve", "other"], concentric: ["a", "b"],
+    equal_length: ["a", "b"], equal_radius: ["a", "b"], midpoint: ["point", "line"], symmetric: ["a", "b", "about"],
+    fix: ["entity"], distance: ["a", "b"], point_line_distance: ["point", "line"], line_distance: ["a", "b"],
+    circle_line_distance: ["circle", "line"], circle_distance: ["a", "b"], horizontal_distance: ["a", "b"],
+    vertical_distance: ["a", "b"], length: ["line"], angle: ["a", "b"], radius: ["circle"], diameter: ["circle"],
+    smooth: ["a", "b"], translated: ["a", "b", "from", "to"], rotated: ["a", "b", "centre", "from", "to"],
+});
+// The kinds whose JSON takes a `sense`.
+const SENSED = new Set(["tangent", "point_line_distance", "line_distance", "circle_line_distance"]);
+
+// Stored record `k` with its refs through `spotId(curve, at)` (an entity id, or undefined):
+//   { kind, refs: [id, ...], value?: number (an angle in radians) | "=text",
+//     driving, sense?, end? } | { stale: true, error } | { error }
+// `value` only on a dimension: its expression where it has one, else its stored number;
+// `sense` where it is not `auto`, `end` on `tangent_at_end`.
+export function recordConstraint(k, spotId) {
+    const refs = (k.refs ?? []).map((r) => spotId(r.curve, r.at));
+    if (refs.some((id) => id === undefined)) return { stale: true, error: `constraint ${k.id}: a spot it binds is gone` };
+    if (code(k.kind) < 0) return { error: `unknown constraint kind ${k.kind}` };
+    const sense = k.sense ?? "auto", end = k.end ?? "start";
+    if (!Object.hasOwn(SENSE, sense)) return { error: `constraint ${k.id}: unknown sense ${sense}` };
+    if (!Object.hasOwn(END, end)) return { error: `constraint ${k.id}: unknown end ${end}` };
+    const out = { kind: k.kind, refs, driving: k.driving ?? true };
+    if (DIMENSIONS.has(k.kind)) out.value = typeof k.expr === "string" ? k.expr : (k.value ?? 0);
+    if (sense !== "auto") out.sense = sense;
+    if (k.kind === "tangent_at_end") out.end = end;
+    return out;
+}
+
 // One curve into the session: its spots (`at` -> kernel id), every kernel id it made,
 // whether it was added reversed, and its internal constraints. Throws a message on a
 // shape the kernel cannot hold, having taken out whatever of it was already made (its
@@ -92,103 +225,41 @@ function addCurve(w, h, c, internal) {
     }
 }
 
+// Curve `c` into the session, from `curveEntities`: points, lines, circles and arcs one by
+// one, a NURBS through `sketch_add_nurbs` from its first point (its other points made by the
+// call), then its internal constraints. Every kernel id goes into `ids` as it is made.
 function addCurveParts(w, h, c, internal, ids) {
-    const s = c.shape, spots = {};
-    const pt = (x, y) => { const id = w.cadaclysm_blacksmith_sketch_add_point(h, x, y); ids.push(id); return id; };
-    const line = (a, b) => { const id = w.cadaclysm_blacksmith_sketch_add_line(h, a, b); ids.push(id); return id; };
-    const inner = (kind, refs) => internal.push(w.cadaclysm_blacksmith_sketch_constrain(h, code(kind), Uint32Array.from(refs), 0, true, 0, 0));
-    let reversed;
-    switch (c.kind) {
-        case "line":
-            spots.start = pt(s.x0, s.y0);
-            spots.end = pt(s.x1, s.y1);
-            spots.curve = line(spots.start, spots.end);
-            break;
-        case "arc": {
-            const a = [s.x0, s.y0], m = [s.xm, s.ym], b = [s.x1, s.y1];
-            const centre = circumcentre(a, m, b);
-            if (!centre) throw `arc ${c.id}: its three points are in a line`;
-            reversed = !((m[0] - a[0]) * (b[1] - m[1]) - (m[1] - a[1]) * (b[0] - m[0]) > 0);
-            spots.centre = pt(centre[0], centre[1]);
-            spots.start = pt(a[0], a[1]);
-            spots.end = pt(b[0], b[1]);
-            const arc = reversed
-                ? w.cadaclysm_blacksmith_sketch_add_arc(h, spots.centre, spots.end, spots.start)
-                : w.cadaclysm_blacksmith_sketch_add_arc(h, spots.centre, spots.start, spots.end);
-            ids.push(arc);
-            spots.curve = arc;
-            break;
-        }
-        case "circle":
-            spots.centre = pt(s.cx, s.cy);
-            spots.curve = w.cadaclysm_blacksmith_sketch_add_circle(h, spots.centre, s.r);
-            ids.push(spots.curve);
-            break;
-        case "rect": {
-            const r = Array.from(w.cadaclysm_blacksmith_sketch_add_rect(h, s.x0, s.y0, s.x1, s.y1));
-            ids.push(...r);
-            r.slice(0, 4).forEach((id, i) => { spots[`corner:${i}`] = id; });
-            r.slice(4).forEach((id, i) => { spots[`side:${i}`] = id; });
-            break;
-        }
-        case "polyline": {
-            const n = s.points.length;
-            if (n < 2) throw `polyline ${c.id}: fewer than two points`;
-            const v = s.points.map(([x, y]) => pt(x, y));
-            v.forEach((id, i) => { spots[`vertex:${i}`] = id; });
-            for (let i = 0; i < (s.closed ? n : n - 1); i++) spots[`side:${i}`] = line(v[i], v[(i + 1) % n]);
-            if (!s.closed) { spots.start = v[0]; spots.end = v[n - 1]; }
-            break;
-        }
-        case "polygon": {
-            const n = polygonSides(s);
-            spots.centre = pt(s.cx, s.cy);
-            const ring = w.cadaclysm_blacksmith_sketch_add_circle(h, spots.centre, s.r);
-            ids.push(ring);
-            w.cadaclysm_blacksmith_sketch_set_construction(h, ring, true);
-            const flat = regularPolygonPoints(w, s.cx, s.cy, s.r, n, s.angle ?? 0);
-            const v = range(n, (i) => pt(flat[2 * i], flat[2 * i + 1]));
-            v.forEach((id, i) => { spots[`vertex:${i}`] = id; inner("point_on_circle", [id, ring]); });
-            const sides = range(n, (i) => line(v[i], v[(i + 1) % n]));
-            sides.forEach((id, i) => { spots[`side:${i}`] = id; });
-            for (let i = 1; i < n; i++) inner("equal_length", [sides[0], sides[i]]);
-            break;
-        }
-        case "ellipse":
-            spots.centre = pt(s.cx, s.cy);
-            break;
-        case "nurbs": {
-            const n = s.points.length;
-            if (s.closed) {
-                s.points.forEach(([x, y], i) => { spots[`vertex:${i}`] = pt(x, y); });
-                break;
-            }
-            if (n < 2) throw `nurbs ${c.id}: fewer than two control points`;
-            const degree = Math.max(1, Math.min(Math.round(s.degree ?? 3), n - 1));
-            const start = pt(s.points[0][0], s.points[0][1]);
-            const xy = Float64Array.from(s.points.slice(1).flat());
-            const weights = Array.isArray(s.weights) && s.weights.length === n ? Float64Array.from(s.weights) : undefined;
-            const fc = w.cadaclysm_blacksmith_sketch_add_nurbs(h, start, degree, xy, weights, Float64Array.from(clampedKnots(n, degree)));
+    const d = curveEntities(w, c);
+    const made = new Map(), at = new Map();
+    const byCall = new Set(d.entities.flatMap((e) => (e.nurbs ? e.nurbs.slice(1) : [])));
+    const kid = (id) => made.get(id);
+    for (const e of d.entities) {
+        if (e.point) {
+            at.set(e.id, e.point);
+            if (byCall.has(e.id)) continue;
+            made.set(e.id, w.cadaclysm_blacksmith_sketch_add_point(h, e.point[0], e.point[1]));
+        } else if (e.line) {
+            made.set(e.id, w.cadaclysm_blacksmith_sketch_add_line(h, kid(e.line[0]), kid(e.line[1])));
+        } else if (e.circle) {
+            made.set(e.id, w.cadaclysm_blacksmith_sketch_add_circle(h, kid(e.circle[0]), e.circle[1]));
+        } else if (e.arc) {
+            made.set(e.id, w.cadaclysm_blacksmith_sketch_add_arc(h, ...e.arc.map(kid)));
+        } else if (e.nurbs) {
+            const xy = Float64Array.from(e.nurbs.slice(1).flatMap((p) => at.get(p)));
+            const weights = e.weights ? Float64Array.from(e.weights) : undefined;
+            const fc = w.cadaclysm_blacksmith_sketch_add_nurbs(h, kid(e.nurbs[0]), e.degree, xy, weights, Float64Array.from(e.knots));
+            ids.push(fc);
+            made.set(e.id, fc);
             const ends = Array.from(w.cadaclysm_blacksmith_sketch_ends(h, fc));
-            ids.push(fc, ...ends.slice(1));
-            ends.forEach((id, i) => { spots[`vertex:${i}`] = id; });
-            spots.start = ends[0];
-            spots.end = ends[ends.length - 1];
-            spots.curve = fc;
-            break;
+            e.nurbs.forEach((p, i) => { if (i > 0) { made.set(p, ends[i]); ids.push(ends[i]); } });
+            continue;
         }
-        case "polycurve":
-            if (!s.closed && Array.isArray(s.ends) && s.ends.length === 2) {
-                spots.start = pt(s.ends[0][0], s.ends[0][1]);
-                spots.end = pt(s.ends[1][0], s.ends[1][1]);
-                inner("fix", [spots.start]);
-                inner("fix", [spots.end]);
-            }
-            break;
-        default:
-            break;
+        ids.push(made.get(e.id));
+        if (e.construction) w.cadaclysm_blacksmith_sketch_set_construction(h, made.get(e.id), true);
     }
-    return { spots, ids, reversed };
+    for (const k of d.internal) internal.push(w.cadaclysm_blacksmith_sketch_constrain(h, code(k.kind), Uint32Array.from(k.refs.map(kid)), 0, true, 0, 0));
+    const spots = Object.fromEntries(Object.entries(d.spots).map(([a, id]) => [a, kid(id)]));
+    return { spots, ids, reversed: d.reversed, made, described: d };
 }
 
 // What the session holds for curve `c` now, as numbers (the points it writes back from,
@@ -211,18 +282,14 @@ function readingsOf(w, model, c) {
     }
 }
 
-// A stored constraint's arguments for `sketch_constrain` (after the handle), or why it
-// cannot be made: `{ stale: true }` for a spot the model does not hold, `{ error }` for a
-// name the forge does not know.
+// A stored constraint's arguments for `sketch_constrain` (after the handle): its
+// `recordConstraint` through the model's spots, the value the stored number (a session never
+// evaluates an expression); or why it cannot be made: `{ stale: true }` for a spot the model
+// does not hold, `{ error }` for a name the forge does not know.
 function constraintArgs(model, k) {
-    const refs = (k.refs ?? []).map((r) => model.entity.get(`${r.curve}:${r.at}`));
-    if (refs.some((id) => id === undefined)) return { stale: true, error: `constraint ${k.id}: a spot it binds is gone` };
-    const kind = code(k.kind);
-    if (kind < 0) return { error: `unknown constraint kind ${k.kind}` };
-    const sense = k.sense ?? "auto", end = k.end ?? "start";
-    if (!Object.hasOwn(SENSE, sense)) return { error: `constraint ${k.id}: unknown sense ${sense}` };
-    if (!Object.hasOwn(END, end)) return { error: `constraint ${k.id}: unknown end ${end}` };
-    return { call: [kind, Uint32Array.from(refs), k.value ?? 0, k.driving ?? true, SENSE[sense], END[end]] };
+    const r = recordConstraint(k, (curve, at) => model.entity.get(`${curve}:${at}`));
+    if (r.stale || r.error) return r;
+    return { call: [code(r.kind), Uint32Array.from(r.refs), k.value ?? 0, r.driving, SENSE[r.sense ?? "auto"], END[k.end ?? "start"]] };
 }
 
 // A curve as the forge's words name it: its name, else what it is ("a line") -- never an
@@ -313,6 +380,7 @@ function addRecord(w, model, k, test) {
         model.refused.push({ id: k.id, error: `constraint ${k.id}: it would shrink ${curveName(gone)} to a point`, collapse: true, curve: gone.id });
         return "collapse";
     }
+    model.applied.push(k.id);
     model.kernelOf.set(k.id, kid);
     model.docOf.set(kid, k.id);
     return "applied";
@@ -323,6 +391,7 @@ function buildInto(w, h, sketch, curves, test, skip) {
         entity: new Map(), owner: new Map(), kernelOf: new Map(), docOf: new Map(),
         stale: [], refused: [], parts: new Map(), internal: [], base: new Map(),
         curveOf: new Map(), withheld: [],
+        described: new Map(), entityId: new Map(), applied: [],
     };
     for (const c of curves) {
         let got;
@@ -336,6 +405,8 @@ function buildInto(w, h, sketch, curves, test, skip) {
         if (got.reversed !== undefined) part.reversed = got.reversed;
         model.parts.set(c.id, part);
         for (const id of got.ids) model.curveOf.set(id, c.id);
+        model.described.set(c.id, got.described);
+        for (const [id, kid] of got.made) model.entityId.set(kid, id);
         for (const [at, id] of Object.entries(got.spots)) {
             model.entity.set(`${c.id}:${at}`, id);
             if (!model.owner.has(id)) model.owner.set(id, { curve: c.id, at });
