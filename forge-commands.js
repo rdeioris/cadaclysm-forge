@@ -237,7 +237,7 @@ import { headId, helperId, itemOfId, isFacePlaneId, CURVE_KINDS, isBodyKind, isM
 import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
-import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue, sketchLists } from "./forge-constraints.js";
+import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue, sketchLists, curveEntities } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
 
@@ -861,6 +861,38 @@ function readStandIn(n, head) {
     return { ...mf, id: n, name: head.name, hidden: head.hidden === true };
 }
 
+/// The head kinds of a curve that reads its sketch's solved node (`switchOf`).
+const SWITCHED_KINDS = ["curve.from_sketch", "curve.from_sketch_chain"];
+const isSwitched = (nd) => isMap(nd) && SWITCHED_KINDS.includes(nd.kind);
+
+/// Whether curve item `n` (fields `c`) reads its sketch's solved node, and how: it lies on a
+/// sketch; its kind is a line, an arc, a circle, an open NURBS (one entity: `curve.from_sketch`)
+/// or a rectangle, a polygon, a polyline (their sides: `curve.from_sketch_chain`); a record of
+/// the sketch names it, applied or red; and the sketch's session holds it (`curveEntities`
+/// describes it, as `buildModel` adds it). `{ sketch, kind, entity, reversed }` or `{ sketch,
+/// kind, entities, closed }`; undefined where it stays a plain `curve.*`.
+function switchOf(d, n, c) {
+    const s = typeof c.plane === "number" && isSketch(d.item(c.plane)) ? c.plane : undefined;
+    if (s === undefined || !isMap(c.shape)) return undefined;
+    const chain = ["rect", "polygon", "polyline"].includes(c.kind);
+    if (!chain && !["line", "arc", "circle", "nurbs"].includes(c.kind)) return undefined;
+    if (c.kind === "nurbs" && c.shape.closed) return undefined;
+    const records = readItem(d, s).constraints;
+    if (!Array.isArray(records) || !records.some((k) => isMap(k) && Array.isArray(k.refs) && k.refs.some((r) => get(r, "curve") === n))) return undefined;
+    let got;
+    try {
+        got = curveEntities(d.kernel, { ...c, id: n });
+    } catch {
+        return undefined;
+    }
+    const sketch = headId(s);
+    if (chain) {
+        const entities = got.entities.filter((e) => e.line && /:side:\d+$/.test(e.id)).map((e) => e.id);
+        return { sketch, kind: "curve.from_sketch_chain", entities, closed: c.kind !== "polyline" || c.shape.closed === true };
+    }
+    return got.reversed ? { sketch, kind: "curve.from_sketch", entity: `${n}:curve`, reversed: true } : { sketch, kind: "curve.from_sketch", entity: `${n}:curve` };
+}
+
 const curveClass = {
     read(d, n, head) {
         const mf = head.meta?.forge ?? {};
@@ -871,7 +903,8 @@ const curveClass = {
             shape[k] = k === "pieces" && Array.isArray(head[k]) ? head[k].map(pieceFromNode) : clone(head[k]);
         }
         Object.assign(shape, clone(mf.shape ?? {}));
-        const out = { id: n, name: head.name, kind, plane: Object.hasOwn(mf, "plane") ? clone(mf.plane) : planeOfFrame(head.frame ?? "xy"), shape };
+        // a switched head (`switchOf`) has no frame: its plane is its sketch, its shape all in the meta
+        const out = { id: n, name: head.name, kind, plane: Object.hasOwn(mf, "plane") ? clone(mf.plane) : planeOfFrame(head.frame ?? head.sketch ?? "xy"), shape };
         for (const [k, v] of Object.entries(mf)) if (!["kind", "plane", "shape"].includes(k)) out[k] = clone(v);
         out.hidden = head.hidden === true;
         return out;
@@ -893,7 +926,15 @@ const curveClass = {
         if (Object.keys(mfShape).length) mf.shape = mfShape;
         for (const [k, v] of Object.entries(c)) if (v !== undefined && ![...OWN, "kind", "plane", "shape"].includes(k)) mf[k] = clone(v);
         head.meta = { forge: mf };
-        return [head];
+        const sw = switchOf(d, n, c);
+        if (!sw) return [head];
+        // read off the sketch's solved node: the whole shape in the meta, no frame of its own
+        const { kind: swKind, ...fields } = sw;
+        const out = { ...headOf(n, swKind, c), ...fields };
+        const whole = Object.fromEntries(Object.entries(shape).filter(([, v]) => v !== undefined).map(([k, v]) => [k, clone(v)]));
+        const { shape: _, ...rest } = mf;
+        out.meta = { forge: { kind: rest.kind, ...(Object.hasOwn(rest, "plane") ? { plane: rest.plane } : {}), shape: whole, ...Object.fromEntries(Object.entries(rest).filter(([k]) => k !== "kind" && k !== "plane")) } };
+        return [out];
     },
 };
 
@@ -2999,10 +3040,18 @@ function copyPlane(src, cmd) {
     return p;
 }
 
-/// The curve items on sketch `s`, in document order, as their fields. (No curve item holds
-/// a `node` of another app's today: a held curve is a `held_profile`, on no sketch.)
-function curvesOnSketch(d, s) {
-    return d.model.items().filter((it) => it.of === undefined && isCurve(it) && d.item(it.id)).map((it) => readItem(d, it.id)).filter((c) => c.plane === s);
+/// The curve items on sketch `s`, in the draft's document order (this command's new ones
+/// among them), as their fields (`raw`: as `readItem` reads them raw). (No curve item holds a
+/// `node` of another app's today: a held curve is a `held_profile`, on no sketch.)
+function curvesOnSketch(d, s, raw = false) {
+    const out = [];
+    for (const id of d.order) {
+        const n = ownerOf(id);
+        if (n === undefined || id !== headId(n) || !curveItem(d.item(n))) continue;
+        const c = readItem(d, n, { raw });
+        if (c.plane === s) out.push(c);
+    }
+    return out;
 }
 
 /// Sketch `src` copied whole as sketch `id`, after the source's block (its nodes and its
@@ -4074,6 +4123,12 @@ function writeSketchNodes(d) {
         if (Object.keys(fields).length) d.set(headId(s), fields);
         if (want.entities !== undefined) d.sketchesWritten.add(headId(s));
         else d.sketchesWritten.delete(headId(s));
+        // its curves whose switch (`switchOf`) is not their head's: written again
+        for (const c of curvesOnSketch(d, s)) {
+            const h = d.node(headId(c.id));
+            if (!isCurveKind(c.kind) || !h || h.kind === "value.unresolved") continue;
+            if (isSwitched(h) !== (switchOf(d, c.id, c) !== undefined)) writeItem(d, c.id, c);
+        }
     }
 }
 

@@ -2957,4 +2957,121 @@ const pointsOf = (node) => Object.fromEntries((node.entities ?? []).filter((e) =
         /^Sketch 1: the document cannot hold the sketch the forge solved: fix 1 shrinks Line 2 to a point$/);
     t.free();
 }
+// A curve a record names reads the sketch's solved node: `curve.from_sketch` (one entity) or
+// `curve.from_sketch_chain` (its sides), the whole shape in `meta.forge.shape`; the page reads
+// the same items.
+const IDENTITY = new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+const beziersOf = (t, id) => {
+    wasm[K + "document_evaluate"](t.doc, true);
+    return Float32Array.from(wasm[K + "document_result_beziers"](t.doc, id, IDENTITY));
+};
+const curveItems = (t) => pageItems(t.model).filter((c) => c.kind !== "sketch");
+{
+    const t = fresh();
+    t.run({ op: "params", set: { plate_r: 104 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "polygon", plane: 1, shape: { cx: 0, cy: 0, r: 104, sides: 6, angle: 0 } });
+    t.run({ op: "add", id: 3, kind: "circle", plane: 1, shape: { cx: 80, cy: 0, r: 11 } });
+    const items = curveItems(t);
+    t.run({ op: "edit", items: [{ id: 1, constraints: plateRecords({ 2: "=plate_r" }) }] });
+    assert.deepStrictEqual(t.node("i2"), {
+        id: "i2", kind: "curve.from_sketch_chain", name: "Polygon 1", sketch: "i1",
+        entities: [0, 1, 2, 3, 4, 5].map((i) => `2:side:${i}`), closed: true,
+        meta: { forge: { kind: "polygon", shape: { cx: 0, cy: 0, r: 104, sides: 6, angle: 0 } } },
+    });
+    assert.deepStrictEqual(t.node("i3"), {
+        id: "i3", kind: "curve.from_sketch", name: "Circle 1", sketch: "i1", entity: "3:curve",
+        meta: { forge: { kind: "circle", shape: { cx: 80, cy: 0, r: 11 } } },
+    });
+    assert.deepStrictEqual(curveItems(t), items);
+    // Back: the hole's last record goes, and it is a plain circle again, in that commit.
+    const rev = t.revision();
+    t.run({ op: "edit", items: [{ id: 1, constraints: plateRecords({ 2: "=plate_r" }).slice(0, 2) }] });
+    assert.strictEqual(t.revision(), rev + 1);
+    assert.deepStrictEqual([t.node("i3").kind, t.item(3).shape, t.node("i2").kind], ["curve.circle", { cx: 80, cy: 0, r: 11 }, "curve.from_sketch_chain"]);
+    t.free();
+}
+// Nothing moves on the switch: each kind that switches, one curve on a sketch, draws the same
+// beziers (as f32, bit for bit) before a record names it and after; the closed ones' solids
+// keep their faces, edges and volume.
+{
+    const cases = [
+        ["line", { x0: 1, y0: 2, x1: 13.3, y1: -4.7 }, "start", "curve.from_sketch"],
+        ["arc", { x0: 10, y0: 0, xm: 7.07, ym: 7.07, x1: 0, y1: 10 }, "centre", "curve.from_sketch"],
+        ["arc", { x0: 0, y0: 10, xm: 7.07, ym: 7.07, x1: 10, y1: 0 }, "centre", "curve.from_sketch", true],
+        ["circle", { cx: 3, cy: -2, r: 7.5 }, "centre", "curve.from_sketch"],
+        ["rect", { x0: -3, y0: -1, x1: 12, y1: 8 }, "corner:0", "curve.from_sketch_chain"],
+        ["polygon", { cx: 5, cy: 2, r: 13, sides: 5, angle: 17 }, "centre", "curve.from_sketch_chain"],
+        ["polyline", { points: [[0, 0], [10, 2], [12, 9]], closed: false }, "vertex:0", "curve.from_sketch_chain"],
+        ["polyline", { points: [[0, 0], [10, 2], [12, 9]], closed: true }, "vertex:0", "curve.from_sketch_chain"],
+        ["nurbs", { points: [[0, 0], [5, 5], [10, 0], [15, 5]], degree: 3, closed: false }, "vertex:0", "curve.from_sketch"],
+        ["nurbs", { points: [[0, 0], [5, 5], [10, 0], [15, 5], [20, 1]], degree: 3, weights: [1, 2, 1, 0.5, 1], closed: false }, "vertex:0", "curve.from_sketch"],
+    ];
+    for (const [kind, shape, at, head, reversed] of cases) {
+        const what = `${kind} ${JSON.stringify(shape)}`;
+        const t = fresh();
+        t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+        t.run({ op: "add", id: 2, kind, plane: 1, shape });
+        const closed = ["circle", "rect", "polygon"].includes(kind) || shape.closed === true;
+        if (closed) {
+            t.run({ op: "surface", id: 4, loops: [[2]], plane: 1 });
+            t.run({ op: "solid", id: 5, from: 4, height: 3 });
+        }
+        const before = beziersOf(t, "i2"), solid = closed ? solidNow(t, "i5") : undefined;
+        t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at }] }] }] });
+        assert.strictEqual(t.node("i2").kind, head, what);
+        assert.strictEqual(t.statusOf("i2").state, "ok", what);
+        const after = beziersOf(t, "i2");
+        assert.ok(after.length === before.length && after.every((x, i) => Object.is(x, before[i])), `${what}: ${before} / ${after}`);
+        assert.strictEqual(t.node("i2").reversed, reversed, what);
+        if (closed) {
+            const now = solidNow(t, "i5");
+            assert.deepStrictEqual([now.kind, now.faces, now.edges], [solid.kind, solid.faces, solid.edges], what);
+            assert.ok(close(now.volume, solid.volume, 1e-9), `${what}: ${now.volume} / ${solid.volume}`);
+        }
+        t.free();
+    }
+}
+// A reversed arc: a sketch plane hinged on a clockwise arc stands where it stood.
+{
+    const t = fresh();
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "arc", plane: 1, shape: { x0: 0, y0: 10, xm: 7.07, ym: 7.07, x1: 10, y1: 0 } });
+    t.run({ op: "sketch", id: 3, mode: "angle", hinge: 2, tilt: 30 });
+    const frame = () => {
+        wasm[K + "document_evaluate"](t.doc, false);
+        return JSON.parse(wasm[K + "document_value"](t.doc, "i3_frame"));
+    };
+    const before = frame();
+    t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }] }] });
+    assert.deepStrictEqual([t.node("i2").kind, t.node("i2").reversed], ["curve.from_sketch", true]);
+    assert.deepStrictEqual(frame(), before);
+    t.free();
+}
+// Plain: an ellipse, a closed NURBS and an open polycurve that records name stay plain nodes.
+{
+    const t = fresh();
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "ellipse", plane: 1, shape: { cx: 0, cy: 0, rx: 8, ry: 4 } });
+    t.run({ op: "add", id: 3, kind: "nurbs", plane: 1, shape: { points: [[20, 0], [25, 5], [30, 0], [25, -5]], degree: 3, closed: true } });
+    t.run({ op: "add", id: 4, kind: "polycurve", plane: 1, shape: { pieces: [{ kind: "line", shape: { x0: 40, y0: 0, x1: 50, y1: 0 } }, { kind: "line", shape: { x0: 50, y0: 0, x1: 50, y1: 8 } }], closed: false } });
+    t.run({ op: "edit", items: [{ id: 1, constraints: [
+        { id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] },
+        { id: 2, kind: "fix", refs: [{ curve: 3, at: "vertex:0" }] },
+        { id: 3, kind: "fix", refs: [{ curve: 4, at: "start" }] }] }] });
+    assert.deepStrictEqual([2, 3, 4].map((n) => t.node(`i${n}`).kind), ["curve.ellipse", "curve.spline", "curve.polycurve"]);
+    t.free();
+}
+// Copies: a sketch copy and a duplicate of the plate switch the copies' curves on the copy.
+{
+    const t = plateDoc({ plate_r: 104 }, { 2: "=plate_r" });
+    t.run({ op: "sketch_copy", sketch: 1, id: 4, copies: [5, 6], offset: 36 });
+    t.run({ op: "duplicate", ids: [1], copies: [7, 8, 9] });
+    for (const [s, p, h] of [[4, 5, 6], [7, 8, 9]]) {
+        assert.deepStrictEqual([t.node(`i${p}`).kind, t.node(`i${p}`).sketch, t.node(`i${h}`).kind, t.node(`i${h}`).entity],
+            ["curve.from_sketch_chain", `i${s}`, "curve.from_sketch", `${h}:curve`], `copy ${s}`);
+        assert.strictEqual(t.statusOf(`i${h}`).state, "ok");
+    }
+    t.free();
+}
 console.log("forge-commands: ok");
