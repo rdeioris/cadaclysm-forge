@@ -2229,19 +2229,6 @@ function writeDimensionRow(d, n, c, id, row) {
     writeItem(d, n, c);
 }
 
-/// Every sketch's driving dimensions that hold an expression (`pick`: only those sketches'),
-/// as the draft has them, in model order: `{ c, k }`, the sketch's fields and the record.
-function dimensionLinks(d, pick) {
-    const out = [];
-    for (const it of d.model.items()) {
-        if (it.of !== undefined || !isSketch(it) || !d.item(it.id) || (pick && !pick.has(it.id))) continue;
-        const c = readItem(d, it.id);
-        if (!Array.isArray(c.constraints)) continue;
-        for (const k of c.constraints) if (isMap(k) && typeof k.expr === "string" && DIMENSIONS.has(k.kind) && k.driving !== false) out.push({ c, k });
-    }
-    return out;
-}
-
 /// The names the expressions `texts` read, through the parameters of `params` (`{ name:
 /// literal or "=expr" }`) they read, however deep.
 function namesRead(texts, params) {
@@ -2323,29 +2310,6 @@ function checkSketches(d, before, next) {
         d.sketchesWritten.add(headId(s));
         d.sketchLists.set(s, { lists: is.lists, curves: is.curves, records: is.records });
     }
-}
-
-/// The dimensions whose expressions, evaluated with the document's parameters now, give
-/// values other than the ones stored (beyond 1e-9 relative), or do not evaluate: what a
-/// parameter changed outside the forge (another client, a script, a file) left behind. Each
-/// `{ sketch, id, label, value, now }` (or `error` for `now`), in model order; a `params`
-/// with `sketches` re-solves them.
-export function staleDimensions(model) {
-    const d = new Draft(model);
-    const links = dimensionLinks(d, null);
-    if (!links.length) return [];
-    const got = evalAll(d.kernel, d.doc, links.map((l) => l.k.expr));
-    const out = [];
-    links.forEach(({ c, k }, i) => {
-        const value = num(k.value), label = dimLabel(c, k);
-        if (got[i].error !== undefined) {
-            out.push({ sketch: c.id, id: k.id, label, value, error: got[i].error });
-            return;
-        }
-        const now = dimensionValue(k.kind, got[i].value);
-        if (value === undefined || Math.abs(now - value) > 1e-9 * Math.max(1, Math.abs(value))) out.push({ sketch: c.id, id: k.id, label, value, now });
-    });
-    return out;
 }
 
 /// Every name the expressions `texts` refer to is a parameter the document has, one `set`

@@ -29,8 +29,6 @@
     header a:hover { color: var(--fg); }
     #status { color: var(--muted); }
     #status.error { color: var(--error); }
-    #stale { color: var(--amber); display: flex; gap: 8px; align-items: center; }
-    #stale[hidden] { display: none; }
     #props input[aria-invalid="true"] { outline: 1px solid var(--error); }
     /* The toolbar: a tab per workspace (Sketch, Solid), each a row of
        groups (Create, Modify ...) of buttons with a glyph over a label. The tab follows
@@ -329,7 +327,6 @@
 <header>
     <h1><img src="mark-dark.svg" alt="" width="30" height="30">cadaclysm <span>forge</span></h1>
     <span id="status">loading…</span>
-    <span id="stale" hidden><span id="stale-text"></span> <button id="stale-recompute" title="set the stale dimensions from their expressions and solve their sketches, in one commit">recompute</button></span>
     <a href="https://cadaclysm.blitter.studio/" style="margin-left:auto">cadaclysm</a>
 </header>
 <div id="tools">
