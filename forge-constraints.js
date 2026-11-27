@@ -816,14 +816,6 @@ export function dimensionValue(kind, v) {
     return (t > 180 ? t - 360 : t) * Math.PI / 180;
 }
 
-// Whether the session is fully defined, as the page's status line says it: nothing
-// conflicting (a record refused as a conflict counts) and no freedom left.
-export function fullyDefined(w, model) {
-    if (model.refused.some((r) => r.id !== null && isConflictRefusal(r))) return false;
-    const d = diagnoseModel(w, model);
-    return d.state !== "over" && !d.conflicting.length && !(d.free > 0);
-}
-
 // A record as a message names it: "diameter 3".
 const recordName = (k) => `${String(k.kind).replace(/_/g, " ")} ${k.id}`;
 // A refusal in plain words (forge.js `refusalText`): the call's name, the kernel's own
@@ -836,59 +828,15 @@ function plainRefusal(records, error, withIds) {
     if (/did not converge/.test(raw)) return `the sketch does not solve${names.length ? ` near ${names.join(", ")}` : ""}`;
     return plain;
 }
-const STEP_REFUSAL = "the sketch can't get there step by step; add constraints to hold it";
-
-// Sketch `sketch`'s dimensions `changes` (a Map, record id -> stored value) set and solved, as
-// a typed dimension is: `setValue` on a session of the records as stored, each in record
-// order. Where one of those does not converge (`isConflictRefusal`) and the sketch is fully
-// defined (`fullyDefined`), a session built from the records at their new values instead,
-// taken where every record the first one applied applies again and it converges; an
-// under-constrained sketch is refused (a session built afresh could land anywhere its
-// freedom lets it). A value the kernel refuses outright is refused at once. A record the
-// first session refused (red) takes its new value unsolved. The written-back shapes
-// (`writeBack`; a polygon withheld refuses) must shrink no curve (`collapseTest`). Every
-// session made is freed. The input is never touched.
-//   -> { shapes: [{ id, shape }], constraints } | { error: { id, text } }
-export function solveDimensions(w, sketch, curves, changes) {
-    const records = sketch.constraints ?? [];
-    const constraints = records.map((k) => (changes.has(k.id) && changes.get(k.id) !== k.value ? { ...structuredClone(k), value: changes.get(k.id) } : structuredClone(k)));
-    const changed = records.filter((k) => changes.has(k.id) && changes.get(k.id) !== k.value);
-    if (!changed.length) return { shapes: [], constraints };
-    const byId = new Map(curves.map((c) => [c.id, c]));
-    const made = [];
-    try {
-        let model = buildModel(w, sketch, curves);
-        made.push(model);
-        let failed = null;
-        for (const k of changed) {
-            if (!model.kernelOf.has(k.id)) continue;   // red: its new value unsolved
-            const got = setValue(w, model, k.id, changes.get(k.id));
-            if (!got.ok && !isConflictRefusal(got.error)) return { error: { id: k.id, text: plainRefusal(records, got.error, got.with) } };
-            if (!got.ok) { failed = { id: k.id, text: plainRefusal(records, got.error, got.with) }; break; }
-            if (got.report.status !== "converged") { failed = { id: k.id, text: plainRefusal(records, "did not converge", got.report.ids) }; break; }
-        }
-        if (failed) {
-            if (!fullyDefined(w, model)) return { error: { id: failed.id, text: STEP_REFUSAL } };
-            const again = buildModel(w, { ...sketch, constraints }, curves);
-            made.push(again);
-            const applied = [...model.kernelOf.keys()];
-            if (!applied.every((id) => again.kernelOf.has(id)) || solveModel(w, again).status !== "converged") return { error: failed };
-            model = again;
-        }
-        const shapes = writeBack(w, model, byId);
-        if (model.withheld.length) {
-            const x = model.withheld[0];
-            return { error: { id: changed[changed.length - 1].id, text: `${curveName(byId.get(x.id))}: ${String(x.error).replace(/^polygon \d+: /, "")}` } };
-        }
-        const moved = new Map(shapes.map((x) => [x.id, x.shape]));
-        const test = collapseTest({ shapes: new Map(curves.map((c) => [c.id, c.shape])), kinds: new Map(curves.map((c) => [c.id, c.kind])) });
-        const gone = test((id) => ({ kind: byId.get(id).kind, shape: moved.get(id) }), [...moved.keys()]);
-        if (gone !== null) return { error: { id: changed[changed.length - 1].id, text: `it would shrink ${curveName(byId.get(gone))} to a point` } };
-        return { shapes, constraints };
-    } finally {
-        for (const m of made) freeModel(w, m);
-    }
+// Refusal `error` of session `model` (built from `records`) in plain words: the kernel ids it
+// names (`[...]`) mapped to the records they are (`model.docOf`; a curve's own constraint
+// names none), then `plainRefusal`.
+export function refusalOf(model, records, error) {
+    const ids = [...String(error).matchAll(/\[([^\]]*)\]/g)].flatMap((m) => m[1].split(/[\s,]+/).filter(Boolean).map(Number))
+        .map((kid) => model.docOf.get(kid)).filter((id) => id !== undefined);
+    return plainRefusal(records, error, [...new Set(ids)]);
 }
+
 // The doc id for a sketch's next stored constraint.
 export function nextConstraintId(sketch) {
     return 1 + (sketch.constraints ?? []).reduce((m, k) => Math.max(m, Number(k.id) || 0), 0);

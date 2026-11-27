@@ -9,7 +9,7 @@
 import assert from "node:assert";
 import { loadWasm } from "./package.mjs";
 import { Model, UNITS } from "../forge-model.js";
-import { command, commandOps, readItem, Draft, sketchFillet, trimmedCurves, kernelTakes, pageItems, touchesPlane, staleDimensions, inverseOfPlaced } from "../forge-commands.js";
+import { command, commandOps, readItem, Draft, sketchFillet, trimmedCurves, kernelTakes, pageItems, touchesPlane, inverseOfPlaced } from "../forge-commands.js";
 import { buildModel, freeModel, solveModel, writeBack, addConstraint, removeConstraint, dragModel, setValue } from "../forge-constraints.js";
 import { isBody } from "../forge-model.js";
 import { docPicks } from "../forge-picks.js";
@@ -2383,14 +2383,17 @@ const undoOnce = (t) => t.model.refresh(wasm[K + "document_undo"](t.doc));
     t.free();
 }
 
-// A parameter change re-solves every sketch whose dimensions it reaches, and writes the moved
-// curves, in the same commit as the parameter: one undo takes all of it back.
+// A parameter change writes the parameter and nothing else: the sketch nodes re-solve in the
+// document and the forge reads them back (the curves, the record values). One undo takes it
+// back.
+const paramOps = (op) => op.ops.every((o) => o.op === "param");
 {
     const t = plateDoc({ plate_r: 104, hole_d: 22, hole_ring: 80 }, { 2: "=plate_r", 3: "=hole_d", 4: "=hole_ring" });
     const polygon = t.item(2).shape;
     const before = JSON.stringify(t.nodes()), paramsBefore = docParams(t);
     let rev = t.revision();
-    t.run({ op: "params", set: { hole_d: 30 } });
+    const { op: one } = t.run({ op: "params", set: { hole_d: 30 } });
+    assert.deepStrictEqual(one.ops, [{ op: "param", name: "hole_d", value: 30 }]);
     assert.strictEqual(t.revision(), rev + 1);
     assert.ok(near(t.item(3).shape.r, 15), JSON.stringify(t.item(3).shape));
     assert.deepStrictEqual([t.item(1).constraints[2].value, t.item(1).constraints[2].expr], [30, "=hole_d"]);
@@ -2400,7 +2403,8 @@ const undoOnce = (t) => t.model.refresh(wasm[K + "document_undo"](t.doc));
     assert.deepStrictEqual(docParams(t), paramsBefore);
     // Two at once.
     rev = t.revision();
-    t.run({ op: "params", set: { plate_r: 120, hole_ring: 70 } });
+    const { op: two } = t.run({ op: "params", set: { plate_r: 120, hole_ring: 70 } });
+    assert.ok(paramOps(two), JSON.stringify(two.ops));
     assert.strictEqual(t.revision(), rev + 1);
     assert.ok(near(t.item(2).shape.r, 120), JSON.stringify(t.item(2).shape));
     assert.ok(near(Math.hypot(t.item(3).shape.cx, t.item(3).shape.cy), 70), JSON.stringify(t.item(3).shape));
@@ -2415,15 +2419,16 @@ const undoOnce = (t) => t.model.refresh(wasm[K + "document_undo"](t.doc));
     const { op } = t.run({ op: "params", set: { hole_d: null, hole: 22 }, values: [{ id: 1, key: "dim:3", expr: "=hole" }] });
     assert.strictEqual(t.revision(), rev + 1);
     assert.deepStrictEqual([t.item(1).constraints[2].expr, t.item(1).constraints[2].value], ["=hole", 22]);
+    assert.strictEqual(t.node("i1").constraints.find((k) => k.kind === "diameter").value, "=hole");
     assert.ok(!op.ops.some((o) => o.op === "set" && ["i2", "i3"].includes(o.id)), JSON.stringify(op.ops));
     undoOnce(t);
-    // A rename that misses the record, and a delete, are refused naming it; a body on the
-    // parameter too: items first, then dimensions.
-    refused(t, { op: "params", set: { hole_d: null, hole: 22 } }, /^hole_d is used by Sketch 1 › diameter 3$/);
-    refused(t, { op: "params", set: { hole_d: null } }, /^hole_d is used by Sketch 1 › diameter 3$/);
+    // A rename that misses the record, and a delete, are refused in the kernel's validate's
+    // words (the node reads the parameter); a body on the parameter is the forge's to name.
+    refused(t, { op: "params", set: { hole_d: null, hole: 22 } }, /^i1: `constraints`: unknown name `hole_d`$/);
+    refused(t, { op: "params", set: { hole_d: null } }, /^i1: `constraints`: unknown name `hole_d`$/);
     t.run({ op: "primitive", id: 9, kind: "box", plane: "top", dims: [22, 10, 10] });
     t.run({ op: "set", id: 9, exprs: { "dims.0": "=hole_d" } });
-    refused(t, { op: "params", set: { hole_d: null } }, /^hole_d is used by Box 1, Sketch 1 › diameter 3$/);
+    refused(t, { op: "params", set: { hole_d: null } }, /^hole_d is used by Box 1$/);
     undoOnce(t);
     undoOnce(t);
     // Replace with its value: the link goes, the value stays.
@@ -2431,6 +2436,7 @@ const undoOnce = (t) => t.model.refresh(wasm[K + "document_undo"](t.doc));
     t.run({ op: "params", set: { hole_d: null }, values: [{ id: 1, key: "dim:3", expr: null }] });
     assert.strictEqual(t.revision(), rev + 1);
     assert.deepStrictEqual([Object.hasOwn(t.item(1).constraints[2], "expr"), t.item(1).constraints[2].value, docParams(t).hole_d], [false, 22, undefined]);
+    assert.strictEqual(t.node("i1").constraints.find((k) => k.kind === "diameter").value, 22);
     undoOnce(t);
     // A dimension row's checks.
     refused(t, { op: "params", values: [{ id: 1, key: "dim:3", value: 5 }] }, /^params: a dimension's value follows its expression$/);
@@ -2453,23 +2459,24 @@ const undoOnce = (t) => t.model.refresh(wasm[K + "document_undo"](t.doc));
     } finally {
         t.model.kernel = kernel;
     }
-    // Sketch 1's: its re-solve, the readback's (its node holds expressions), then the session
-    // its node's lists come from
-    assert.strictEqual(made.length, 3, "only Sketch 1 is solved");
+    // Sketch 1's: its check at the old values and at the new (the readback's, shared)
+    assert.strictEqual(made.length, 2, "only Sketch 1 is solved");
     assert.ok(near(t.item(3).shape.r, 12));
     assert.strictEqual(t.item(11).shape.r, 5);
     t.free();
 }
 
-// The bodies built on a re-solved sketch follow it: a plate's solid over the polygon and its
-// hole, hole_d 22 -> 30.
+// The bodies built on a re-solved sketch follow it, no curve written: a plate's solid over the
+// polygon and its hole, hole_d 22 -> 30.
 {
     const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
     t.run({ op: "surface", id: 4, loops: [[2], [3]], plane: 1 });
     t.run({ op: "solid", id: 5, from: 4, height: 2.5 });
     const volume = (r) => (3 * Math.sqrt(3) / 2 * 104 * 104 - Math.PI * r * r) * 2.5;
     assert.ok(close(solidNow(t, "i5").volume, volume(11), 1e-6), JSON.stringify(solidNow(t, "i5")));
-    t.run({ op: "params", set: { hole_d: 30 } });
+    const { op } = t.run({ op: "params", set: { hole_d: 30 } });
+    assert.deepStrictEqual(op.ops, [{ op: "param", name: "hole_d", value: 30 }]);
+    wasm[K + "document_evaluate"](t.doc, true);
     assert.ok(close(solidNow(t, "i5").volume, volume(15), 1e-6), JSON.stringify(solidNow(t, "i5")));
     t.free();
 }
@@ -2499,8 +2506,8 @@ function triangleDoc(params, exprs, full = true) {
 const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
 
 // A change the sketch cannot take is refused whole, naming the sketch and the dimension; one
-// it takes only as a whole (scaled by 4) goes through where nothing is left free, and is
-// refused where the sketch is free to move.
+// it takes only as a whole (scaled by 4) goes through, fully defined or free to move (the
+// node lands where its solve does).
 {
     const t = triangleDoc({ a: 4, b: 3, c: 5 }, ["=a", "=b", "=c"]);
     refused(t, { op: "params", set: { c: 10 } }, /^Sketch 1 › length 6 = 10: the sketch does not solve near coincident 1, coincident 2$/);
@@ -2514,8 +2521,33 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     assert.deepStrictEqual(s.item(1).constraints.slice(3, 6).map((k) => k.value), [16, 12, 20]);
     s.free();
     const u = triangleDoc({ k: 1 }, ["=4*k", "=3*k", "=5*k"], false);
-    refused(u, { op: "params", set: { k: 4 } }, /^Sketch 1 › length 4 = 16: the sketch can't get there step by step; add constraints to hold it$/);
+    const was = u.revision();
+    u.run({ op: "params", set: { k: 4 } });
+    assert.strictEqual(u.revision(), was + 1);
+    assert.strictEqual(u.statusOf("i1").state, "ok");
+    assert.deepStrictEqual([2, 3, 4].map((n) => near(lengthOf(u.item(n).shape), [16, 12, 20][n - 2])), [true, true, true], JSON.stringify([2, 3, 4].map((n) => u.item(n).shape)));
     u.free();
+    // a dimension that would shrink a line to a point
+    const v = fresh();
+    v.run({ op: "params", set: { d: 10 } });
+    v.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    v.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
+    v.run({ op: "edit", items: [{ id: 1, constraints: [
+        { id: 1, kind: "fix", refs: [{ curve: 2, at: "start" }] },
+        { id: 2, kind: "horizontal", refs: [{ curve: 2, at: "start" }, { curve: 2, at: "end" }] },
+        { id: 3, kind: "horizontal_distance", refs: [{ curve: 2, at: "start" }, { curve: 2, at: "end" }], value: 10, driving: true, expr: "=d" }] }] });
+    refused(v, { op: "params", set: { d: 0 } }, /^Sketch 1 › horizontal distance 3 = 0: it would shrink Line \d+ to a point$/);
+    v.free();
+}
+
+// A plain curve the sketch would move (an ellipse on the hole's centre) cannot follow a
+// parameter: refused naming the parameter and the curve.
+{
+    const t = plateDoc({ hole_ring: 80 }, { 4: "=hole_ring" });
+    t.run({ op: "add", id: 5, kind: "ellipse", plane: 1, shape: { cx: 80, cy: 0, rx: 4, ry: 2 } });
+    t.run({ op: "edit", items: [{ id: 1, constraints: [...plateRecords({ 4: "=hole_ring" }), { id: 5, kind: "coincident", refs: [{ curve: 5, at: "centre" }, { curve: 3, at: "centre" }] }] }] });
+    refused(t, { op: "params", set: { hole_ring: 70 } }, /^hole_ring moves Ellipse 1, which cannot follow a parameter$/);
+    t.free();
 }
 
 // An angle: its expression in degrees, stored in radians.
@@ -2547,22 +2579,6 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     t.free();
 }
 
-// A parameter changed outside the forge (another client, a script): the dimensions on it are
-// stale (`staleDimensions`), and `params` with `sketches` re-solves them, one commit.
-{
-    const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
-    assert.deepStrictEqual(staleDimensions(t.model), []);
-    t.raw({ op: "param", name: "hole_d", value: 26 });
-    assert.deepStrictEqual(staleDimensions(t.model), [{ sketch: 1, id: 3, label: "Sketch 1 › diameter 3", value: 22, now: 26 }]);
-    refused(t, { op: "params", sketches: [2] }, /^params: #2 is not a sketch$/);
-    const rev = t.revision();
-    t.run({ op: "params", sketches: [1] });
-    assert.strictEqual(t.revision(), rev + 1);
-    assert.ok(near(t.item(3).shape.r, 13));
-    assert.deepStrictEqual(staleDimensions(t.model), []);
-    t.free();
-}
-
 // Copy to plane keeps the records' expressions, remapped to the copy's curves: one parameter
 // change re-solves both sketches, in one commit.
 {
@@ -2571,7 +2587,8 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     const ks = t.item(4).constraints;
     assert.deepStrictEqual([ks[1].expr, ks[1].refs.map((r) => r.curve), ks[2].expr, ks[2].refs.map((r) => r.curve)], ["=plate_r", [5, 5], "=hole_d", [6]]);
     const rev = t.revision();
-    t.run({ op: "params", set: { hole_d: 18 } });
+    const { op } = t.run({ op: "params", set: { hole_d: 18 } });
+    assert.ok(paramOps(op), JSON.stringify(op.ops));
     assert.strictEqual(t.revision(), rev + 1);
     assert.deepStrictEqual([3, 6].map((n) => near(t.item(n).shape.r, 9)), [true, true]);
     t.free();
@@ -2610,7 +2627,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     const t = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
     t.run({ op: "duplicate", ids: [1], copies: [4, 5, 6] });
     assert.strictEqual(t.item(4).constraints[2].expr, "=hole_d");
-    t.run({ op: "params", set: { hole_d: 18 } });
+    assert.ok(paramOps(t.run({ op: "params", set: { hole_d: 18 } }).op));
     assert.deepStrictEqual([3, 6].map((n) => near(t.item(n).shape.r, 9)), [true, true]);
     t.free();
 }
@@ -2624,7 +2641,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     assert.strictEqual(holes.length, 6);
     assert.deepStrictEqual(t.item(1).constraints.filter((k) => k.expr !== undefined).map((k) => k.id), [3]);
     const rev = t.revision();
-    t.run({ op: "params", set: { hole_d: 18 } });
+    assert.ok(paramOps(t.run({ op: "params", set: { hole_d: 18 } }).op));
     assert.strictEqual(t.revision(), rev + 1);
     assert.deepStrictEqual(holes.map((n) => near(t.item(n).shape.r, 9)), holes.map(() => true), JSON.stringify(holes.map((n) => t.item(n).shape)));
     // The pattern's angle: linked to `step`, 60 -> 50 re-spaces the copies.
@@ -2644,7 +2661,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     const m = plateDoc({ hole_d: 22 }, { 3: "=hole_d" });
     m.run({ op: "add", id: 4, kind: "line", plane: 1, shape: { x0: 0, y0: -50, x1: 0, y1: 50 } });
     m.run({ op: "sketch_mirror", sketch: 1, ids: [3], line: 4, copies: [5] });
-    m.run({ op: "params", set: { hole_d: 18 } });
+    assert.ok(paramOps(m.run({ op: "params", set: { hole_d: 18 } }).op));
     assert.deepStrictEqual([3, 5].map((n) => near(m.item(n).shape.r, 9)), [true, true], JSON.stringify([3, 5].map((n) => m.item(n).shape)));
     m.free();
 }
@@ -2709,7 +2726,6 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     assert.strictEqual(t.item(1).constraints.find((k) => k.id === 3).expr, "=hole");
     assert.deepStrictEqual([t.item(11).exprs, t.node("i11_circle").r], [{ "dims.1": "=hole / 11" }, 2]);
     assert.deepStrictEqual(variants()[0].params, { hole: 30 });
-    assert.deepStrictEqual(staleDimensions(t.model), []);
     undoOnce(t);
     assert.deepStrictEqual([JSON.stringify(t.nodes()), docParams(t), JSON.stringify(variants())], [nodes0, params0, variants0]);
     t.model.refresh(wasm[K + "document_redo"](t.doc));

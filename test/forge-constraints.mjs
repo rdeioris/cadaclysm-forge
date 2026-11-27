@@ -11,7 +11,7 @@ import { placeSpot } from "../forge-constraints.js";
 import { stackMarks } from "../forge-constraints.js";
 import { retryRefused, revertRetried, isConflictRefusal } from "../forge-constraints.js";
 import { mergedEnds, remapMerged, remapExploded } from "../forge-constraints.js";
-import { dimensionValue, solveDimensions } from "../forge-constraints.js";
+import { dimensionValue } from "../forge-constraints.js";
 import { geometryOf } from "../forge-constraints.js";
 import { curveEntities, recordConstraint, sketchLists } from "../forge-constraints.js";
 import { Model, openDocument } from "../forge-model.js";
@@ -693,128 +693,6 @@ function stackLinear(anchors) {
     assert.ok(nearly(dimensionValue("angle", -180), Math.PI));
     assert.equal(dimensionValue("length", -3), -3);
     assert.equal(dimensionValue("diameter", 22), 22);
-}
-
-// solveDimensions: a sketch's dimensions set from values and solved, as a typed dimension is.
-{
-    // A kernel whose session calls are counted: every session made is freed.
-    const counting = () => {
-        const n = { made: 0, freed: 0 };
-        const k = new Proxy(w, {
-            get(t, key) {
-                const v = t[key];
-                if (key === "cadaclysm_blacksmith_sketch_new") return (...a) => { n.made++; return v(...a); };
-                if (key === "cadaclysm_blacksmith_sketch_free") return (...a) => { n.freed++; return v(...a); };
-                return v;
-            },
-        });
-        return { k, n };
-    };
-    const R = (id, kind, refs, value) => ({ id, kind, refs: refs.map(([c, at]) => ({ curve: c, at })), ...(value !== undefined ? { value } : {}) });
-    const plateCurves = () => [curve(2, "polygon", { cx: 0, cy: 0, r: 104, sides: 6, angle: 0 }), curve(3, "circle", { cx: 80, cy: 0, r: 11 })];
-    const plate = () => sketch([
-        R(1, "fix", [[2, "centre"]]),
-        R(2, "distance", [[2, "centre"], [2, "vertex:0"]], 104),
-        R(3, "diameter", [[3, "curve"]], 22),
-        R(4, "distance", [[2, "centre"], [3, "centre"]], 80),
-    ]);
-    // A 3-4-5 triangle: three lines, their ends coincident, lengths 4 / 3 / 5; held whole
-    // (`full`: line 3's start fixed, line 2 horizontal) or free to move and turn.
-    const triCurves = () => [
-        curve(2, "line", { x0: 0, y0: 0, x1: 4, y1: 0 }),
-        curve(3, "line", { x0: 4, y0: 0, x1: 4, y1: 3 }),
-        curve(4, "line", { x0: 4, y0: 3, x1: 0, y1: 0 }),
-    ];
-    const triangle = (full) => sketch([
-        R(1, "coincident", [[2, "end"], [3, "start"]]),
-        R(2, "coincident", [[3, "end"], [4, "start"]]),
-        R(3, "coincident", [[4, "end"], [2, "start"]]),
-        R(4, "length", [[2, "curve"]], 4),
-        R(5, "length", [[3, "curve"]], 3),
-        R(6, "length", [[4, "curve"]], 5),
-        ...(full ? [R(7, "fix", [[3, "start"]]), R(8, "horizontal", [[2, "start"], [2, "end"]])] : []),
-    ]);
-    const solve = (s, cs, changes) => {
-        const { k, n } = counting();
-        const got = solveDimensions(k, s, cs, new Map(Object.entries(changes).map(([id, v]) => [Number(id), v])));
-        assert.equal(n.freed, n.made, "every session made is freed");
-        return { got, n };
-    };
-    const len = (sh) => Math.hypot(sh.x1 - sh.x0, sh.y1 - sh.y0);
-    const withoutValues = (ks) => ks.map(({ value, ...rest }) => rest);
-
-    // The plate: the polygon's r and the hole's diameter, set in record order (sequential).
-    {
-        const s = plate();
-        const { got } = solve(s, plateCurves(), { 2: 120, 3: 30 });
-        assert.equal(got.error, undefined, JSON.stringify(got.error));
-        const shapes = new Map(got.shapes.map((x) => [x.id, x.shape]));
-        assert.ok(Math.abs(shapes.get(2).r - 120) < 1e-9, JSON.stringify(shapes.get(2)));
-        assert.ok(Math.abs(shapes.get(3).r - 15) < 1e-9, JSON.stringify(shapes.get(3)));
-        assert.deepEqual(got.constraints.map((k) => k.value), [undefined, 120, 30, 80]);
-        assert.deepEqual(withoutValues(got.constraints), withoutValues(s.constraints));
-        assert.deepEqual(s.constraints.map((k) => k.value), [undefined, 104, 22, 80], "the input is never touched");
-    }
-    // No change: the stored values again move nothing.
-    {
-        const { got } = solve(plate(), plateCurves(), { 2: 104, 3: 22 });
-        assert.deepEqual(got.shapes, []);
-    }
-    // A fully defined triangle scaled by 4: step by step it does not converge (16 > 3 + 5),
-    // so a session built at the new values takes it (the fallback).
-    {
-        const cs = triCurves();
-        const { got, n } = solve(triangle(true), cs, { 4: 16, 5: 12, 6: 20 });
-        assert.equal(got.error, undefined, JSON.stringify(got.error));
-        assert.equal(n.made, 2, "the sequential session, then the fallback's");
-        const shapes = new Map(cs.map((c) => [c.id, c.shape]));
-        for (const x of got.shapes) shapes.set(x.id, x.shape);
-        assert.deepEqual([2, 3, 4].map((id) => Math.abs(len(shapes.get(id)) - [16, 12, 20][id - 2]) < 1e-9), [true, true, true], JSON.stringify([...shapes]));
-        assert.ok(Math.hypot(shapes.get(2).x1 - shapes.get(3).x0, shapes.get(2).y1 - shapes.get(3).y0) < 1e-9, "coincident 1 still holds");
-        assert.deepEqual(got.constraints.slice(3, 6).map((k) => k.value), [16, 12, 20]);
-    }
-    // The same triangle free to move: no fallback (a session built afresh could land anywhere
-    // its freedom lets it), refused in so many words.
-    {
-        const { got, n } = solve(triangle(false), triCurves(), { 4: 16, 5: 12, 6: 20 });
-        assert.deepEqual(got.error, { id: 4, text: "the sketch can't get there step by step; add constraints to hold it" });
-        assert.equal(n.made, 1);
-    }
-    // Refused, not converging: the hypotenuse 10 on legs 4 and 3. The fallback is tried (the
-    // triangle is fully defined) and refuses too; the words are the step's, without the
-    // kernel's own numbers.
-    {
-        const { got, n } = solve(triangle(true), triCurves(), { 6: 10 });
-        assert.equal(got.error?.id, 6);
-        assert.match(got.error.text, /^the sketch does not solve near coincident 1, coincident 2$/);
-        assert.equal(n.made, 2);
-    }
-    // Refused, a value: no fallback.
-    {
-        const { got, n } = solve(plate(), plateCurves(), { 3: -5 });
-        assert.deepEqual(got.error, { id: 3, text: "a radius or a diameter must be positive" });
-        assert.equal(n.made, 1);
-    }
-    // Collapse: a line's length set to 1e-9 converges, and shrinks it to a point.
-    {
-        const cs = [curve(2, "line", { x0: 0, y0: 0, x1: 4, y1: 0 }), curve(3, "line", { x0: 0, y0: 5, x1: 4, y1: 5 })];
-        cs[0].name = "Line 2";
-        const { got } = solve(sketch([R(1, "fix", [[2, "start"]]), R(2, "length", [[2, "curve"]], 4)]), cs, { 2: 1e-9 });
-        assert.equal(got.error?.id, 2);
-        assert.match(got.error.text, /it would shrink Line 2 to a point/);
-    }
-    // A red record (refused at build: a second driving length on the same line) takes its new
-    // value unsolved; the others solve.
-    {
-        const cs = [curve(2, "line", { x0: 0, y0: 0, x1: 4, y1: 0 }), curve(3, "circle", { cx: 10, cy: 0, r: 2 })];
-        const s = sketch([R(1, "fix", [[2, "start"]]), R(2, "length", [[2, "curve"]], 4), R(3, "length", [[2, "curve"]], 6), R(4, "radius", [[3, "curve"]], 2)]);
-        const { got } = solve(s, cs, { 3: 7, 4: 3 });
-        assert.equal(got.error, undefined, JSON.stringify(got.error));
-        assert.deepEqual(got.constraints.map((k) => k.value), [undefined, 4, 7, 3]);
-        const shapes = new Map(got.shapes.map((x) => [x.id, x.shape]));
-        assert.equal(shapes.has(2), false, "the line keeps its length");
-        assert.ok(Math.abs(shapes.get(3).r - 3) < 1e-9);
-    }
 }
 
 // ---- one mapping: the session and the node ----

@@ -237,7 +237,7 @@ import { headId, helperId, itemOfId, isFacePlaneId, CURVE_KINDS, isBodyKind, isM
 import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
-import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, solveDimensions, dimensionValue, sketchLists, curveEntities, writeBack } from "./forge-constraints.js";
+import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, dimensionValue, sketchLists, curveEntities, writeBack, refusalOf } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
 
@@ -2112,19 +2112,18 @@ function setKey(d, c, key, value) {
     holder[Array.isArray(holder) ? Number(last) : last] = value;
 }
 
-/// `{ op: "params", set, values, sketches? }`: parameters set (`set`: name -> a literal, "=expression",
+/// `{ op: "params", set, values }`: parameters set (`set`: name -> a literal, "=expression",
 /// or null to remove it) and the page fields they move (`values`: `{ id, key, value?, expr?,
 /// instances? }`, each item's field `key` set to the number `value`, its `exprs[key]` to
 /// `expr` -- null takes it off -- where given; a pattern re-made with its instances, as `set`
 /// re-makes it, `instances` the ids a larger count takes), in one commit: the parameters set
 /// first, the items written, the removed parameters last. A row keyed `dim:<record id>` on a
 /// sketch sets that record's `expr` only (null takes it off): its value follows its
-/// expression. Then every sketch whose dimension expressions now give other values is
-/// re-solved and its moved curves written (`resolveSketches`), in the same commit; `sketches`
-/// (ids) narrows that to those sketches -- a `params` with only `sketches` re-solves what a
-/// change made outside the forge left stale (`staleDimensions`). Refused where a removed
-/// parameter is still named by an item's `exprs` or a dimension's `expr`, naming the items by
-/// their page names, then the dimensions.
+/// expression. No curve and no record value is written for a parameter: the sketch nodes
+/// re-solve in the document, and the forge reads them back (`solvedOf`); the sketches a
+/// change reaches are checked (`checkSketches`). Refused where a removed parameter is still
+/// named by an item's `exprs`, naming the items by their page names; a dimension still naming
+/// one is refused by the kernel's validate, in its words.
 function writeParams(d, cmd) {
     const set = orElse(get(cmd, "set"), {});
     if (!isMap(set)) fail("params: `set` is not a map of parameters");
@@ -2133,15 +2132,6 @@ function writeParams(d, cmd) {
     const before = d.params();
     const rename = get(cmd, "rename");
     if (rename !== undefined) renameParam(d, rename, set);
-    let pick = null;
-    if (get(cmd, "sketches") !== undefined) {
-        if (!Array.isArray(cmd.sketches)) fail("params: `sketches` is not a list");
-        pick = new Set(cmd.sketches.map((v) => {
-            const n = idOf(v);
-            if (n === undefined || !isSketch(d.item(n))) fail(`params: #${n ?? v} is not a sketch`);
-            return n;
-        }));
-    }
     knownNames(d, "params", [...Object.values(set), ...rows.map((row) => get(row, "expr"))], set);
     for (const [name, v] of Object.entries(set)) if (v !== null) d.param(name, kept(v));
     for (const row of rows) {
@@ -2168,10 +2158,6 @@ function writeParams(d, cmd) {
     for (const name of gone) {
         const items = d.model.items().map((it) => it.id).filter((n) => d.item(n)).map((n) => readItem(d, n));
         const users = new Set(items.filter((c) => isMap(c.exprs) && Object.values(c.exprs).some((e) => typeof e === "string" && references(e).includes(name))).map((c) => nameText(c.name)));
-        for (const c of items) {
-            if (!Array.isArray(c.constraints)) continue;
-            for (const k of c.constraints) if (isMap(k) && typeof k.expr === "string" && references(k.expr).includes(name)) users.add(dimLabel(c, k));
-        }
         if (users.size) fail(`${name} is used by ${[...users].join(", ")}`);
     }
     const next = d.params(Object.fromEntries(Object.entries(set).map(([name, v]) => [name, v === null ? null : kept(v)])));
@@ -2187,7 +2173,7 @@ function writeParams(d, cmd) {
             }
         }
     }
-    resolveSketches(d, next, pick);
+    checkSketches(d, before, next);
     for (const name of gone) d.param(name, null);
 }
 
@@ -2226,7 +2212,8 @@ function renameParam(d, rename, set) {
 }
 
 /// A `params` row `dim:<id>` on sketch `n` (its fields `c`): record `id`'s `expr` set, or
-/// taken off by a null; a `value` is refused (the command evaluates and solves).
+/// taken off by a null; a `value` is refused (it follows the expression). The row writes the
+/// record; the sketch's node follows it (`writeSketchNodes`).
 function writeDimensionRow(d, n, c, id, row) {
     if (!isSketch(d.item(n))) fail(`params: #${n} is not a sketch`);
     if (get(row, "value") !== undefined) fail("params: a dimension's value follows its expression");
@@ -2248,46 +2235,93 @@ function dimensionLinks(d, pick) {
     const out = [];
     for (const it of d.model.items()) {
         if (it.of !== undefined || !isSketch(it) || !d.item(it.id) || (pick && !pick.has(it.id))) continue;
-        const c = readItem(d, it.id, { raw: true });   // the stored values: what a re-solve compares
+        const c = readItem(d, it.id);
         if (!Array.isArray(c.constraints)) continue;
         for (const k of c.constraints) if (isMap(k) && typeof k.expr === "string" && DIMENSIONS.has(k.kind) && k.driving !== false) out.push({ c, k });
     }
     return out;
 }
 
-/// The dimension expressions evaluated on the document with the parameters `params` (what
-/// differs from the document's laid over them: `document_eval`), and each sketch where one now gives another value set and solved
-/// (`solveDimensions`): its moved curves and its records written. An expression that does
-/// not evaluate refuses with "<label>: <error>"; a sketch that does not solve with
-/// "<label> = <value as shown>: <why>".
-function resolveSketches(d, params, pick) {
-    const links = dimensionLinks(d, pick);
-    if (!links.length) return;
+/// The names the expressions `texts` read, through the parameters of `params` (`{ name:
+/// literal or "=expr" }`) they read, however deep.
+function namesRead(texts, params) {
+    const out = new Set(), todo = [...texts];
+    while (todo.length) {
+        const t = todo.pop();
+        if (typeof t !== "string" || !t.startsWith("=")) continue;
+        for (const name of references(t)) {
+            if (out.has(name)) continue;
+            out.add(name);
+            if (Object.hasOwn(params, name)) todo.push(params[name]);
+        }
+    }
+    return out;
+}
+
+/// The extent of the curves `curves` (the larger side of the box of their sketch entities).
+function extentOf(kernel, curves) {
+    let lo = [Infinity, Infinity], hi = [-Infinity, -Infinity];
+    const grow = (x, y, r = 0) => { lo = [Math.min(lo[0], x - r), Math.min(lo[1], y - r)]; hi = [Math.max(hi[0], x + r), Math.max(hi[1], y + r)]; };
+    for (const c of curves) {
+        let got;
+        try {
+            got = curveEntities(kernel, c);
+        } catch {
+            continue;
+        }
+        const at = new Map(got.entities.filter((e) => e.point).map((e) => [e.id, e.point]));
+        for (const e of got.entities) {
+            if (e.point) grow(...e.point);
+            else if (e.circle) grow(...at.get(e.circle[0]), e.circle[1]);
+        }
+    }
+    return Number.isFinite(lo[0]) ? Math.max(hi[0] - lo[0], hi[1] - lo[1]) : 0;
+}
+
+/// The parameter check of a `params` command (parameters `before` -> `next`): each sketch
+/// whose node's expressions read a parameter the command changes is built at both
+/// (`solvedOf`). The session at the new values must apply exactly the records the one at the
+/// old values applied, else refused naming the first record that differs ("Sketch 1 ›
+/// diameter 3 = -4: a radius or a diameter must be positive"); no plain curve on it may move
+/// beyond 1e-9 of the sketch's extent ("plate_r moves Ellipse 1, which cannot follow a
+/// parameter"); and its head joins `d.sketchesWritten`, so the guard probes its node too. A
+/// sketch reading a parameter the command removes is the kernel's validate's to refuse. An
+/// expression that does not evaluate is refused "<label>: <error>".
+function checkSketches(d, before, next) {
+    const changed = [...new Set([...Object.keys(before), ...Object.keys(next)])].filter((name) => JSON.stringify(before[name]) !== JSON.stringify(next[name]));
+    if (!changed.length) return;
     const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
-    const got = evalAll(d.kernel, d.doc, links.map((l) => l.k.expr), overridesFor(now, params));
-    const changes = new Map();   // sketch id -> { c, values: record id -> stored value }
-    links.forEach(({ c, k }, i) => {
-        if (got[i].error !== undefined) fail(`${dimLabel(c, k)}: ${got[i].error}`);
-        const v = dimensionValue(k.kind, got[i].value), was = num(k.value);
-        if (was !== undefined && Math.abs(v - was) <= 1e-12 * Math.max(1, Math.abs(was))) return;
-        if (!changes.has(c.id)) changes.set(c.id, { c, values: new Map() });
-        changes.get(c.id).values.set(k.id, v);
-    });
-    for (const { c, values } of changes.values()) {
-        const curves = d.model.items().filter((it) => it.of === undefined && isCurve(it) && d.item(it.id)).map((it) => readItem(d, it.id, { raw: true })).filter((x) => x.plane === c.id && isCurveKind(x.kind));
-        const out = solveDimensions(d.kernel, c, curves, values);
-        if (out.error) {
-            const k = c.constraints.find((x) => isMap(x) && x.id === out.error.id) ?? { kind: "constraint", id: out.error.id };
-            const v = values.get(k.id) ?? num(k.value) ?? NaN;
-            fail(`${dimLabel(c, k)} = ${Math.round((k.kind === "angle" ? v * 180 / Math.PI : v) * 1000) / 1000}: ${out.error.text}`);
+    for (const it of d.model.items()) {
+        if (it.of !== undefined || !isSketch(it) || !d.item(it.id)) continue;
+        const s = it.id, head = d.node(headId(s));
+        if (head?.kind !== "sketch" || !holdsExpr(head)) continue;
+        const c = readItem(d, s, { raw: true });
+        const links = (Array.isArray(c.constraints) ? c.constraints : []).filter(isLink);
+        const reads = namesRead(links.map((k) => k.expr), { ...before, ...next });
+        const hit = changed.filter((name) => reads.has(name));
+        if (!hit.length || hit.some((name) => !Object.hasOwn(next, name))) continue;
+        const got = evalAll(d.kernel, d.doc, links.map((k) => k.expr), overridesFor(now, next));
+        links.forEach((k, i) => { if (got[i].error !== undefined) fail(`${dimLabel(c, k)}: ${got[i].error}`); });
+        const was = solvedOf(d, s, before), is = solvedOf(d, s, next);
+        if (!was || !is) continue;
+        const shown = new Map(links.map((k, i) => [k.id, Math.round(got[i].value * 1000) / 1000]));
+        const k = is.records.find((x) => was.applied.includes(x.id) !== is.applied.includes(x.id));
+        if (k) {
+            const text = is.refused.find((r) => r.id === k.id)?.text ?? "the sketch does not solve";
+            fail(`${dimLabel(c, k)}${shown.has(k.id) ? ` = ${shown.get(k.id)}` : ""}: ${text}`);
         }
-        for (const { id, shape } of out.shapes) {
-            const x = readItem(d, id, { raw: true });
-            x.shape = shape;
-            dropAirfoil(x, { shape });
-            writeItem(d, id, x);
+        const tol = 1e-9 * Math.max(1, extentOf(d.kernel, is.curves));
+        for (const x of is.curves) {
+            if (isSwitched(d.node(headId(x.id)))) continue;
+            const a = curveEntities(d.kernel, { ...x, shape: was.shapes.get(x.id) ?? x.shape }).entities;
+            const b = curveEntities(d.kernel, { ...x, shape: is.shapes.get(x.id) ?? x.shape }).entities;
+            const moved = a.some((e, i) => e.point && Math.hypot(e.point[0] - b[i].point[0], e.point[1] - b[i].point[1]) > tol);
+            if (moved) fail(`${hit[0]} moves ${curveName(x)}, which cannot follow a parameter`);
         }
-        writeItem(d, c.id, { ...c, constraints: out.constraints });
+        d.sketchesWritten ??= new Set();
+        d.sketchLists ??= new Map();
+        d.sketchesWritten.add(headId(s));
+        d.sketchLists.set(s, { lists: is.lists, curves: is.curves, records: is.records });
     }
 }
 
@@ -2501,27 +2535,27 @@ const standInType = (c) => (c.kind === "sketch" ? "sketch" : c.kind === "pattern
 /// when the model's revision moves (`Model.refresh`).
 const SOLVED = new WeakMap();
 
-/// What sketch `s`'s node solves, as the forge reads it back: where the node's `constraints`
-/// hold an "=" value, each record with an expression at its value (`dimensionValue` of
-/// `evalAll`, the draft's parameters laid over the document's: `overridesFor`), and the shapes
-/// `writeBack` gives from `buildModel` of the sketch at those values over its curves read raw
-/// -- the same records in the same order from the same start as the node, so the node's solve.
-/// `{ values: record id -> value, shapes: curve id -> shape }`, or null: no expression, or one
-/// that does not evaluate (another client's `=ghost`), or a session that cannot be built --
-/// the raw shapes and stored values stand. One session per sketch per change (`SOLVED`), freed
-/// at once.
-function solvedOf(d, s) {
+/// What sketch `s`'s node solves at the parameters `params` (the draft's when not given), as
+/// the forge reads it back: where the node's `constraints` hold an "=" value, each record
+/// with an expression at its value (`dimensionValue` of `evalAll`, `params` laid over the
+/// document's: `overridesFor`), and the shapes `writeBack` gives from `buildModel` of the
+/// sketch at those values over its curves read raw -- the same records in the same order from
+/// the same start as the node, so the node's solve. `{ values: record id -> value, shapes:
+/// curve id -> shape, applied: [record id], refused: [{ id, text }], lists, curves, records }`,
+/// or null: no expression, or one that does not evaluate (another client's `=ghost`), or a
+/// session that cannot be built -- the raw shapes and stored values stand. One session per
+/// sketch per change (`SOLVED`), freed at once.
+function solvedOf(d, s, params = undefined) {
     const head = d.node(headId(s));
-    if (head?.kind !== "sketch" || !Array.isArray(head.constraints)) return null;
-    if (!head.constraints.some((k) => isMap(k) && typeof k.value === "string" && k.value.startsWith("="))) return null;
+    if (head?.kind !== "sketch" || !holdsExpr(head)) return null;
     const sketch = readItem(d, s, { raw: true });
     const records = (Array.isArray(sketch.constraints) ? sketch.constraints : []).filter(isMap);
-    const links = records.filter((k) => typeof k.expr === "string" && DIMENSIONS.has(k.kind) && k.driving !== false);
+    const links = records.filter(isLink);
     if (!links.length) return null;
     let got;
     try {
         const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
-        got = evalAll(d.kernel, d.doc, links.map((k) => k.expr), overridesFor(now, d.params()));
+        got = evalAll(d.kernel, d.doc, links.map((k) => k.expr), overridesFor(now, params ?? d.params()));
     } catch {
         return null;
     }
@@ -2537,7 +2571,13 @@ function solvedOf(d, s) {
         const at = records.map((k) => (values.has(k.id) ? { ...k, value: values.get(k.id) } : k));
         const m = buildModel(d.kernel, { ...sketch, constraints: at }, curves);
         try {
-            out = { values, shapes: new Map(writeBack(d.kernel, m, new Map(curves.map((c) => [c.id, c]))).map((x) => [x.id, x.shape])) };
+            out = {
+                values, curves, records: at,
+                shapes: new Map(writeBack(d.kernel, m, new Map(curves.map((c) => [c.id, c]))).map((x) => [x.id, x.shape])),
+                applied: m.applied.filter((id) => m.kernelOf.has(id)),
+                refused: m.refused.filter((r) => r.id !== null).map((r) => ({ id: r.id, text: r.collapse ? String(r.error).replace(/^constraint \d+: /, "") : refusalOf(m, at, r.error) })),
+                lists: sketchLists(m, curves, at),
+            };
         } finally {
             freeModel(d.kernel, m);
         }
@@ -2547,6 +2587,10 @@ function solvedOf(d, s) {
     cache.map.set(key, out);
     return out;
 }
+/// Whether a sketch node's `constraints` hold an "=" value.
+const holdsExpr = (head) => Array.isArray(head.constraints) && head.constraints.some((k) => isMap(k) && typeof k.value === "string" && k.value.startsWith("="));
+/// A record whose expression gives its value: a driving dimension with an `expr`.
+const isLink = (k) => isMap(k) && typeof k.expr === "string" && DIMENSIONS.has(k.kind) && k.driving !== false;
 
 /// Item `c` (read off head `head`) as the sketch node solves it (`solvedOf`): a sketch's
 /// records at their values, a switched curve at its solved shape. Plain curves are never
