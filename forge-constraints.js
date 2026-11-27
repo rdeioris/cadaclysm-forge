@@ -201,6 +201,46 @@ export function recordConstraint(k, spotId) {
     return out;
 }
 
+// The node's lists for built session `model` of `curves`: every entity of every curve the
+// session holds (positions from the curves' shapes, as `curveEntities` described them for the
+// build), each curve entity `"construction": true` (the node makes no profiles: a forge sketch
+// branches, and its loops are its own nodes); the internal constraints curve by curve, then
+// the records the session applied, in record order (an angle literal in degrees, an
+// expression as its text, `driving` only where false). `from[i]` says where constraint `i`
+// came from: { curve } or { record }. Throws where the records the session applied are not
+// the ones it holds.
+//   -> { entities, constraints, from }
+export function sketchLists(model, curves, records) {
+    const entities = [], constraints = [], from = [];
+    const fields = (kind, refs) => Object.fromEntries(FIELDS[kind].map((f, i) => [f, refs[i]]));
+    const held = curves.filter((c) => model.described.has(c.id));
+    for (const c of held) {
+        for (const e of model.described.get(c.id).entities) entities.push(e.point || e.construction ? { ...e } : { ...e, construction: true });
+    }
+    for (const c of held) {
+        for (const k of model.described.get(c.id).internal) {
+            constraints.push({ kind: k.kind, ...fields(k.kind, k.refs) });
+            from.push({ curve: c.id });
+        }
+    }
+    const applied = new Set(model.applied.filter((id) => model.kernelOf.has(id)));
+    if (applied.size !== model.kernelOf.size) throw new Error(`sketch ${model.sketchId}: the session holds records it did not apply`);
+    const spotId = (curve, at) => model.described.get(curve)?.spots[at];
+    for (const k of records) {
+        if (!applied.has(k.id)) continue;
+        const r = recordConstraint(k, spotId);
+        if (r.stale || r.error) throw new Error(`sketch ${model.sketchId}: ${r.error}`);
+        const out = { kind: r.kind, ...fields(r.kind, r.refs) };
+        if (r.value !== undefined) out.value = r.kind === "angle" && typeof r.value === "number" ? r.value * 180 / Math.PI : r.value;
+        if (r.driving === false) out.driving = false;
+        if (r.sense) out.sense = r.sense;
+        if (r.end) out.end = r.end;
+        constraints.push(out);
+        from.push({ record: k.id });
+    }
+    return { entities, constraints, from };
+}
+
 // One curve into the session: its spots (`at` -> kernel id), every kernel id it made,
 // whether it was added reversed, and its internal constraints. Throws a message on a
 // shape the kernel cannot hold, having taken out whatever of it was already made (its

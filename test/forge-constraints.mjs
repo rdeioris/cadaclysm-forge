@@ -13,7 +13,7 @@ import { retryRefused, revertRetried, isConflictRefusal } from "../forge-constra
 import { mergedEnds, remapMerged, remapExploded } from "../forge-constraints.js";
 import { dimensionValue, solveDimensions } from "../forge-constraints.js";
 import { geometryOf } from "../forge-constraints.js";
-import { curveEntities, recordConstraint } from "../forge-constraints.js";
+import { curveEntities, recordConstraint, sketchLists } from "../forge-constraints.js";
 import { Model, openDocument } from "../forge-model.js";
 import { pageItems } from "../forge-commands.js";
 
@@ -975,5 +975,172 @@ function stackLinear(anchors) {
     assert.ok(Object.keys(before).length >= 2, "sessions recorded");
     assert.deepEqual(Object.keys(now), Object.keys(before));
     for (const [name, s] of Object.entries(before)) assert.deepEqual(now[name], s, `the session of ${name}`);
+}
+
+// ---- the node's lists ----
+
+// `lists` loaded by the kernel's sketch JSON reader (`"=` values replaced by `values`, as the
+// readback evaluates them) beside built session `m`: the same constraints in the same order
+// (kind, refs through the lists' ids, value -- an angle within 4 ulps), and every point where
+// the session has it, bit for bit. The loaded handle is freed.
+function sameAsKernel(m, lists, values = {}, what = "") {
+    const constraints = lists.constraints.map((k) => (typeof k.value === "string" ? { ...k, value: values[k.value] } : k));
+    const h = w.cadaclysm_blacksmith_sketch_from_json(JSON.stringify({ entities: lists.entities, constraints }));
+    try {
+        const loaded = Array.from(w.cadaclysm_blacksmith_sketch_entities(h));
+        assert.equal(loaded.length, lists.entities.length, `${what}: every entity loads`);
+        const idOf = new Map(loaded.map((kid, i) => [kid, lists.entities[i].id]));
+        const mine = [...m.internal, ...lists.from.slice(m.internal.length).map((f) => m.kernelOf.get(f.record))];
+        const theirs = Array.from(w.cadaclysm_blacksmith_sketch_constraints(h));
+        assert.equal(theirs.length, mine.length, `${what}: constraint count`);
+        const ulps = (a, b) => Math.abs(a - b) / (Number.EPSILON * Math.max(Math.abs(a), Math.abs(b), Number.MIN_VALUE));
+        theirs.forEach((kid, i) => {
+            const kind = KINDS[w.cadaclysm_blacksmith_sketch_constraint_kind(h, kid)];
+            assert.equal(kind, KINDS[w.cadaclysm_blacksmith_sketch_constraint_kind(m.h, mine[i])], `${what}: constraint ${i}'s kind`);
+            assert.deepEqual(Array.from(w.cadaclysm_blacksmith_sketch_constraint_refs(h, kid)).map((r) => idOf.get(r)),
+                Array.from(w.cadaclysm_blacksmith_sketch_constraint_refs(m.h, mine[i])).map((r) => m.entityId.get(r)), `${what}: ${kind}'s refs`);
+            if (DIMENSIONS.has(kind)) {
+                const a = w.cadaclysm_blacksmith_sketch_constraint_value(h, kid), b = w.cadaclysm_blacksmith_sketch_constraint_value(m.h, mine[i]);
+                if (kind === "angle") assert.ok(ulps(a, b) <= 4, `${what}: angle ${a} for ${b}`);
+                else assert.equal(a, b, `${what}: ${kind}'s value`);
+            }
+            assert.equal(w.cadaclysm_blacksmith_sketch_constraint_driving(h, kid), w.cadaclysm_blacksmith_sketch_constraint_driving(m.h, mine[i]), `${what}: ${kind}'s driving`);
+        });
+        lists.entities.forEach((e, i) => {
+            if (!e.point) return;
+            const kid = [...m.entityId].find(([, id]) => id === e.id)[0];
+            assert.deepEqual(Array.from(w.cadaclysm_blacksmith_sketch_point(h, loaded[i])), Array.from(w.cadaclysm_blacksmith_sketch_point(m.h, kid)), `${what}: ${e.id}`);
+        });
+    } finally {
+        w.cadaclysm_blacksmith_sketch_free(h);
+    }
+}
+
+// Every constraint kind, one record each on a small set of curves: the session applies it and
+// the kernel's reader makes the same sketch of the lists.
+{
+    const cs = [
+        curve(2, "line", { x0: 0, y0: 0, x1: 10, y1: 0 }),
+        curve(3, "line", { x0: 0, y0: 5, x1: 10, y1: 6 }),
+        curve(4, "circle", { cx: 20, cy: 0, r: 3 }),
+        curve(5, "circle", { cx: 30, cy: 0, r: 2 }),
+        curve(6, "arc", { x0: 40, y0: 0, xm: 43, ym: 3, x1: 40, y1: 6 }),
+        curve(7, "nurbs", { points: [[50, 0], [55, 5], [60, 0], [65, 5]], weights: null, degree: 3, closed: false }),
+        curve(8, "polyline", { points: [[70, 0], [75, 3], [80, 0]], closed: false }),
+        curve(9, "line", { x0: 65, y0: 5, x1: 75, y1: 10 }),
+    ];
+    const at = (s) => { const [c, ...rest] = s.split(":"); return { curve: Number(c), at: rest.join(":") }; };
+    const rows = {
+        coincident: [["2:end", "3:end"]], point_on_line: [["8:vertex:1", "2:curve"]], point_on_circle: [["8:vertex:1", "4:curve"]],
+        horizontal: [["3:start", "3:end"]], vertical: [["2:start", "3:start"]], parallel: [["2:curve", "3:curve"]],
+        perpendicular: [["2:curve", "3:curve"]], collinear: [["2:curve", "3:curve"]], tangent: [["2:curve", "4:curve"]],
+        tangent_at_end: [["7:curve", "9:curve"], undefined, { end: "end" }], concentric: [["4:curve", "5:curve"]],
+        equal_length: [["2:curve", "3:curve"]], equal_radius: [["4:curve", "5:curve"]], midpoint: [["8:vertex:1", "2:curve"]],
+        symmetric: [["3:start", "3:end", "2:curve"]], fix: [["2:start"]], distance: [["2:start", "2:end"], 10],
+        point_line_distance: [["8:vertex:1", "2:curve"], 3, { sense: "positive" }], line_distance: [["2:curve", "3:curve"], 5],
+        circle_line_distance: [["4:curve", "2:curve"], 1], circle_distance: [["4:curve", "5:curve"], 5],
+        horizontal_distance: [["2:start", "2:end"], 10], vertical_distance: [["2:start", "3:start"], 5], length: [["2:curve"], 10],
+        angle: [["2:curve", "3:curve"], Math.PI / 30], radius: [["4:curve"], 3], diameter: [["4:curve"], 6],
+        smooth: [["7:curve", "9:curve"], undefined, undefined, [["coincident", ["7:end", "9:start"]]]], translated: [["8:vertex:0", "8:vertex:2", "2:start", "2:end"]],
+        rotated: [["2:end", "3:start", "2:start", "2:end", "3:start"]],
+    };
+    assert.deepEqual(Object.keys(rows).sort(), KINDS.slice().sort(), "a row for every kind");
+    for (const kind of KINDS) {
+        // a kind that needs another first (smooth: two curves joined at an end) has it as record 1
+        const [refs, value, more, first = []] = rows[kind];
+        const before = first.map(([kind, refs], i) => ({ id: i + 1, kind, refs: refs.map(at), driving: true }));
+        const k = { id: before.length + 1, kind, refs: refs.map(at), driving: true, ...(value === undefined ? {} : { value }), ...(more ?? {}) };
+        const records = [...before, k];
+        const m = buildModel(w, sketch(records), cs);
+        try {
+            assert.deepEqual([m.refused, m.stale, records.every((r) => m.kernelOf.has(r.id))], [[], [], true], `${kind}: applied`);
+            const lists = sketchLists(m, cs, records);
+            assert.deepEqual(lists.from.slice(-records.length), records.map((r) => ({ record: r.id })), kind);
+            sameAsKernel(m, lists, {}, kind);
+        } finally {
+            freeModel(w, m);
+        }
+    }
+    // how a record is written: an angle in degrees, `driving: false`, `sense` off auto, `end`
+    const m = buildModel(w, sketch([]), cs);
+    const one = (k) => { m.applied.push(k.id); m.kernelOf.set(k.id, -1); const l = sketchLists(m, cs, [k]).constraints.at(-1); m.kernelOf.delete(k.id); m.applied.pop(); return l; };
+    const ang = one({ id: 1, kind: "angle", refs: [at("2:curve"), at("3:curve")], value: Math.PI / 6, driving: true });
+    assert.ok(Math.abs(ang.value - 30) <= 4 * Number.EPSILON * 30, String(ang.value));
+    assert.deepEqual(one({ id: 1, kind: "distance", refs: [at("2:start"), at("2:end")], value: 4, driving: false }), { kind: "distance", a: "2:start", b: "2:end", value: 4, driving: false });
+    assert.deepEqual(one({ id: 1, kind: "distance", refs: [at("2:start"), at("2:end")], value: 4, expr: "=a + 1", driving: true }), { kind: "distance", a: "2:start", b: "2:end", value: "=a + 1" });
+    assert.deepEqual(one({ id: 1, kind: "tangent", refs: [at("2:curve"), at("4:curve")], sense: "auto", driving: true }), { kind: "tangent", a: "2:curve", b: "4:curve" });
+    assert.deepEqual(one({ id: 1, kind: "tangent", refs: [at("2:curve"), at("4:curve")], sense: "negative", driving: true }), { kind: "tangent", a: "2:curve", b: "4:curve", sense: "negative" });
+    assert.deepEqual(one({ id: 1, kind: "tangent_at_end", refs: [at("7:curve"), at("9:curve")], driving: true }), { kind: "tangent_at_end", curve: "7:curve", other: "9:curve", end: "start" });
+    freeModel(w, m);
+}
+
+// What is left out: a red record (a length against a distance on the same line), a stale one
+// (a gone spot) and a collapsed one (a second line shrunk to a point) are not in the
+// constraints; `from` names the rest.
+{
+    const cs = [curve(2, "line", { x0: 0, y0: 0, x1: 30, y1: 0 }), { ...curve(3, "line", { x0: 0, y0: 5, x1: 30, y1: 5 }), name: "Line 2" }];
+    const R = (id, kind, refs, value) => ({ id, kind, refs: refs.map(([c, at]) => ({ curve: c, at })), ...(value === undefined ? {} : { value }), driving: true });
+    const records = [R(1, "fix", [[2, "start"]]), R(2, "distance", [[2, "start"], [2, "end"]], 30), R(3, "length", [[2, "curve"]], 12),
+        R(4, "fix", [[5, "start"]]), R(5, "horizontal", [[2, "start"], [2, "end"]]), R(6, "length", [[3, "curve"]], 1e-9)];
+    const m = buildModel(w, sketch(records), cs);
+    try {
+        assert.deepEqual(m.refused.map((r) => [r.id, !!r.collapse]), [[3, false], [6, true]]);
+        assert.deepEqual(m.stale, [4]);
+        const lists = sketchLists(m, cs, records);
+        assert.deepEqual(lists.from, [{ record: 1 }, { record: 2 }, { record: 5 }]);
+        assert.deepEqual(lists.constraints.map((k) => k.kind), ["fix", "distance", "horizontal"]);
+        sameAsKernel(m, lists, {}, "left out");
+    } finally {
+        freeModel(w, m);
+    }
+}
+
+// The plate's lists, pinned: its polygon and hole, `distance 2` as `=plate_r`.
+{
+    const cs = [curve(2, "polygon", { cx: 0, cy: 0, r: 104, sides: 6, angle: 0 }), curve(3, "circle", { cx: 80, cy: 0, r: 11 })];
+    const records = [
+        { id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] },
+        { id: 2, kind: "distance", refs: [{ curve: 2, at: "centre" }, { curve: 2, at: "vertex:0" }], value: 104, driving: true, expr: "=plate_r" },
+        { id: 3, kind: "diameter", refs: [{ curve: 3, at: "curve" }], value: 22, driving: true },
+        { id: 4, kind: "distance", refs: [{ curve: 2, at: "centre" }, { curve: 3, at: "centre" }], value: 80, driving: true },
+    ];
+    const m = buildModel(w, sketch(records), cs);
+    try {
+        const lists = sketchLists(m, cs, records);
+        const six = [0, 1, 2, 3, 4, 5];
+        assert.deepEqual(lists.entities.map((e) => [e.id, e.construction === true]), [
+            ["2:centre", false], ["2:ring", true], ...six.map((i) => [`2:vertex:${i}`, false]), ...six.map((i) => [`2:side:${i}`, true]),
+            ["3:centre", false], ["3:curve", true]]);
+        assert.deepEqual(lists.constraints.map((k) => k.kind), [...six.map(() => "point_on_circle"), ...six.slice(1).map(() => "equal_length"), "fix", "distance", "diameter", "distance"]);
+        assert.deepEqual(lists.constraints.slice(11), [
+            { kind: "fix", entity: "2:centre" },
+            { kind: "distance", a: "2:centre", b: "2:vertex:0", value: "=plate_r" },
+            { kind: "diameter", circle: "3:curve", value: 22 },
+            { kind: "distance", a: "2:centre", b: "3:centre", value: 80 }]);
+        assert.deepEqual(lists.from, [...Array(11).fill({ curve: 2 }), { record: 1 }, { record: 2 }, { record: 3 }, { record: 4 }]);
+        sameAsKernel(m, lists, { "=plate_r": 104 }, "plate");
+    } finally {
+        freeModel(w, m);
+    }
+}
+
+// Branches load: three lines at one point, constrained, load and solve, and the sketch makes
+// no profiles (its curve entities are construction).
+{
+    const cs = [curve(2, "line", { x0: 0, y0: 0, x1: 10, y1: 0 }), curve(3, "line", { x0: 0, y0: 0, x1: 0, y1: 10 }), curve(4, "line", { x0: 0, y0: 0, x1: -7, y1: -7 })];
+    const R = (id, kind, refs, value) => ({ id, kind, refs: refs.map(([c, at]) => ({ curve: c, at })), ...(value === undefined ? {} : { value }), driving: true });
+    const records = [R(1, "coincident", [[2, "start"], [3, "start"]]), R(2, "coincident", [[2, "start"], [4, "start"]]), R(3, "fix", [[2, "start"]]), R(4, "length", [[2, "curve"]], 12)];
+    const m = buildModel(w, sketch(records), cs);
+    try {
+        const lists = sketchLists(m, cs, records);
+        const h = w.cadaclysm_blacksmith_sketch_from_json(JSON.stringify({ entities: lists.entities, constraints: lists.constraints }));
+        const list = w.cadaclysm_blacksmith_sketch_profiles(h, 1e-6);
+        assert.equal(w.cadaclysm_blacksmith_profile_list_count(list), 0, "no profiles");
+        w.cadaclysm_blacksmith_profile_list_free(list);
+        w.cadaclysm_blacksmith_sketch_free(h);
+        sameAsKernel(m, lists, {}, "branches");
+    } finally {
+        freeModel(w, m);
+    }
 }
 console.log("forge-constraints.mjs: ok");
