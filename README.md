@@ -70,9 +70,13 @@ instances with its count, in one commit and one undo; a rename rewrites every ex
 that names it; a delete is refused while anything uses it, with *replace with its value*.
 The expressions are the document's own (`=...` in the node fields, `pi` among its words),
 so the file stays parametric for every reader. A sketch's driving dimension takes an
-expression the same way, in the dialog or over its label (`ƒx ⌀22`); a change in the panel
-re-solves every sketch it reaches and moves what is built on it, in the same commit. A driven
-dimension reports the geometry and takes none.
+expression the same way, in the dialog or over its label (`ƒx ⌀22`). A sketch's dimensions
+live in the document: its node holds the sketch's points and constraints, and the document
+solves it. A parameter changed anywhere -- in the panel, or by another program on the saved
+file -- moves the sketch and what is built on it, and there is nothing to recompute. A driven
+dimension reports the geometry and takes none. A file from an older forge, whose sketches hold
+their dimensions only for the forge, is upgraded once when it opens: one commit, *Upgrade
+sketches* on the timeline, which one undo takes back.
 
 A field can follow geometry. While a field has focus, Alt-click a body to follow it
 (`Top plate.min.z`): a list under the pointer offers the body's max and min along each axis
@@ -85,9 +89,8 @@ deleted: the forge names the fields that follow it, with *replace with its value
 Not yet: a body's X, Y or Z expression is written against its sketch plane's position when
 it is typed, so moving that plane later leaves the body where the plane takes it until the
 parameter changes again; curve coordinates take numbers (a dimension holds an expression); a
-sketch dimension cannot follow a body; and a parameter changed outside the forge leaves
-sketch dimensions where they were last solved -- the forge then shows a notice naming them,
-whose *recompute* re-solves them in one commit.
+sketch dimension cannot follow a body; and an ellipse, a closed spline and a polycurve cannot
+follow a parameter: a change that would move one is refused, naming it.
 
 ## Architecture
 
@@ -318,6 +321,10 @@ npm test
   command's nodes and the picks. `golden.mjs` replays the recorded sequences in
   `test/fixtures/golden/` and checks every step's items and bodies.
 - `forge-constraints.mjs` tests the sketch solver layer on a real wasm sketch session.
+- `private-models.mjs` runs the sketch checks of `sketch-checks.mjs` (every sketch upgraded,
+  evaluated and drawn as its plain curves; one large parameter change against ten small
+  steps) over the documents in the folder `FORGE_PRIVATE_MODELS` names, and prints counts
+  only. Without the variable it skips.
 - `forge-exprs.mjs` tests the expression fields' text (numbers, expressions, `name = value`,
   references, renames, names refused, references to bodies shown by name), checks the words
   it knows against the kernel's, and renames every recorded expression both ways, its own
