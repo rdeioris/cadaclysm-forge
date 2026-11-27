@@ -28,6 +28,7 @@
 //     node test/browser.mjs --no-parameters         # no Parameters panel check
 //     node test/browser.mjs --no-param-history      # no parameter undo / load / duplicate / pattern check
 //     node test/browser.mjs --no-sketch-expressions # no sketch dimension expression check
+//     node test/browser.mjs --no-upgrade            # no old-file upgrade on load check
 //     node test/browser.mjs --no-references         # no Alt-click reference to a body check
 //     node test/browser.mjs --shots <dir>           # the references check also saves screenshots there
 //
@@ -2151,6 +2152,85 @@ async function checkSketchExpressions(cdp, base, { webgl2, out }) {
     }
 }
 
+// An old file upgraded on load (B5): examples/pattern-mirror.json (its sketch has records and no
+// node lists) opened as it is (`upgrade: false`) and framed, then opened as the page opens it:
+// one commit more, the timeline's last chip "Upgrade sketches", and the views draw the same (at
+// most 0.1% of the pixels off by more than 8 in a channel); one undo gives the items back.
+async function checkUpgrade(cdp, base, { webgl2, out }) {
+    const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    const T = (expr) => evaluate(`window.__forgeTest.${expr}`);
+    const head = () => T("headCount()");
+    const key = async (k, code, vk) => {
+        await evaluate("document.activeElement?.blur?.()");
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+        await sleep(100); await settled();
+    };
+    // The views, framed, as a PNG (base64) cropped to their box.
+    const shot = async () => {
+        await key("f", "KeyF", 70);
+        await sleep(500); await settled();
+        const r = await evaluate(`(() => { const b = document.getElementById("views").getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height }; })()`);
+        return (await send("Page.captureScreenshot", { format: "png", clip: { ...r, scale: 1 } })).data;
+    };
+    const text = readFileSync(join(root, "examples", "pattern-mirror.json"), "utf8").replace(/\r\n/g, "\n");
+    try {
+        await settled();
+        await T(`load(${JSON.stringify(text)}, { upgrade: false })`);
+        await settled();
+        const was = await head();
+        const items = JSON.stringify(await T("items()"));
+        const before = await shot();
+
+        await T(`load(${JSON.stringify(text)})`);
+        await sleep(300); await settled();
+        if (await head() !== was + 1) throw new Error(`the load is ${(await head()) - was} commits past the file`);
+        const chip = await evaluate(`[...document.querySelectorAll("#timeline .chip")].at(-1)?.title ?? null`);
+        if (!/^Upgrade sketches · /.test(chip ?? "")) throw new Error(`the timeline's last chip is ${JSON.stringify(chip)}`);
+        const after = await shot();
+        // the two pictures compared in the page (its own PNG decoder)
+        const diff = await evaluate(`(async () => {
+            const read = async (b64) => { const bm = await createImageBitmap(await (await fetch("data:image/png;base64," + b64)).blob());
+                const c = new OffscreenCanvas(bm.width, bm.height); const g = c.getContext("2d"); g.drawImage(bm, 0, 0); return g.getImageData(0, 0, bm.width, bm.height); };
+            const a = await read(${JSON.stringify(before)}), b = await read(${JSON.stringify(after)});
+            if (a.width !== b.width || a.height !== b.height) return { off: -1, of: 0 };
+            let off = 0, drawn = 0;   // drawn: pixels not the corner's colour (the views are not blank)
+            for (let i = 0; i < a.data.length; i += 4) {
+                if ([0, 1, 2].some((k) => Math.abs(a.data[i + k] - b.data[i + k]) > 8)) off++;
+                if ([0, 1, 2].some((k) => Math.abs(a.data[i + k] - a.data[k]) > 8)) drawn++;
+            }
+            return { off, of: a.width * a.height, drawn };
+        })()`);
+        if (diff.drawn < diff.of * 0.01) throw new Error(`the views are blank: ${diff.drawn} of ${diff.of} pixels drawn`);
+        if (diff.off < 0 || diff.off > diff.of * 0.001) {
+            if (out) {
+                mkdirSync(out, { recursive: true });
+                writeFileSync(join(out, "upgrade-before.png"), Buffer.from(before, "base64"));
+                writeFileSync(join(out, "upgrade-after.png"), Buffer.from(after, "base64"));
+            }
+            throw new Error(`the upgraded file draws otherwise: ${diff.off} of ${diff.of} pixels`);
+        }
+
+        await T("undo()");
+        await sleep(100); await settled();
+        if (await head() !== was) throw new Error(`undo leaves the head at ${await head()}, not ${was}`);
+        if (JSON.stringify(await T("items()")) !== items) throw new Error("undo does not give the file's items back");
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log(`ok - upgrade: pattern-mirror upgrades in one commit, draws as before (${diff.off} of ${diff.of} pixels differ), undo gives the file back`);
+    } catch (e) {
+        if (out) {
+            mkdirSync(out, { recursive: true });
+            const s = await send("Page.captureScreenshot", { format: "png" }).catch(() => null);
+            if (s) writeFileSync(join(out, `upgrade${webgl2 ? "-webgl2" : ""}-failed.png`), Buffer.from(s.data, "base64"));
+        }
+        throw e;
+    } finally {
+        await close();
+    }
+}
+
 async function main() {
     if (!existsSync(join(root, "pkg", "cadaclysm_bg.wasm"))) throw new Error("no pkg/: run `npm run setup` first");
     const all = readdirSync(join(root, "examples")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
@@ -2272,6 +2352,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - sketch expressions: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-upgrade")) {
+            try {
+                await checkUpgrade(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2"), out });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - upgrade: ${e.message}`);
             }
         }
         if (!failed && !flag("--no-references")) {

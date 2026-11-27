@@ -36,7 +36,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
 import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry, geometryOf, toShown, fromShown, namesIn } from "./forge-exprs.js";
-import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, isDirectKey } from "./forge-commands.js";
+import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, isDirectKey, sketchesToUpgrade } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
 import * as sk from "./forge-constraints.js";
@@ -882,6 +882,7 @@ function commit(cmd, { here = false } = {}) {
         refuse(namesIn(String(error?.message ?? error), bodyNames()));
         return false;
     }
+    if (!out.op.ops.length) { afterChange(); return true; }   // nothing written: no commit
     toWorker({ kind: "op", op: JSON.stringify(out.op) });
     committed(cmd);
     return true;
@@ -4673,6 +4674,10 @@ function timelineChips() {
         }
         case "state":
             chip = { at: i, ids: added.slice(), glyph: "▤", kind: "state", label: "a version-1 file" };
+            break;
+        // An old file's sketches upgraded on load: a chip of its own.
+        case "upgrade_sketches":
+            chip = { at: i, ids: [], glyph: "⇡", kind: "upgrade", label: "Upgrade sketches" };
             break;
         // A move of bodies: a chip of its own, as Fusion's is a feature; a click selects what it
         // moved (the copies, when it copied).
@@ -10604,8 +10609,10 @@ function idsAfter(text, m) {
 // A file opened (`openDocument`: a blacksmith document, or refused in the kernel's words -- a
 // forge file of 0.14, whose `forge.*` nodes no kernel has now, among them), in place of the
 // document the page holds.
-function loadDocument(text) {
+function loadDocument(text, { upgrade = true } = {}) {
     // All of it in the order's turn: what the document was stays until what is in flight is done.
+    // An old file's sketches get their nodes' lists in one commit (`upgrade_sketches`), undoable;
+    // `upgrade: false` opens it as it is.
     return act(async () => {
         const opened = openText(wasm, text);   // throws for what is no document
         let mirror;
@@ -10631,6 +10638,7 @@ function loadDocument(text) {
         undoOrder.reset();
         openWorkerReplica();
         afterChange({ reset: true });
+        if (upgrade && sketchesToUpgrade(model).length) await run({ op: "upgrade_sketches" });
     });
 }
 // Save and load go through the browser's file pickers (the File System Access API,
@@ -10875,7 +10883,7 @@ function installTestHook() {
         refuse: (name) => testOp("refuse", name),
         stats: () => statsEl.textContent,
         // Loads a document's text and resolves once every body has been answered for.
-        async load(text) { await loadDocument(text); await window.__forgeTest.settled(); },
+        async load(text, { upgrade = true } = {}) { await loadDocument(text, { upgrade }); await window.__forgeTest.settled(); },
         // Resolves when no body is out in the worker, no command or action is in flight and
         // nothing is previewed -- a pending run (a typed field's, a colour's) committed first, in
         // the order's turn, so `history()` and `items()` agree once it resolves.

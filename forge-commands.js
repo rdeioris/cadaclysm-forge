@@ -3623,6 +3623,15 @@ function build(model, cmd, env, broken) {
         case "params":
             writeParams(d, cmd);
             break;
+        // An old file's sketches given their nodes' lists (B5): `writeSketchNodes` writes each
+        // one `sketchesToUpgrade` lists, from the curves as they stand (nothing re-solved);
+        // `skip` (ids) leaves those as they are, named in `skipped`.
+        case "upgrade_sketches": {
+            const skip = new Set(idsOf(get(cmd, "skip")));
+            d.upgrade = sketchesToUpgrade(model).filter((s) => !skip.has(s));
+            d.skipped = [...skip].sort((a, b) => a - b).map((s) => d.item(s)?.name ?? `Sketch ${s}`);
+            break;
+        }
         // A sketch's curves moved as a block: `edit`'s items, under a name of its own. `sketch`
         // is the sketch, or the origin plane ("top", "front", "right") of curves on none.
         case "sketch_move": {
@@ -4157,7 +4166,7 @@ function sketchUnder(d, nd) {
 /// (for the guard's words). A record's expression that names something the document lacks is
 /// written as the record's stored value.
 function writeSketchNodes(d) {
-    const touched = new Set();
+    const touched = new Set(d.upgrade ?? []);
     for (const id of d.over.keys()) {
         const n = ownerOf(id);
         if (n === undefined || id !== headId(n)) continue;
@@ -4241,6 +4250,31 @@ function sketchGuard(d, statuses) {
     }
 }
 const SKETCH_REFUSED = "the document cannot hold the sketch the forge solved: ";
+
+/// The sketches of an old file (B5): each sketch head whose `forge_constraints` holds a record
+/// and whose `entities` is absent or empty, ids ascending. What `upgrade_sketches` writes.
+export function sketchesToUpgrade(model) {
+    const out = [];
+    for (const it of model.items()) {
+        if (it.of !== undefined || !isSketch(it)) continue;
+        const head = model.node(headId(it.id));
+        if (head?.kind !== "sketch" || !Array.isArray(head.forge_constraints) || !head.forge_constraints.some(isMap)) continue;
+        if (Array.isArray(head.entities) && head.entities.length) continue;
+        out.push(it.id);
+    }
+    return out.sort((a, b) => a - b);
+}
+
+/// The sketches of an upgrade (draft `d`) the probe `statuses` refuse: left as they are, the
+/// rest upgraded (`skip`).
+function upgradeRefused(d, statuses) {
+    if (d.op !== "upgrade_sketches" || !Array.isArray(statuses)) return [];
+    return (d.upgrade ?? []).filter((s) => {
+        const st = statuses.find((x) => x?.id === headId(s));
+        return st !== undefined && st.state !== "ok";
+    });
+}
+const withSkipped = (cmd, more) => ({ ...cmd, skip: [...idsOf(get(cmd, "skip")), ...more] });
 
 /// After every command (forge.js 1142-1150): a structural command's sketches' pruned
 /// constraints, and the curves its red records moved.
@@ -4335,10 +4369,16 @@ export function commandBatch(kernel, model, doc, cmd, env) {
             }
             throw e;
         }
+        let refused;
         try {
-            sketchGuard(d, statuses);
+            refused = upgradeRefused(d, statuses);
+            if (!refused.length) sketchGuard(d, statuses);
         } finally {
             call(kernel, "cadaclysm_blacksmith_document_probe_end", doc);
+        }
+        if (refused.length) {
+            cmd = withSkipped(cmd, refused);
+            continue;
         }
         return batch;
     }
@@ -4374,13 +4414,21 @@ export function command(kernel, model, doc, cmd, env) {
                 statuses = undefined;
             }
             if (statuses !== undefined) {
+                let refused;
                 try {
-                    sketchGuard(d, statuses);
+                    refused = upgradeRefused(d, statuses);
+                    if (!refused.length) sketchGuard(d, statuses);
                 } finally {
                     call(kernel, "cadaclysm_blacksmith_document_probe_end", doc);
                 }
+                if (refused.length) {
+                    cmd = withSkipped(cmd, refused);
+                    continue;
+                }
             }
         }
+        // an upgrade with nothing to write: no commit
+        if (d.op === "upgrade_sketches" && !ops.length) return { changed: [], op: batch, skipped: d.skipped };
         let changed;
         try {
             changed = JSON.parse(call(kernel, "cadaclysm_blacksmith_document_apply", doc, JSON.stringify(batch), undefined));

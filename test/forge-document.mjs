@@ -15,8 +15,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { loadWasm } from "./package.mjs";
-import { Model, openDocument } from "../forge-model.js";
-import { command as commandOn, pageItems, sketchFillet, trimmedCurves } from "../forge-commands.js";
+import { Model, openDocument, UNITS } from "../forge-model.js";
+import { command as commandOn, pageItems, sketchFillet, trimmedCurves, sketchesToUpgrade } from "../forge-commands.js";
 import { chainOf, curveBeziers, polygonPoints as kernelPolygon, trimPieces, closingSide, detectLoops } from "../forge-sketch.js";
 import { Q, parseEdges, closureText } from "../forge-curves.js";
 import { edgeList, massOf } from "../forge-scene.js";
@@ -384,6 +384,116 @@ const itemsOf = (doc) => pageItems(new Model(wasm, doc));
     times.sort((a, b) => a - b);
     const median = times[4];
     assert.ok(median <= 6.5, `the extrude took ${median.toFixed(2)} ms (median of 9: ${times.map((x) => x.toFixed(2)).join(" ")}), over 6.5 ms`);
+}
+
+// An old file (B5): a sketch with records and no node lists. `upgrade_sketches` gives every
+// such sketch its node's lists in one commit, from the curves where they stand (nothing
+// re-solved): every shape bit for bit, every drawing the same as f32, every body as it was;
+// one undo gives the file back byte for byte; a second upgrade has nothing to do.
+{
+    const B = (f, ...a) => wasm["cadaclysm_blacksmith_" + f](...a);
+    const ID = new Float64Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    const nodesOf = (doc) => JSON.parse(B("document_nodes", doc, null));
+    const drawings = (doc) => {
+        const st = new Map(JSON.parse(B("document_evaluate", doc, false)).map((x) => [x.id, x.state]));   // a full evaluation: a curve on a face's frame too
+        return new Map(nodesOf(doc).filter((n) => n.kind.startsWith("curve.")).map((n) => [n.id, st.get(n.id) === "ok" ? Array.from(Float32Array.from(B("document_result_beziers", doc, n.id, ID))) : st.get(n.id)]));
+    };
+    const bodies = (doc) => {
+        B("document_evaluate", doc, false);
+        const out = new Map();
+        for (const n of nodesOf(doc)) {
+            const kind = B("document_result_kind", doc, n.id);
+            if (kind !== "solid" && kind !== "sheet") continue;
+            const s = B("document_result_solid", doc, n.id);
+            try {
+                const m = B("mass_properties", s, 1e-9);
+                out.set(n.id, { kind, faces: B("face_count", s), edges: B("edge_count", s), volume: m[0] ? m[6] : 0, area: m[4], bounds: Array.from(B("bounds64", s, 0.01)) });
+            } finally {
+                B("solid_free", s);
+            }
+        }
+        return out;
+    };
+    const sameBody = (a, b) => a.kind === b.kind && a.faces === b.faces && a.edges === b.edges
+        && [a.volume, a.area, ...a.bounds].every((x, i) => Math.abs(x - [b.volume, b.area, ...b.bounds][i]) <= 1e-9 * Math.max(1, Math.abs(x)));
+    const shapes = (model) => new Map(pageItems(model).filter((c) => c.shape !== undefined && c.kind !== "sketch").map((c) => [c.id, JSON.stringify(c.shape)]));
+    for (const file of ["test/fixtures/forge-constraints.json", "examples/pattern-mirror.json"]) {
+        const text = repoFile(file);
+        const doc = openDocument(wasm, text);
+        const model = new Model(wasm, doc);   // a fresh mirror: a freed document's handle comes back
+        models.set(doc, model);
+        // the document as opened (a save after the undo also holds the undone commit, to redo)
+        const state = () => JSON.stringify([B("document_nodes", doc, null), B("document_meta", doc, "forge"), B("document_params", doc)]);
+        const opened = state();
+        const listed = sketchesToUpgrade(model);
+        const withRecords = model.items().filter((it) => it.of === undefined && model.node(`i${it.id}`)?.kind === "sketch" && (model.node(`i${it.id}`).forge_constraints ?? []).length).map((it) => it.id);
+        assert.ok(listed.length > 0, file);
+        assert.deepStrictEqual(listed, withRecords, file);
+        const shapesBefore = shapes(model), drawn = drawings(doc), built = bodies(doc);
+        const rev = B("document_revision", doc);
+        const { op, skipped } = command(doc, { op: "upgrade_sketches" });
+        assert.strictEqual(B("document_revision", doc), rev + 1, file);
+        assert.strictEqual(op.message, "forge: upgrade_sketches");
+        assert.deepStrictEqual(skipped, [], file);
+        for (const s of listed) {
+            const head = model.node(`i${s}`);
+            assert.ok(Array.isArray(head.entities) && head.entities.length, `${file}: Sketch #${s} has no entities`);
+            // the curves its lists hold that can switch are switched; their whole shape in meta
+            const held = new Set(head.entities.map((e) => Number(e.id.split(":")[0])));
+            const switched = [...held].filter((n) => String(model.node(`i${n}`)?.kind).startsWith("curve.from_sketch"));
+            assert.ok(switched.length, `${file}: nothing on Sketch #${s} switched`);
+            for (const n of switched) assert.strictEqual(JSON.stringify(model.node(`i${n}`).meta.forge.shape), shapesBefore.get(n), `${file}: #${n}'s shape`);
+        }
+        assert.deepStrictEqual(shapes(model), shapesBefore, `${file}: a shape moved`);
+        const drawnNow = drawings(doc);
+        for (const [id, f] of drawn) assert.deepStrictEqual(drawnNow.get(id), f, `${file}: ${id} draws otherwise`);
+        const builtNow = bodies(doc);
+        assert.deepStrictEqual([...builtNow.keys()], [...built.keys()], file);
+        for (const [id, b] of built) assert.ok(sameBody(builtNow.get(id), b), `${file}: ${id} ${JSON.stringify([builtNow.get(id), b])}`);
+        // nothing left: a second upgrade makes no commit; the file saved now lists nothing
+        assert.deepStrictEqual(sketchesToUpgrade(model), [], file);
+        command(doc, { op: "upgrade_sketches" });
+        assert.strictEqual(B("document_revision", doc), rev + 1, `${file}: a second upgrade committed`);
+        const upgraded = openDocument(wasm, B("document_save", doc));
+        assert.deepStrictEqual(sketchesToUpgrade(new Model(wasm, upgraded)), [], file);
+        B("document_free", upgraded);
+        // one undo: the document as it was opened, node for node, byte for byte
+        B("document_undo", doc);
+        assert.strictEqual(state(), opened, `${file}: the undo is not the file`);
+        B("document_free", doc);
+    }
+
+    // One sketch the guard refuses (a line 1e-10 long under a fix) and two it takes: the two it
+    // takes upgrade, the other is named in `skipped` and left as it was; one commit.
+    const doc = B("document_new", UNITS);
+    models.set(doc, new Model(wasm, doc));
+    command(doc, { op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    command(doc, { op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
+    command(doc, { op: "add", id: 3, kind: "line", plane: 1, shape: { x0: 20, y0: 0, x1: 20 + 1e-10, y1: 0 } });
+    command(doc, { op: "sketch", id: 4, mode: "offset", base: "top", offset: 5 });
+    command(doc, { op: "add", id: 5, kind: "line", plane: 4, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
+    command(doc, { op: "sketch", id: 6, mode: "offset", base: "top", offset: 10 });
+    command(doc, { op: "add", id: 7, kind: "circle", plane: 6, shape: { cx: 0, cy: 0, r: 5 } });
+    // the records as an old forge stored them: in the head only
+    const fix = (id, curve) => ({ id, kind: "fix", refs: [{ curve, at: "start" }] });
+    B("document_apply", doc, JSON.stringify({ op: "batch", ops: [
+        { op: "set", id: "i1", fields: { forge_constraints: [fix(1, 2)] } },
+        { op: "set", id: "i4", fields: { forge_constraints: [fix(1, 5)] } },
+        { op: "set", id: "i6", fields: { forge_constraints: [{ id: 1, kind: "diameter", refs: [{ curve: 7, at: "curve" }], value: 10, driving: true }] } }], message: "an old forge" }), undefined);
+    const old = openDocument(wasm, B("document_save", doc));
+    B("document_free", doc);
+    const oldModel = new Model(wasm, old);
+    models.set(old, oldModel);
+    assert.deepStrictEqual(sketchesToUpgrade(oldModel), [1, 4, 6]);
+    const rev = B("document_revision", old);
+    const { skipped } = command(old, { op: "upgrade_sketches" });
+    assert.deepStrictEqual(skipped, ["Sketch 1"]);
+    assert.strictEqual(B("document_revision", old), rev + 1);
+    assert.strictEqual(oldModel.node("i1").entities, undefined);
+    assert.ok(oldModel.node("i4").entities.length && oldModel.node("i6").entities.length);
+    assert.deepStrictEqual([oldModel.node("i5").kind, oldModel.node("i7").kind], ["curve.from_sketch", "curve.from_sketch"]);
+    assert.deepStrictEqual(sketchesToUpgrade(oldModel), [1]);
+    B("document_free", old);
 }
 
 console.log("forge-document.mjs: ok");
