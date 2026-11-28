@@ -938,6 +938,7 @@ function followSides(d, c, params = undefined) {
     const name = nameText(c.name);
     if (got?.error !== undefined || typeof got?.value !== "number") fail(`${name} sides: ${got?.error ?? "not a number"}`);
     if (!(Number.isInteger(got.value) && got.value >= 3)) fail(`${name}: \`sides\` must be a whole number, 3 or more`);
+    if (got.value > 64) fail(`${name}: \`sides\` must be at most 64`);
     if (c.shape.sides === got.value) return false;
     c.shape = { ...c.shape, sides: got.value };
     return true;
@@ -2019,6 +2020,16 @@ function editPattern(d, cmd) {
     writeItem(d, n, g);
 }
 
+/// Sketch pattern fields `g` (raw) with their counts their expressions' values at the draft's
+/// parameters (`placePattern`, refused in its words under the group's name: "Pattern 1:
+/// `count` must be a whole number, 2 or more"), and refused where `instances` has fewer ids
+/// than copies ("Pattern 1: fewer `copies` ids than copies").
+function followCounts(d, g) {
+    const name = nameText(g.name);
+    const copies = placePattern(d, name, g, {}, isMap(g.exprs) ? g.exprs : undefined);
+    if (idsOf(g.instances).length < copies * idsOf(g.sources).length) fail(`${name}: fewer \`copies\` ids than copies`);
+}
+
 /// A body verb's steps (its helpers pushed to `pre`), before its flush and its moves.
 function verbSteps(d, n, c, pending, pre, numOr) {
     const base = headId(n), kind = c.kind;
@@ -2495,7 +2506,12 @@ function setKey(d, c, key, value) {
 /// re-makes it, `instances` the ids a larger count takes), in one commit: the parameters set
 /// first, the items written, the removed parameters last. A row keyed `dim:<record id>` on a
 /// sketch sets that record's `expr` only (null takes it off): its value follows its
-/// expression. No curve and no record value is written for a parameter: the sketch nodes
+/// expression. A sketch pattern takes rows `count` (and `count2` when rectangular) and its
+/// `copies`, the ids a larger count takes (refused "Pattern 1: fewer `copies` ids than
+/// copies"); a polygon's `sides` row is its shape's, following its expression
+/// (`followSides`). A `set` moves every live polygon and every sketch pattern whose count
+/// reads it, a bad count refused in the forge's words (`followSides`, `followCounts`).
+/// No curve and no record value is written for a parameter: the sketch nodes
 /// re-solve in the document, and the forge reads them back (`solvedOf`); the sketches a
 /// change reaches are checked (`checkSketches`). Refused where a removed parameter is still
 /// named by an item's `exprs`, naming the items by their page names; a dimension still naming
@@ -2521,13 +2537,28 @@ function writeParams(d, cmd) {
             writeDimensionRow(d, n, c, Number(dim[1]), row);
             continue;
         }
-        if (get(row, "value") !== undefined) setKey(d, c, key, num(row.value) ?? fail(`params: #${n} \`${key}\` is not a number`));
+        // A sketch pattern's rows are its counts: `count`, and `count2` on a rectangular one.
+        const counted = isSketchPattern(d.item(n));
+        if (counted && key !== "count" && !(key === "count2" && c.type === "rectangular")) fail(`params: ${nameText(c.name)} has no \`${key}\``);
+        // A polygon's `sides` is its shape's.
+        const sided = key === "sides" && c.kind === "polygon" && isMap(c.shape);
+        if (get(row, "value") !== undefined) {
+            const v = num(row.value) ?? fail(`params: #${n} \`${key}\` is not a number`);
+            if (sided) c.shape = { ...c.shape, sides: v };
+            else setKey(d, c, key, v);
+        }
         if (Object.hasOwn(row, "expr")) {
             if (typeof row.expr === "string") checkFollows(d, "params", c, { [key]: row.expr }, d.params(set));
             c.exprs = mergeExprs(c.exprs, { [key]: row.expr });
         }
         // A pattern's instances follow its count: the ids a larger count takes, as `set`'s.
         if (isPattern(d.item(n)) && get(row, "instances") !== undefined) c.instances = idsOf(row.instances);
+        if (counted) {
+            // its copies' ids, as `sketch_pattern_edit`'s; its counts the expressions' values
+            if (get(row, "copies") !== undefined) c.instances = idsOf(row.copies);
+            followCounts(d, c);
+        }
+        if (sided) followSides(d, c);
         writeAny(d, n, c);
     }
     const gone = Object.keys(set).filter((name) => set[name] === null);
@@ -2543,6 +2574,18 @@ function writeParams(d, cmd) {
             if (it.of !== undefined || !d.item(it.id) || !curveItem(d.item(it.id))) continue;
             const c = readItem(d, it.id, { raw: true });
             if (followSides(d, c)) writeAny(d, it.id, c);
+        }
+        // A sketch pattern whose count reads a parameter set takes its new count, and its
+        // copies follow (`syncCopies`): a larger count needs the rows' `copies`.
+        for (const it of d.model.items()) {
+            if (it.of !== undefined || !d.item(it.id) || !isSketchPattern(d.item(it.id))) continue;
+            const g = readItem(d, it.id, { raw: true });
+            const texts = isMap(g.exprs) ? [g.exprs.count, g.exprs.count2] : [];
+            const reads = namesRead(texts, d.params());
+            if (!Object.keys(set).some((name) => reads.has(name))) continue;
+            const was = [g.count, g.count2];
+            followCounts(d, g);
+            if (!same(was, [g.count, g.count2])) writeAny(d, it.id, g);
         }
     }
     const next = d.params(Object.fromEntries(Object.entries(set).map(([name, v]) => [name, v === null ? null : kept(v)])));

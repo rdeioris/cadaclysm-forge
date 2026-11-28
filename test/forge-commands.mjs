@@ -3565,6 +3565,121 @@ const sidesAt = (t, n, sides, { cx = 0, cy = 0, r = 10 } = {}) => {
     t.free();
 }
 
+// ---- params: sketch counts ----
+// `params` rows `count` / `count2` on a sketch pattern and `sides` on a polygon go through the
+// item's `exprs`; a row's `copies` are the ids a larger count takes. A rename reaches the
+// counts, a parameter a count reads cannot be removed, and a count a parameter makes bad is
+// refused in the forge's words.
+
+// Pattern #3 (`countedPattern`) and polygon #12 (r 4 at (30, 0), 6 sides) on sketch 1, both
+// fixed at their centres (the kernel's load order, above); holes 4, n 5.
+function countsDoc() {
+    const t = fresh();
+    t.run({ op: "params", set: { holes: 4, n: 5 } });
+    countedPattern(t);
+    t.run({ op: "add", id: 12, kind: "polygon", plane: 1, shape: { cx: 30, cy: 0, r: 4, sides: 6, angle: 0 } });
+    t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }, { id: 2, kind: "fix", refs: [{ curve: 12, at: "centre" }] }] }] });
+    return t;
+}
+const POLY12 = { cx: 30, cy: 0, r: 4 };
+
+// Rows: `count` on the pattern (=holes, 4 -> 3 copies) and `sides` on the polygon (=n, 5)
+// both apply in one command; `count2` on a circular pattern is refused.
+{
+    const t = countsDoc();
+    t.run({ op: "params", values: [{ id: 3, key: "count", expr: "=holes", copies: COPIES }, { id: 12, key: "sides", expr: "=n" }] });
+    assert.strictEqual(t.item(3).exprs.count, "=holes");
+    assert.deepStrictEqual(t.item(3).instances, [4, 5, 6]);
+    for (const m of [7, 8]) assert.strictEqual(t.model.item(m), undefined, `#${m} is gone`);
+    assert.strictEqual(t.item(12).exprs.sides, "=n");
+    assert.strictEqual(t.item(12).shape.sides, 5);
+    const counts = Object.fromEntries(t.node("i1").features.map((f) => [f.circumcircle ? "polygon" : "pattern", f.count]));
+    assert.deepStrictEqual(counts, { pattern: "=holes", polygon: "=n" });
+    assert.deepStrictEqual(t.node("i12").entities, Array.from({ length: 5 }, (_, k) => `12:ring#side${k}`));
+    assert.deepStrictEqual(notOk(t), []);
+    copiesRound(t, 4);
+    sidesAt(t, 12, 5, POLY12);
+    refused(t, { op: "params", values: [{ id: 3, key: "count2", expr: "=holes" }] }, /^params: Pattern 1 has no `count2`$/);
+    t.free();
+}
+
+// Bad counts by a parameter, refused with nothing written: holes 2.5 (the pattern), n 2 and
+// n 65 (the polygon: the page's 3-64).
+{
+    const t = countsDoc();
+    t.run({ op: "params", values: [{ id: 3, key: "count", expr: "=holes", copies: COPIES }, { id: 12, key: "sides", expr: "=n" }] });
+    refused(t, { op: "params", set: { holes: 2.5 } }, /^Pattern 1: `count` must be a whole number, 2 or more$/);
+    refused(t, { op: "params", set: { holes: 1 } }, /^Pattern 1: `count` must be a whole number, 2 or more$/);
+    refused(t, { op: "params", set: { n: 2 } }, /^Polygon 1: `sides` must be a whole number, 3 or more$/);
+    refused(t, { op: "params", set: { n: 65 } }, /^Polygon 1: `sides` must be at most 64$/);
+    t.run({ op: "params", set: { n: 64 } });
+    assert.strictEqual(t.node("i12").entities.length, 64);
+    t.free();
+}
+
+// Rename: holes -> bolts rewrites the group's `exprs`, its head's value and the node's count;
+// one undo takes the document back byte for byte. Removing a parameter a count reads is
+// refused.
+{
+    const t = countsDoc();
+    t.run({ op: "params", values: [{ id: 3, key: "count", expr: "=holes", copies: COPIES }] });
+    refused(t, { op: "params", set: { holes: null } }, /^holes is used by Pattern 1$/);
+    const before = JSON.stringify(t.nodes());
+    t.run({ op: "params", rename: { from: "holes", to: "bolts" } });
+    assert.strictEqual(t.item(3).exprs.count, "=bolts");
+    assert.strictEqual(t.node("i3").value, "=bolts");
+    assert.strictEqual(t.node("i1").features[0].count, "=bolts");
+    assert.ok(!JSON.stringify(t.nodes()).includes("holes"), "no node names holes");
+    assert.deepStrictEqual(notOk(t), []);
+    copiesRound(t, 4);
+    undoOnce(t);
+    assert.strictEqual(JSON.stringify(t.nodes()), before);
+    assert.deepStrictEqual(t.model.nodes(), t.nodes());
+    t.free();
+}
+
+// Growing: holes 4 -> 7 takes three more copies. Without the extra ids (no row, or a row
+// without `copies`) it is refused (Correction 6); with them, six copies at 360/7 each.
+{
+    const t = countsDoc();
+    t.run({ op: "params", values: [{ id: 3, key: "count", expr: "=holes", copies: COPIES }] });
+    refused(t, { op: "params", set: { holes: 7 } }, /^Pattern 1: fewer `copies` ids than copies$/);
+    refused(t, { op: "params", set: { holes: 7 }, values: [{ id: 3, key: "count", expr: "=holes" }] }, /^Pattern 1: fewer `copies` ids than copies$/);
+    const grown = [4, 5, 6, 20, 21, 22];
+    t.run({ op: "params", set: { holes: 7 }, values: [{ id: 3, key: "count", expr: "=holes", copies: grown }] });
+    assert.deepStrictEqual(t.item(3).instances, grown);
+    for (const [m, k] of [[20, 4], [21, 5], [22, 6]]) {
+        assert.strictEqual(t.model.item(m).kind, "pattern_copy", `#${m}`);
+        assert.deepStrictEqual([t.item(m).pattern, t.item(m).index, t.item(m).name], [3, k, `Circle 1 ${k + 1}`]);
+    }
+    assert.strictEqual(t.node("i1").features[0].count, "=holes");
+    assert.deepStrictEqual(notOk(t), []);
+    copiesRound(t, 7);
+    // and back down to 4 with no row: the copies past the count go
+    t.run({ op: "params", set: { holes: 4 } });
+    assert.deepStrictEqual(t.item(3).instances, [4, 5, 6]);
+    for (const m of [20, 21, 22]) assert.strictEqual(t.model.item(m), undefined, `#${m} is gone`);
+    copiesRound(t, 4);
+    t.free();
+}
+
+// A polygon off a sketch with a `sides` expression is a plain item expression: its `sides`
+// takes the value, and its curve is that many sides.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { n: 5 } });
+    t.run({ op: "add", id: 1, kind: "polygon", plane: "top", shape: { cx: 0, cy: 0, r: 10, sides: 6, angle: 0 } });
+    t.run({ op: "set", id: 1, exprs: { sides: "=n" } });
+    assert.strictEqual(t.item(1).shape.sides, 5);
+    sidesAt(t, 1, 5);
+    t.run({ op: "params", set: { n: 7 } });
+    assert.strictEqual(t.item(1).shape.sides, 7);
+    assert.deepStrictEqual(notOk(t), []);
+    sidesAt(t, 1, 7);
+    refused(t, { op: "params", set: { n: 100 } }, /^Polygon 1: `sides` must be at most 64$/);
+    t.free();
+}
+
 // The census: every file with forge records (the examples, the fixtures, the golden corpus's
 // documents), upgraded: every sketch node evaluates, every switched curve draws as a plain
 // curve of its read-back shape, every body as before.
