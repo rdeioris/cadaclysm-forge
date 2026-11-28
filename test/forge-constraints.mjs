@@ -1021,4 +1021,111 @@ function sameAsKernel(m, lists, values = {}, what = "") {
         freeModel(w, m);
     }
 }
+
+// ---- live features ----
+
+const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} vs ${b}`);
+
+// A circular pattern of 6 about the origin: 5 copies, copy k's centre at 60 degrees times k.
+{
+    const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 })];
+    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 6, angle: 360 }];
+    const m = buildModel(w, sketch([]), cs, { features });
+    try {
+        const f = m.features.get(9);
+        assert.equal(f.kind, "circular");
+        assert.equal(w.cadaclysm_blacksmith_sketch_feature_kind(m.h, f.fid), 0, "the circular code");
+        assert.equal(f.copies.length, 5);
+        f.copies.forEach((c, j) => {
+            assert.equal(c.source, 2);
+            assert.equal(c.index, j + 1);
+            const [x, y] = w.cadaclysm_blacksmith_sketch_point(m.h, c.spots.centre);
+            const t = (j + 1) * Math.PI / 3;
+            near(x, 10 * Math.cos(t), `copy ${j + 1} x`);
+            near(y, 10 * Math.sin(t), `copy ${j + 1} y`);
+            near(w.cadaclysm_blacksmith_sketch_radius(m.h, c.spots.curve), 3, `copy ${j + 1} r`);
+        });
+    } finally {
+        freeModel(w, m);
+    }
+}
+
+// A rectangular pattern, 3 x 2 of a line: 5 copies, each at its grid offset (fastest along d1).
+{
+    const cs = [curve(2, "line", { x0: 0, y0: 0, x1: 4, y1: 1 })];
+    const features = [{ item: 9, kind: "rectangular", sources: [2], d1: [2, 0], count1: 3, spacing1: 10, d2: [0, 1], count2: 2, spacing2: 7 }];
+    const m = buildModel(w, sketch([]), cs, { features });
+    try {
+        const f = m.features.get(9);
+        assert.equal(w.cadaclysm_blacksmith_sketch_feature_kind(m.h, f.fid), 1, "the rectangular code");
+        assert.equal(f.copies.length, 5);
+        const grid = [[1, 0], [2, 0], [0, 1], [1, 1], [2, 1]];
+        f.copies.forEach((c, j) => {
+            assert.equal(c.index, j + 1);
+            const [dx, dy] = [grid[j][0] * 10, grid[j][1] * 7];
+            const [x0, y0] = w.cadaclysm_blacksmith_sketch_point(m.h, c.spots.start);
+            const [x1, y1] = w.cadaclysm_blacksmith_sketch_point(m.h, c.spots.end);
+            near(x0, dx, `copy ${j + 1} start x`);
+            near(y0, dy, `copy ${j + 1} start y`);
+            near(x1, 4 + dx, `copy ${j + 1} end x`);
+            near(y1, 1 + dy, `copy ${j + 1} end y`);
+        });
+    } finally {
+        freeModel(w, m);
+    }
+}
+
+// A polygon with 7 sides as a feature: the polygon code, its spots under the curve's own keys,
+// and a record on two of its corners applies.
+{
+    const cs = [curve(2, "polygon", { cx: 5, cy: -3, r: 10, sides: 7, angle: 20 })];
+    const records = [{ id: 1, kind: "distance", refs: [{ curve: 2, at: "vertex:0" }, { curve: 2, at: "vertex:3" }], value: 25, driving: true }];
+    const features = [{ item: 9, kind: "polygon", curve: 2, sides: 7 }];
+    const m = buildModel(w, sketch(records), cs, { features });
+    try {
+        const f = m.features.get(9);
+        assert.equal(w.cadaclysm_blacksmith_sketch_feature_kind(m.h, f.fid), 2, "the polygon code");
+        assert.ok(m.entity.has("2:vertex:6") && m.entity.has("2:side:6") && m.entity.has("2:centre") && m.entity.has("2:ring"));
+        assert.ok(!m.entity.has("2:vertex:7"));
+        assert.deepEqual(m.applied, [1]);
+        assert.deepEqual(m.refused, []);
+        assert.equal(solveModel(w, m).status, "converged");
+        const a = w.cadaclysm_blacksmith_sketch_point(m.h, m.entity.get("2:vertex:0")), b = w.cadaclysm_blacksmith_sketch_point(m.h, m.entity.get("2:vertex:3"));
+        near(Math.hypot(b[0] - a[0], b[1] - a[1]), 25, "vertex 0 to vertex 3");
+    } finally {
+        freeModel(w, m);
+    }
+}
+
+// The polygon feature's corner 0 is where the curve's angle puts it (before any record).
+{
+    const cs = [curve(2, "polygon", { cx: 5, cy: -3, r: 10, sides: 7, angle: 20 })];
+    const m = buildModel(w, sketch([]), cs, { features: [{ item: 9, kind: "polygon", curve: 2, sides: 7 }] });
+    try {
+        const [vx, vy] = w.cadaclysm_blacksmith_sketch_point(m.h, m.entity.get("2:vertex:0"));
+        const t = 20 * Math.PI / 180;
+        assert.ok(Math.abs(vx - (5 + 10 * Math.cos(t))) < 1e-6 && Math.abs(vy - (-3 + 10 * Math.sin(t))) < 1e-6, `corner 0 at ${vx}, ${vy}`);
+    } finally {
+        freeModel(w, m);
+    }
+}
+
+// No features, or none: the build is as before.
+{
+    const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 })];
+    for (const opts of [undefined, { features: [] }]) {
+        const m = buildModel(w, sketch([]), cs, opts);
+        assert.equal(m.features.size, 0);
+        assert.equal(Array.from(w.cadaclysm_blacksmith_sketch_features(m.h)).length, 0);
+        assert.equal(Array.from(w.cadaclysm_blacksmith_sketch_entities(m.h)).length, 2);
+        freeModel(w, m);
+    }
+}
+
+// A count of 1 is refused in the kernel's words, named by the feature.
+{
+    const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 })];
+    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 1, angle: 360 }];
+    assert.throws(() => buildModel(w, sketch([]), cs, { features }), /^circular 9: /);
+}
 console.log("forge-constraints.mjs: ok");

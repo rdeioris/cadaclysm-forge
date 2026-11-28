@@ -238,6 +238,7 @@ import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
 import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, dimensionValue, sketchLists, curveEntities, writeBack, refusalOf } from "./forge-constraints.js";
+import { copyCurve, patternArgs } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
 
@@ -3329,7 +3330,7 @@ function sketchCopies(d, cmd, op) {
             const count = num(get(cmd, "count")), angle = num(get(cmd, "angle"));
             if (count === undefined || !Number.isInteger(count) || count < 2) fail("sketch_pattern: `count` must be a whole number, 2 or more");
             if (angle === undefined || !(angle > 0) || angle > 360) fail("sketch_pattern: the angle must be more than 0 and at most 360");
-            const step = toRadians(angle === 360 ? angle / count : angle / (count - 1));
+            const { step } = patternArgs({ kind: "circular", count, angle });
             const centre = get(cmd, "centre");
             call = (m, ents) => {
                 let o;
@@ -3351,9 +3352,9 @@ function sketchCopies(d, cmd, op) {
                 const len = Math.hypot(x, y);
                 if (n > 1 && !(len > 0)) fail(`sketch_pattern: a zero direction (\`d${k}\`)`);
                 if (n > 1 && !(Math.abs(sp) > 0)) fail(`sketch_pattern: a zero spacing (\`spacing${k}\`)`);
-                return n > 1 ? [x * sp / len, y * sp / len, n] : [1, 0, 1];
+                return { [`count${k}`]: n, [`d${k}`]: [x, y], [`spacing${k}`]: sp };
             };
-            const [a, b] = [axis(1), axis(2)];
+            const { a, b } = patternArgs({ kind: "rectangular", ...axis(1), ...axis(2) });
             if (a[2] * b[2] < 2) fail("sketch_pattern: `count` must be 2 or more");
             call = (m, ents) => d.kernel.cadaclysm_blacksmith_sketch_pattern_rectangular(m.h, Uint32Array.from(ents), a[0], a[1], a[2], b[0], b[1], b[2]);
         } else fail("sketch_pattern: `type` is not circular or rectangular");
@@ -3423,41 +3424,6 @@ function sketchCopies(d, cmd, op) {
 const COPIED_KINDS = ["line", "arc", "circle", "rect", "polygon", "polyline", "nurbs"];
 const SKETCH_FIX = 15;
 const messageOf = (e) => (e && e.message) || String(e);
-
-/// Curve `c`'s copy `n` (`madeByCall`'s form), its kernel ids `copyOf` (source id -> copy
-/// id). A rectangle `turned` (circular, mirrored) is a closed polyline; a mirrored arc runs
-/// the other way, and a mirrored polygon's vertices go round the other way. A construction
-/// curve's copy is one too.
-function copyCurve(m, c, copyOf, n, { turned, mirror }) {
-    const part = m.parts.get(c.id);
-    const spots = {};
-    let kind = c.kind, shape = c.shape;
-    const spotOf = (at) => m.entity.get(`${c.id}:${at}`);
-    if (c.kind === "rect" && turned) {
-        kind = "polyline";
-        shape = { points: [[0, 0], [0, 0], [0, 0], [0, 0]], closed: true };
-        for (let i = 0; i < 4; i++) {
-            spots[`vertex:${i}`] = copyOf.get(spotOf(`corner:${i}`));
-            spots[`side:${i}`] = copyOf.get(spotOf(`side:${i}`));
-        }
-    } else if (c.kind === "polygon" && mirror) {
-        const n = Math.max(3, Math.round(c.shape.sides));
-        spots.centre = copyOf.get(spotOf("centre"));
-        for (let i = 0; i < n; i++) {
-            spots[`vertex:${(n - i) % n}`] = copyOf.get(spotOf(`vertex:${i}`));
-            spots[`side:${(2 * n - i - 1) % n}`] = copyOf.get(spotOf(`side:${i}`));
-        }
-    } else {
-        for (const [key, id] of m.entity) {
-            if (!key.startsWith(`${c.id}:`)) continue;
-            spots[key.slice(`${c.id}:`.length)] = copyOf.get(id);
-        }
-    }
-    const out = { id: n, kind, shape, spots, ids: [...copyOf.values()] };
-    if (part.reversed !== undefined) out.reversed = mirror ? !part.reversed : part.reversed;
-    if (c.construction === true) out.extra = { construction: true };
-    return out;
-}
 
 /// An airfoil's controls (the kernel's `naca_spline`: an open clamped cubic on uniform knots,
 /// from the upper trailing edge round the leading edge to the lower), turned by `angle`

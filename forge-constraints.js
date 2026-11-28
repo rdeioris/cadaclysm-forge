@@ -346,26 +346,28 @@ export const curveName = (c) => c?.name ?? (c?.kind ? `a ${c.kind}` : "a curve")
 // with a curve collapsed finds the first record that shrinks that curve (`firstShrinking`,
 // that curve alone watched) and is made again with it left out the same way; where none
 // is found (or a hint went stale), it is made again record by record, each one checked.
-export function buildModel(w, sketch, curves, { collapsed = null, scan = true } = {}) {
+// `features` (`addFeatures`' form) are the sketch's live polygons and patterns, added after
+// the curves and before the records; a feature polygon's curve is not added as a curve.
+export function buildModel(w, sketch, curves, { collapsed = null, scan = true, features = [] } = {}) {
     let h = w.cadaclysm_blacksmith_sketch_new();
     try {
         const test = collapseCheck(w, curves);
         const deferred = collapsed?.size ? (sketch.constraints ?? []).filter((k) => collapsed.has(k.id)) : [];
         const skip = new Set(deferred.map((k) => k.id));
-        const model = buildInto(w, h, sketch, curves, null, skip);
+        const model = buildInto(w, h, sketch, curves, null, skip, features);
         const gone = model.kernelOf.size === 0 && !deferred.length ? null : test(model);
         if (gone === null) {
             if (deferred.every((k) => addRecord(w, model, k, test) === "collapse")) return model;
             w.cadaclysm_blacksmith_sketch_free(h);
             h = null;
-            return buildModel(w, sketch, curves, { scan: false });   // a hint gone stale: the plain order
+            return buildModel(w, sketch, curves, { scan: false, features });   // a hint gone stale: the plain order
         }
         w.cadaclysm_blacksmith_sketch_free(h);
         h = null;
-        const k = scan ? firstShrinking(w, sketch, curves, gone, skip) : null;
-        if (k !== null) return buildModel(w, sketch, curves, { collapsed: new Set([...skip, k]) });
+        const k = scan ? firstShrinking(w, sketch, curves, gone, skip, features) : null;
+        if (k !== null) return buildModel(w, sketch, curves, { collapsed: new Set([...skip, k]), features });
         h = w.cadaclysm_blacksmith_sketch_new();
-        return buildInto(w, h, sketch, curves, test, new Set());
+        return buildInto(w, h, sketch, curves, test, new Set(), features);
     } catch (e) {
         if (h !== null) w.cadaclysm_blacksmith_sketch_free(h);
         throw e;
@@ -386,11 +388,11 @@ function collapseCheck(w, curves, only = null) {
 }
 // The id of the first stored record (`skip` left out) after whose add curve `gone` is shrunk
 // to a point, in a session of its own (freed), only that curve watched; or null.
-function firstShrinking(w, sketch, curves, gone, skip) {
+function firstShrinking(w, sketch, curves, gone, skip, features) {
     const h = w.cadaclysm_blacksmith_sketch_new();
     try {
         const records = sketch.constraints ?? [];
-        const model = buildInto(w, h, sketch, curves, null, new Set(records.map((k) => k.id)));
+        const model = buildInto(w, h, sketch, curves, null, new Set(records.map((k) => k.id)), features);
         const watch = collapseCheck(w, curves, [gone.id]);
         for (const k of records) if (!skip.has(k.id) && addRecord(w, model, k, null) === "applied" && watch(model)) return k.id;
         return null;
@@ -425,15 +427,18 @@ function addRecord(w, model, k, test) {
     model.docOf.set(kid, k.id);
     return "applied";
 }
-function buildInto(w, h, sketch, curves, test, skip) {
+function buildInto(w, h, sketch, curves, test, skip, features = []) {
     const model = {
         h, sketchId: sketch.id,
         entity: new Map(), owner: new Map(), kernelOf: new Map(), docOf: new Map(),
         stale: [], refused: [], parts: new Map(), internal: [], base: new Map(),
         curveOf: new Map(), withheld: [],
         described: new Map(), entityId: new Map(), applied: [],
+        curvesById: new Map(curves.map((c) => [c.id, c])), features: new Map(),
     };
+    const featured = new Set((features ?? []).filter((f) => f.kind === "polygon").map((f) => f.curve));
     for (const c of curves) {
+        if (featured.has(c.id)) continue;
         let got;
         try {
             got = addCurve(w, h, c, model.internal);
@@ -452,6 +457,7 @@ function buildInto(w, h, sketch, curves, test, skip) {
             if (!model.owner.has(id)) model.owner.set(id, { curve: c.id, at });
         }
     }
+    if (features?.length) addFeatures(w, model, features);
     // What the curves read before any stored constraint is added: the session solves each
     // as it is added, so a curve moved by one then reads differently and is written back.
     for (const c of curves) if (model.parts.has(c.id)) model.base.set(c.id, { shape: structuredClone(c.shape), readings: readingsOf(w, model, c) });
@@ -840,6 +846,156 @@ export function refusalOf(model, records, error) {
 // The doc id for a sketch's next stored constraint.
 export function nextConstraintId(sketch) {
     return 1 + (sketch.constraints ?? []).reduce((m, k) => Math.max(m, Number(k.id) || 0), 0);
+}
+
+// ---- live features: polygons and patterns that keep their counts ----
+
+const FIX = code("fix");
+
+// A pattern's call arguments from its plain numbers: a circular pattern's `count` and `step`
+// (radians, from `angle` in degrees: 360 spreads the count round the circle, less spans the
+// first instance to the last), a rectangular one's two steps `a`, `b`, each `[dx, dy, n]`
+// (`d<k>` scaled to `spacing<k>`; an axis of `count<k>` 1 or none is `[1, 0, 1]`). No
+// checks: those are the caller's, or the kernel's.
+export function patternArgs(c) {
+    if (c.kind === "circular") {
+        const deg = c.angle === 360 ? c.angle / c.count : c.angle / (c.count - 1);
+        return { count: c.count, step: deg * Math.PI / 180 };
+    }
+    const axis = (k) => {
+        const n = c[`count${k}`] ?? 1, sp = c[`spacing${k}`] ?? 0, d = c[`d${k}`];
+        const [x, y] = Array.isArray(d) ? [d[0], d[1]] : [NaN, NaN];
+        const len = Math.hypot(x, y);
+        return n > 1 ? [x * sp / len, y * sp / len, n] : [1, 0, 1];
+    };
+    return { a: axis(1), b: axis(2) };
+}
+
+// Curve `c`'s copy `n` (`madeByCall`'s form), its kernel ids `copyOf` (source id -> copy
+// id). A rectangle `turned` (circular, mirrored) is a closed polyline; a mirrored arc runs
+// the other way, and a mirrored polygon's vertices go round the other way. A construction
+// curve's copy is one too.
+export function copyCurve(m, c, copyOf, n, { turned, mirror }) {
+    const part = m.parts.get(c.id);
+    const spots = {};
+    let kind = c.kind, shape = c.shape;
+    const spotOf = (at) => m.entity.get(`${c.id}:${at}`);
+    if (c.kind === "rect" && turned) {
+        kind = "polyline";
+        shape = { points: [[0, 0], [0, 0], [0, 0], [0, 0]], closed: true };
+        for (let i = 0; i < 4; i++) {
+            spots[`vertex:${i}`] = copyOf.get(spotOf(`corner:${i}`));
+            spots[`side:${i}`] = copyOf.get(spotOf(`side:${i}`));
+        }
+    } else if (c.kind === "polygon" && mirror) {
+        const n = Math.max(3, Math.round(c.shape.sides));
+        spots.centre = copyOf.get(spotOf("centre"));
+        for (let i = 0; i < n; i++) {
+            spots[`vertex:${(n - i) % n}`] = copyOf.get(spotOf(`vertex:${i}`));
+            spots[`side:${(2 * n - i - 1) % n}`] = copyOf.get(spotOf(`side:${i}`));
+        }
+    } else {
+        for (const [key, id] of m.entity) {
+            if (!key.startsWith(`${c.id}:`)) continue;
+            spots[key.slice(`${c.id}:`.length)] = copyOf.get(id);
+        }
+    }
+    const out = { id: n, kind, shape, spots, ids: [...copyOf.values()] };
+    if (part.reversed !== undefined) out.reversed = mirror ? !part.reversed : part.reversed;
+    if (c.construction === true) out.extra = { construction: true };
+    return out;
+}
+
+// The sketch's live features added to built session `model` (its curves in, no records
+// yet), each a kernel feature that keeps its count:
+//   { item, kind: "polygon", curve, sides }
+//   | { item, kind: "circular", sources: [curve id, ...], centre: { curve, at } | null, count, angle }
+//   | { item, kind: "rectangular", sources, d1, count1, spacing1, d2, count2, spacing2 }
+// counts as numbers, `angle` in degrees, `d<k>` an [x, y] direction. A polygon's curve
+// (left out of the curve build) is the kernel's polygon, corner 0 at the curve's `angle` on
+// its ring; its spots (`centre`, `ring`, `vertex:k`, `side:k`) go into `model.entity` and
+// `model.parts` under the curve's own keys, so records on it bind as before. A pattern runs
+// over its sources' kernel ids, a null centre a fixed point made at the origin. Sets
+//   model.features: Map<item, { fid, kind, list, copies: [{ source, index, kind, shape,
+//                   spots, ids, reversed?, extra? }], origin? }>
+// `fid` the kernel's feature id, `list` the call's list (a pattern's `[k, m, s, d, ...]`,
+// a polygon's `[feature, centre, circumcircle, incircle, corners..., sides...]`), each
+// copy `copyCurve`'s form (index from 1, the source's spots mapped to the copy's kernel
+// ids), `origin` the point a null centre made. Throws "<kind> <item>: <kernel words>".
+export function addFeatures(w, model, features) {
+    for (const f of features) {
+        let got;
+        try {
+            got = f.kind === "polygon" ? addPolygonFeature(w, model, f) : addPatternFeature(w, model, f);
+        } catch (e) {
+            throw `${f.kind} ${f.item}: ${message(e)}`;
+        }
+        const all = Array.from(w.cadaclysm_blacksmith_sketch_features(model.h));
+        model.features.set(f.item, { fid: all[all.length - 1], kind: f.kind, ...got });
+    }
+}
+function addPolygonFeature(w, model, f) {
+    const c = model.curvesById.get(f.curve);
+    if (!c || c.kind !== "polygon") throw `#${f.curve} is not a polygon on the sketch`;
+    const s = c.shape, t = (s.angle ?? 0) * (Math.PI / 180);
+    const list = Array.from(w.cadaclysm_blacksmith_sketch_add_polygon_expr(model.h, s.cx, s.cy, s.cx + s.r * Math.cos(t), s.cy + s.r * Math.sin(t), f.sides, null));
+    const n = (list.length - 4) / 2;
+    const spots = { centre: list[1], ring: list[2] };
+    for (let i = 0; i < n; i++) {
+        spots[`vertex:${i}`] = list[4 + i];
+        spots[`side:${i}`] = list[4 + n + i];
+    }
+    const ids = list.slice(1);
+    model.parts.set(c.id, { kind: "polygon", ids });
+    for (const id of ids) model.curveOf.set(id, c.id);
+    for (const [at, id] of Object.entries(spots)) {
+        model.entity.set(`${c.id}:${at}`, id);
+        if (!model.owner.has(id)) model.owner.set(id, { curve: c.id, at });
+    }
+    return { list, copies: [] };
+}
+function addPatternFeature(w, model, f) {
+    const sources = (f.sources ?? []).map((id) => {
+        const c = model.curvesById.get(id);
+        if (!c || !model.parts.has(id)) throw `#${id} is not in the sketch's session`;
+        return c;
+    });
+    const ents = Uint32Array.from(sources.flatMap((c) => model.parts.get(c.id).ids));
+    const out = {};
+    let list;
+    if (f.kind === "circular") {
+        const { count, step } = patternArgs(f);
+        let o;
+        if (f.centre === null || f.centre === undefined) {
+            o = w.cadaclysm_blacksmith_sketch_add_point(model.h, 0, 0);
+            w.cadaclysm_blacksmith_sketch_constrain(model.h, FIX, Uint32Array.of(o), 0, true, 0, 0);
+            out.origin = o;
+        } else {
+            o = model.entity.get(`${f.centre.curve}:${f.centre.at}`);
+            if (o === undefined || w.cadaclysm_blacksmith_sketch_kind(model.h, o) !== 0) throw "the centre is not a point on the sketch";
+        }
+        list = w.cadaclysm_blacksmith_sketch_pattern_circular(model.h, ents, o, count, step);
+    } else if (f.kind === "rectangular") {
+        const { a, b } = patternArgs(f);
+        list = w.cadaclysm_blacksmith_sketch_pattern_rectangular(model.h, ents, a[0], a[1], a[2], b[0], b[1], b[2]);
+    } else {
+        throw "not a feature kind the forge knows";
+    }
+    list = Array.from(list);
+    const [k, per] = list;
+    const made = list.slice(4, 4 + k * per);
+    const copies = [];
+    for (let j = 0; j < k; j++) {
+        let at = 0;
+        for (const c of sources) {
+            const own = model.parts.get(c.id).ids;
+            const copyOf = new Map(own.map((id, i) => [id, made[j * per + at + i]]));
+            at += own.length;
+            const { id: _, ...copy } = copyCurve(model, c, copyOf, undefined, { turned: f.kind === "circular", mirror: false });
+            copies.push({ source: c.id, index: j + 1, ...copy });
+        }
+    }
+    return { list, copies, ...out };
 }
 
 // ---- what a session call made (a pattern, a mirror), as page curves and records ----
