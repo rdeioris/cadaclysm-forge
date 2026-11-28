@@ -271,11 +271,14 @@ function writtenRecord(model, k, spotId) {
 export function featureLists(w, model, curves, records, exprs = new Map()) {
     const json = JSON.parse(w.cadaclysm_blacksmith_sketch_to_json(model.h));
     const nameOf = new Map(model.entityId);
-    for (const [key, kid] of model.entity) if (!nameOf.has(kid)) nameOf.set(kid, key);
+    // a pattern copy's entity keeps the session's id (`k...`), its copy item's keys aside
+    for (const [key, kid] of model.entity) if (!nameOf.has(kid) && !model.placeOf?.has(kid)) nameOf.set(kid, key);
     const name = (jid) => nameOf.get(Number(jid.slice(1))) ?? `k${jid}`;
     const names = (list) => list.map(name);
+    const written = new Map();   // kernel id -> the node's entity id
     const entities = json.entities.map((e) => {
         const out = { ...e, id: name(e.id) };
+        written.set(Number(e.id.slice(1)), out.id);
         if (e.line) out.line = names(e.line);
         else if (e.circle) out.circle = [name(e.circle[0]), e.circle[1]];
         for (const k of ["arc", "bezier", "conic", "nurbs"]) if (e[k]) out[k] = names(e[k]);
@@ -294,7 +297,12 @@ export function featureLists(w, model, curves, records, exprs = new Map()) {
     });
     for (const [item, f] of model.features) if (f.originFix !== undefined) source.set(f.originFix, { feature: item });
     const recordAt = new Map(appliedRecords(model, records).map((k) => [model.kernelOf.get(k.id), k]));
-    const spotId = (curve, at) => nameOf.get(model.entity.get(`${curve}:${at}`));
+    // a record on a pattern copy names the copy's entity as the node does (`k<session id>`):
+    // the node's constraints know the file's ids only, not the place names
+    const spotId = (curve, at) => {
+        const kid = model.entity.get(`${curve}:${at}`);
+        return model.placeOf?.has(kid) ? written.get(kid) : nameOf.get(kid);
+    };
     const rows = json.constraints.map((k, i) => {
         const cid = cids[i], record = recordAt.get(cid);
         if (record) return { out: writtenRecord(model, record, spotId), src: { record: record.id } };
@@ -524,7 +532,7 @@ function buildInto(w, h, sketch, curves, test, skip, features = []) {
         stale: [], refused: [], parts: new Map(), internal: [], base: new Map(),
         curveOf: new Map(), withheld: [],
         described: new Map(), entityId: new Map(), applied: [],
-        curvesById: new Map(curves.map((c) => [c.id, c])), features: new Map(),
+        curvesById: new Map(curves.map((c) => [c.id, c])), features: new Map(), placeOf: new Map(),
     };
     const featured = new Set((features ?? []).filter((f) => f.kind === "polygon").map((f) => f.curve));
     for (const c of curves) {
@@ -1003,6 +1011,10 @@ export function copyCurve(m, c, copyOf, n, { turned, mirror }) {
 //   { item, kind: "polygon", curve, sides }
 //   | { item, kind: "circular", sources: [curve id, ...], centre: { curve, at } | null, count, angle }
 //   | { item, kind: "rectangular", sources, d1, count1, spacing1, d2, count2, spacing2 }
+// (a pattern's `items`, where given, its copy items in the kernel's order: each copy's spots
+// go into `model.entity` and `model.owner` under the copy item's keys, so a record on a copy
+// binds; `model.placeOf` maps each copy entity to its source's and its index, and the node
+// names a copy entity by its session id all the same, `featureLists`)
 // counts as numbers, `angle` in degrees, `d<k>` an [x, y] direction. A polygon's curve
 // (left out of the curve build) is the kernel's polygon, corner 0 at the curve's `angle` on
 // its ring; its spots (`centre`, `ring`, `vertex:k`, `side:k`) go into `model.entity` and
@@ -1109,7 +1121,16 @@ function addPatternFeature(w, model, f) {
             const copyOf = new Map(own.map((id, i) => [id, made[j * per + at + i]]));
             at += own.length;
             const { id: _, ...copy } = copyCurve(model, c, copyOf, undefined, { turned: f.kind === "circular", mirror: false });
+            const item = f.items?.[copies.length];
             copies.push({ source: c.id, index: j + 1, ...copy });
+            for (const [src, id] of copyOf) model.placeOf.set(id, { src, index: j + 1 });
+            if (item === undefined) continue;
+            for (const id of copy.ids) if (!model.curveOf.has(id)) model.curveOf.set(id, item);
+            for (const [spot, id] of Object.entries(copy.spots)) {
+                if (id === undefined) continue;
+                model.entity.set(`${item}:${spot}`, id);
+                if (!model.owner.has(id)) model.owner.set(id, { curve: item, at: spot });
+            }
         }
     }
     return { list, copies, ...out };

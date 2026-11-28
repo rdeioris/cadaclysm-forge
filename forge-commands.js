@@ -217,7 +217,13 @@
 //   entity>#<index>`, `copySwitch`) and keeps its last solved shape in its meta; read back it
 //   is a curve of its source's kind with `pattern`, `index` and `source`. The node gets the
 //   pattern as a kernel feature (`features`). Without `live`, `sketch_pattern` is the one-shot
-//   (`sketchCopies`).
+//   (`sketchCopies`). A record on a copy (`{ curve: <copy>, at }`) is written naming the
+//   copy's place name.
+// - `{ op: "sketch_pattern_edit", id, centre?, count?, angle? | d1?, count?, spacing1?, d2?,
+//   count2?, spacing2?, exprs?, copies? }`: live sketch pattern `id` changed (`editPattern`),
+//   the fields left out kept, `exprs` merged (a key null goes; a count given as a number takes
+//   its expression off), `instances` the `copies` given. The node and the copies follow:
+//   copies past the count go, and what read them stands in.
 // - On the items the mirror plane is `across` (a body's `plane` is its own plane).
 // - `madeTail`'s `axis` and `angle` (a revolution's) are a feature pattern's own fields.
 //
@@ -1741,13 +1747,14 @@ const sketchPatternClass = {
         if (value === undefined) return [standIn(n, c, "number", `${headId(n)}: a pattern without a count`)];
         const head = { ...headOf(n, "value", c), value };
         const mf = { kind: "sketch_pattern" };
-        for (const [k, v] of Object.entries(c)) if (v !== undefined && ![...OWN, "kind"].includes(k) && !(k === "count" && v === value)) mf[k] = clone(v);
+        for (const [k, v] of Object.entries(c)) if (v !== undefined && ![...OWN, "kind", ...RUNTIME_KEYS].includes(k) && !(k === "count" && v === value)) mf[k] = clone(v);
         head.meta = { forge: mf };
         return [head];
     },
 };
 
-/// Sketch `s`'s live features (forge-constraints.js `addFeatures`' form), in document order:
+/// Sketch `s`'s live features (forge-constraints.js `addFeatures`' form, a pattern's `items`
+/// its copy items), in document order:
 /// each `sketch_pattern` on it, and each polygon on it whose `sides` follows an expression
 /// (Correction 2). A count with an expression is evaluated at `params` (the draft's when not
 /// given; one that does not give a number leaves the stored count), and its text goes in
@@ -1773,6 +1780,7 @@ function liveFeatures(d, s, params = undefined) {
             if (g.type === "circular") f = { item: n, kind: "circular", sources, centre: isMap(g.centre) ? clone(g.centre) : null, count: g.count, angle: g.angle };
             else if (g.type === "rectangular") f = { item: n, kind: "rectangular", sources, d1: clone(g.d1), count1: g.count, spacing1: g.spacing1, d2: clone(g.d2), count2: g.count2 ?? 1, spacing2: g.spacing2 };
             else continue;
+            f.items = idsOf(g.instances);   // its copy items, for records on them
             ask(f, "count", f.kind === "circular" ? "count" : "count1", get(g.exprs, "count"));
             if (f.kind === "rectangular") ask(f, "count2", "count2", get(g.exprs, "count2"));
             features.push(f);
@@ -1887,7 +1895,24 @@ function livePattern(d, cmd) {
     }
     const exprs = isMap(get(cmd, "exprs")) ? kept(cmd.exprs) : undefined;
     if (exprs) knownNames(d, op, Object.values(exprs));
-    // a count: its expression's value where it has one, else the command's number
+    const g = { id: n, name: d.nameFor("sketch_pattern"), kind: "sketch_pattern", plane: s, sources: ids, type: get(cmd, "type") };
+    const copies = placePattern(d, op, g, cmd, exprs);
+    const reserved = idsOf(get(cmd, "copies"));
+    if (reserved.length < copies * ids.length) fail(`${g.name}: fewer \`copies\` ids than copies`);
+    g.instances = reserved.slice(0, copies * ids.length);
+    g.hidden = false;
+    d.bump(n);
+    writeItem(d, n, g, Math.max(...ids.map((m) => d.index(headId(m)))) + 1);
+}
+
+/// Pattern group fields `g` (its `type` set) given their placement: each field `src` (a
+/// command) gives, else `g`'s own -- circular `centre`, `count`, `angle`; rectangular `d1`,
+/// `count` (or `count1`), `spacing1`, `d2`, `count2`, `spacing2` --, a count with an
+/// expression in `exprs` its value now. Checked in the one-shot's words (`op`); `exprs` set
+/// on `g` (or taken off). Returns the copies each source gets.
+function placePattern(d, op, g, src, exprs) {
+    const pick = (k) => (get(src, k) !== undefined ? get(src, k) : get(g, k));
+    // a count: its expression's value where it has one, else the number given
     const countOf = (key, given) => {
         const text = get(exprs, key);
         if (typeof text !== "string" || !text.startsWith("=")) return given;
@@ -1896,22 +1921,20 @@ function livePattern(d, cmd) {
         if (got.error !== undefined || typeof got.value !== "number") fail(`${op}: \`${key}\` ${text}: ${got.error ?? "not a number"}`);
         return got.value;
     };
-    const type = get(cmd, "type");
-    const g = { id: n, name: d.nameFor("sketch_pattern"), kind: "sketch_pattern", plane: s, sources: ids, type };
     let copies;
-    if (type === "circular") {
-        const count = countOf("count", num(get(cmd, "count"))), angle = num(get(cmd, "angle"));
+    if (g.type === "circular") {
+        const count = countOf("count", num(pick("count"))), angle = num(pick("angle"));
         if (count === undefined || !Number.isInteger(count) || count < 2) fail(`${op}: \`count\` must be a whole number, 2 or more`);
         if (angle === undefined || !(angle > 0) || angle > 360) fail(`${op}: the angle must be more than 0 and at most 360`);
-        const centre = get(cmd, "centre");
+        const centre = pick("centre");
         Object.assign(g, { centre: isMap(centre) ? kept(centre) : null, count, angle });
         copies = count - 1;
-    } else if (type === "rectangular") {
+    } else if (g.type === "rectangular") {
         const axis = (k) => {
-            const given = num(get(cmd, k === 1 ? "count" : "count2")) ?? num(get(cmd, `count${k}`)) ?? 1;
-            const c = countOf(k === 1 ? "count" : "count2", given);
+            const given = k === 1 ? num(get(src, "count")) ?? num(get(src, "count1")) ?? num(get(g, "count")) : num(pick("count2"));
+            const c = countOf(k === 1 ? "count" : "count2", given ?? 1);
             if (!Number.isInteger(c) || c < 1) fail(`${op}: \`count${k}\` must be a whole number, 1 or more`);
-            const dir = get(cmd, `d${k}`), sp = num(get(cmd, `spacing${k}`)) ?? 0;
+            const dir = pick(`d${k}`), sp = num(pick(`spacing${k}`)) ?? 0;
             const [x, y] = Array.isArray(dir) ? [num(dir[0]) ?? NaN, num(dir[1]) ?? NaN] : [NaN, NaN];
             if (c > 1 && !(Math.hypot(x, y) > 0)) fail(`${op}: a zero direction (\`d${k}\`)`);
             if (c > 1 && !(Math.abs(sp) > 0)) fail(`${op}: a zero spacing (\`spacing${k}\`)`);
@@ -1922,13 +1945,39 @@ function livePattern(d, cmd) {
         Object.assign(g, { d1: a.d, count: a.c, spacing1: a.sp, d2: b.d, count2: b.c, spacing2: b.sp });
         copies = a.c * b.c - 1;
     } else fail(`${op}: \`type\` is not circular or rectangular`);
-    if (exprs) g.exprs = exprs;
-    const reserved = idsOf(get(cmd, "copies"));
-    if (reserved.length < copies * ids.length) fail(`${g.name}: fewer \`copies\` ids than copies`);
-    g.instances = reserved.slice(0, copies * ids.length);
-    g.hidden = false;
-    d.bump(n);
-    writeItem(d, n, g, Math.max(...ids.map((m) => d.index(headId(m)))) + 1);
+    if (exprs && Object.keys(exprs).length) g.exprs = exprs;
+    else delete g.exprs;
+    return copies;
+}
+
+/// A live sketch pattern changed (`sketch_pattern_edit`): group `id` rewritten with the
+/// placement fields the command gives (`placePattern`; the rest kept), its `exprs` merged (a
+/// key set to null goes; a count given as a number takes its expression off), and its
+/// `instances` the command's `copies` where it gives them. The sketch node and the copies
+/// follow in the same command (`writeSketchNodes`, `syncCopies`): copies past the count go,
+/// and what read them stands in (`orphanReaders`). Refused in the one-shot's words, and where
+/// the ids are fewer than the copies ("Pattern 1: fewer `copies` ids than copies").
+function editPattern(d, cmd) {
+    const op = "sketch_pattern_edit";
+    const n = cmdId(cmd, "id", op);
+    if (!d.item(n) || !isSketchPattern(d.item(n))) fail(`${op}: #${n} is not a sketch pattern`);
+    const g = readItem(d, n, { raw: true });
+    const patch = isMap(get(cmd, "exprs")) ? kept(cmd.exprs) : undefined;
+    if (patch) knownNames(d, op, Object.values(patch));
+    let exprs = patch ? mergeExprs(g.exprs, patch) : isMap(g.exprs) ? { ...g.exprs } : undefined;
+    // a count typed as a number over an expression: the expression goes
+    const plain = (key, given) => {
+        if (exprs && given.some((k) => get(cmd, k) !== undefined) && !Object.hasOwn(patch ?? {}, key)) delete exprs[key];
+    };
+    plain("count", ["count", "count1"]);
+    plain("count2", ["count2"]);
+    if (exprs && !Object.keys(exprs).length) exprs = undefined;
+    const copies = placePattern(d, op, g, cmd, exprs);
+    const reserved = get(cmd, "copies") !== undefined ? idsOf(get(cmd, "copies")) : idsOf(g.instances);
+    const want = copies * idsOf(g.sources).length;
+    if (reserved.length < want) fail(`${nameText(g.name)}: fewer \`copies\` ids than copies`);
+    g.instances = reserved;
+    writeItem(d, n, g);
 }
 
 /// A body verb's steps (its helpers pushed to `pre`), before its flush and its moves.
@@ -2805,9 +2854,9 @@ function solvedOf(d, s, params = undefined) {
     const sketch = readItem(d, s, { raw: true });
     const records = (Array.isArray(sketch.constraints) ? sketch.constraints : []).filter(isMap);
     const links = records.filter(isLink);
-    if (!links.length) return null;
-    let got;
-    try {
+    if (!links.length && !countsExpr(head)) return null;
+    let got = [];
+    if (links.length) try {
         const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
         got = evalAll(d.kernel, d.doc, links.map((k) => k.expr), overridesFor(now, params ?? d.params()));
     } catch {
@@ -2847,8 +2896,11 @@ function solvedOf(d, s, params = undefined) {
     cache.map.set(key, out);
     return out;
 }
-/// Whether a sketch node's `constraints` hold an "=" value.
-const holdsExpr = (head) => Array.isArray(head.constraints) && head.constraints.some((k) => isMap(k) && typeof k.value === "string" && k.value.startsWith("="));
+/// Whether a sketch node's `constraints` hold an "=" value, or its `features` a count that
+/// follows an expression (a live pattern's `count` / `count2`, a polygon's sides).
+const isText = (v) => typeof v === "string" && v.startsWith("=");
+const countsExpr = (head) => Array.isArray(head.features) && head.features.some((f) => isMap(f) && (isText(f.count) || isText(f.count2)));
+const holdsExpr = (head) => (Array.isArray(head.constraints) && head.constraints.some((k) => isMap(k) && isText(k.value))) || countsExpr(head);
 /// A record whose expression gives its value: a driving dimension with an `expr`.
 const isLink = (k) => isMap(k) && typeof k.expr === "string" && DIMENSIONS.has(k.kind) && k.driving !== false;
 
@@ -2862,7 +2914,45 @@ function readBack(d, n, head, c) {
     } else if (isSwitched(head) && typeof c.plane === "number") {
         const shape = solvedOf(d, c.plane)?.shapes.get(n);
         if (shape) c.shape = clone(shape);
+    } else if (c.kind === "sketch_pattern" && typeof c.plane === "number" && !d.over.size) {
+        // the document refusing its sketch over this pattern (a count gone bad elsewhere):
+        // the document's words, in the forge's
+        const why = sketchError(d, c.plane);
+        if (why === undefined) return;
+        const items = liveFeatures(d, c.plane).features.map((f) => f.item);
+        if (featureNamed(why).some((j) => items[j] === n)) c.error = featureWords(d, items, why);
     }
+}
+
+/// The document's error on sketch `s`'s node as the model has it (the cheap evaluation, one
+/// per model revision), without its "i<n>: "; undefined where it evaluates.
+const STATUSES = new WeakMap();
+function sketchError(d, s) {
+    let got = STATUSES.get(d.model);
+    if (got?.revision !== d.model.revision) {
+        let list = [];
+        try {
+            list = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_evaluate", d.doc, true));
+        } catch {
+            list = [];
+        }
+        STATUSES.set(d.model, (got = { revision: d.model.revision, map: new Map(list.map((x) => [x.id, x])) }));
+    }
+    const st = got.map.get(headId(s));
+    return st?.state === "error" ? String(st.error ?? "").replace(new RegExp(`^${headId(s)}: `), "") : undefined;
+}
+
+/// The kernel's feature words ("circular pattern 0", "rectangular pattern 1", "polygon 2":
+/// the node's feature index) in a text: the indices named.
+const FEATURE_WORDS = /\b(?:circular pattern|rectangular pattern|polygon) (\d+)\b/g;
+const featureNamed = (text) => [...String(text).matchAll(FEATURE_WORDS)].map((m) => Number(m[1]));
+/// Text with each feature the kernel names as its item's name (`items`: the node's features'
+/// items, in order), as Decision 5 says.
+function featureWords(d, items, text) {
+    return String(text).replace(FEATURE_WORDS, (m, j) => {
+        const n = items[Number(j)];
+        return n !== undefined && d.item(n) ? nameText(readItem(d, n, { raw: true }).name) : m;
+    });
 }
 
 /// Item `n`'s page fields, read off its nodes as the draft has them. A held item with no
@@ -3970,6 +4060,9 @@ function build(model, cmd, env, broken) {
             if (op === "sketch_pattern" && get(cmd, "live") === true) livePattern(d, cmd);
             else sketchCopies(d, cmd, op);
             break;
+        case "sketch_pattern_edit":
+            editPattern(d, cmd);
+            break;
         case "merge": {
             const n = cmdId(cmd, "id", op);
             d.bump(n);
@@ -4472,7 +4565,7 @@ function writeSketchNodes(d) {
             }
             try {
                 const lists = sketchLists(m, curves, records, { w: d.kernel, exprs: live.exprs });
-                d.sketchLists.set(s, { lists, curves, records });
+                d.sketchLists.set(s, { lists, curves, records, names: live.features.map((f) => nameText(readItem(d, f.item, { raw: true }).name)) });
                 // nothing the session holds (records on no curve): no lists, as with no records
                 if (lists.entities.length || lists.constraints.length) want = { entities: lists.entities, constraints: lists.constraints, features: lists.features };
                 d.liveCopies ??= new Map();
@@ -4499,10 +4592,12 @@ function writeSketchNodes(d) {
 /// Kernel words about sketch node `lists` (a `sketchLists` of the page's `curves` and
 /// `records`) in the forge's: "constraint i" as the record it came from ("diameter 3") or the
 /// curve it is part of ("Polygon 1's own constraint"); an entity id `` `<n>:<spot>` `` as its
-/// curve's name.
-function nodeWords(lists, curves, records, text) {
+/// curve's name; a feature ("circular pattern 0", the node's feature index) as its item's
+/// name (`names`: the node's features' item names, in order; Decision 5).
+function nodeWords(lists, curves, records, text, names = []) {
     const curveOf = (n) => curves.find((c) => c.id === n);
     return String(text)
+        .replace(FEATURE_WORDS, (m, j) => names[Number(j)] ?? m)
         .replace(/\bconstraint (\d+)/g, (m, i) => {
             const f = lists.from[Number(i)];
             if (f?.record !== undefined) {
@@ -4525,7 +4620,7 @@ function sketchGuard(d, statuses) {
         const s = itemOfId(id);
         const got = d.sketchLists?.get(s);
         const why = String(st.error ?? st.state).replace(new RegExp(`^${id}: `), "");
-        const words = got ? nodeWords(got.lists, got.curves, got.records, why) : why;
+        const words = got ? nodeWords(got.lists, got.curves, got.records, why, got.names) : why;
         fail(`${d.item(s)?.name ?? `Sketch ${s}`}: ${SKETCH_REFUSED}${words}`);
     }
 }

@@ -3330,6 +3330,131 @@ const notOk = (t) => JSON.parse(wasm[K + "document_evaluate"](t.doc, false)).fil
     t.free();
 }
 
+// ---- sketch pattern counts that change ----
+// `sketch_pattern_edit` rewrites the group (fields left out kept); the sketch node and the
+// copies follow in the same command: copies past the count go, and what read them stands in.
+
+// A circle at (10, 0) r 3 patterned 6 times about the origin (#3, copies #4-#8), its source's
+// centre fixed: a source no constraint holds can drift when the document re-solves a changed
+// count (the kernel's load order).
+function countedPattern(t, more = {}) {
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8], ...more });
+    t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }] }] });
+}
+// Each copy of pattern 3 at its place on the circle of r 10, `count` copies round.
+const copiesRound = (t, count) => {
+    for (const m of t.item(3).instances) {
+        const c = t.item(m), got = circleOf(t, `i${m}`), a = 2 * Math.PI / count * c.index;
+        assert.ok(near(got.cx, 10 * Math.cos(a), 1e-6) && near(got.cy, 10 * Math.sin(a), 1e-6) && near(got.r, 3, 1e-6), `#${m} (index ${c.index} of ${count}): ${JSON.stringify(got)}`);
+    }
+};
+const COPIES = [4, 5, 6, 7, 8, 9, 10];
+
+// 1. Count 6 -> 8 -> 3 with a body on copy 5 (#8): 8 adds #9 and #10 and leaves the body's
+//    nodes and volume as they were; 3 removes #6-#10 and the body stands in, saying #8 is
+//    gone; two undos take the document back byte for byte.
+{
+    const t = fresh();
+    countedPattern(t);
+    t.run({ op: "solid", id: 20, from: 8, height: 5 });
+    assert.deepStrictEqual(notOk(t), []);
+    const vol = solidNow(t, "i20").volume;
+    assert.ok(close(vol, Math.PI * 9 * 5, 1e-4), `volume ${vol}`);
+    const before = JSON.stringify(t.nodes());
+    const bodyNodes = () => JSON.stringify(t.nodes().filter((n) => /^i20(_|$)/.test(n.id)));
+    const body = bodyNodes();
+    t.run({ op: "sketch_pattern_edit", id: 3, count: 8, copies: COPIES });
+    assert.deepStrictEqual(t.item(3).instances, COPIES);
+    assert.strictEqual(t.node("i1").features[0].count, 8);
+    for (const [m, k] of [[9, 6], [10, 7]]) {
+        assert.strictEqual(t.model.item(m).kind, "pattern_copy", `#${m}`);
+        const c = t.item(m);
+        assert.deepStrictEqual([c.pattern, c.index, c.source, c.name], [3, k, 2, `Circle 1 ${k + 1}`]);
+    }
+    assert.deepStrictEqual(notOk(t), []);
+    copiesRound(t, 8);
+    assert.strictEqual(bodyNodes(), body);
+    assert.ok(close(solidNow(t, "i20").volume, vol, 1e-6));
+    t.run({ op: "sketch_pattern_edit", id: 3, count: 3, copies: COPIES });
+    assert.deepStrictEqual(t.item(3).instances, [4, 5]);
+    for (const m of [6, 7, 8, 9, 10]) assert.strictEqual(t.model.item(m), undefined, `#${m} is gone`);
+    copiesRound(t, 3);
+    const src = t.node("i20_src");
+    assert.deepStrictEqual([src.kind, src.type, src.why], ["value.unresolved", "profile", "i20_src: curve #8 is gone"]);
+    assert.deepStrictEqual([t.statusOf("i20").state, t.statusOf("i20_src").state, t.statusOf("i20_src").error], ["blocked", "error", "i20_src: curve #8 is gone"]);
+    undoOnce(t);
+    undoOnce(t);
+    assert.strictEqual(JSON.stringify(t.nodes()), before);
+    assert.deepStrictEqual(t.model.nodes(), t.nodes());
+    t.free();
+}
+
+// 2. A count expression: `=holes` with holes 4 gives 3 copies, the node's count the text.
+//    3. holes set to 2.5 by another client: the document refuses the sketch node, the pattern
+//    reads back with that error in the forge's words, and the copies keep their last shapes.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { holes: 4 } });
+    countedPattern(t);
+    t.run({ op: "sketch_pattern_edit", id: 3, exprs: { count: "=holes" }, copies: COPIES });
+    assert.deepStrictEqual(t.item(3).instances, [4, 5, 6]);
+    for (const m of [7, 8]) assert.strictEqual(t.model.item(m), undefined, `#${m} is gone`);
+    assert.strictEqual(t.node("i1").features[0].count, "=holes");
+    assert.strictEqual(t.item(3).exprs.count, "=holes");
+    assert.deepStrictEqual(notOk(t), []);
+    copiesRound(t, 4);
+    const shapes = [4, 5, 6].map((m) => JSON.stringify(t.node(`i${m}`).meta.forge.shape));
+    // holes 6 set by another client: the sketch holds an expression (its count), so the copy
+    // items read back where the node solves them, 60 degrees apart
+    t.raw({ op: "param", name: "holes", value: 6 });
+    for (const m of [4, 5, 6]) {
+        const s = t.item(m).shape, a = Math.PI / 3 * (m - 3);
+        assert.ok(near(s.cx, 10 * Math.cos(a), 1e-6) && near(s.cy, 10 * Math.sin(a), 1e-6), `#${m}: ${JSON.stringify(s)}`);
+    }
+    t.raw({ op: "param", name: "holes", value: 2.5 });
+    const st = JSON.parse(wasm[K + "document_evaluate"](t.doc, false)).find((s) => s.id === "i1");
+    assert.strictEqual(st.state, "error", JSON.stringify(st));
+    const g = t.item(3);
+    assert.ok(typeof g.error === "string" && /^Pattern 1's count is 2\.5: /.test(g.error), JSON.stringify(g.error));
+    assert.strictEqual(t.item(2).error, undefined, "only the pattern the document names");
+    assert.deepStrictEqual([4, 5, 6].map((m) => JSON.stringify(t.node(`i${m}`).meta.forge.shape)), shapes);
+    t.free();
+}
+
+// 4. A record on a copy: a reference distance from copy 2's centre (#5) to its source's binds
+//    to the node's copy-2 centre (the feature's second copy, at 120 degrees), applies, and
+//    still holds after a count change that keeps the copy (now at 240 degrees). The node's
+//    constraints name the copy's entity by the file's id: they know no place names.
+{
+    const t = fresh();
+    countedPattern(t);
+    const span = 2 * 10 * Math.sin(Math.PI / 3);
+    const records = [
+        { id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] },
+        { id: 2, kind: "distance", refs: [{ curve: 5, at: "centre" }, { curve: 2, at: "centre" }], value: span, driving: false },
+    ];
+    t.run({ op: "edit", items: [{ id: 1, constraints: records }] });
+    const holds = (deg) => {
+        const nd = t.node("i1"), k = nd.constraints.find((x) => x.kind === "distance");
+        assert.ok(k, JSON.stringify(nd.constraints));
+        assert.strictEqual(k.b, "2:centre");
+        assert.strictEqual(k.a, nd.features[0].copies[1][0], "copy 2's centre");
+        const p = pointsOf(nd)[k.a], a = deg * Math.PI / 180;
+        assert.ok(near(p[0], 10 * Math.cos(a), 1e-6) && near(p[1], 10 * Math.sin(a), 1e-6), `${k.a} at ${JSON.stringify(p)}`);
+        assert.ok(near(k.value, span, 1e-9) && k.driving === false, JSON.stringify(k));
+    };
+    holds(120);
+    assert.deepStrictEqual(notOk(t), []);
+    t.run({ op: "sketch_pattern_edit", id: 3, count: 3, copies: COPIES });
+    assert.deepStrictEqual(t.item(3).instances, [4, 5]);
+    holds(240);
+    assert.deepStrictEqual(notOk(t), []);
+    copiesRound(t, 3);
+    t.free();
+}
+
 // The census: every file with forge records (the examples, the fixtures, the golden corpus's
 // documents), upgraded: every sketch node evaluates, every switched curve draws as a plain
 // curve of its read-back shape, every body as before.
