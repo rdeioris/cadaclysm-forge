@@ -208,11 +208,13 @@ export function recordConstraint(k, spotId) {
 // the records the session applied, in record order (an angle literal in degrees, an
 // expression as its text, `driving` only where false). `from[i]` says where constraint `i`
 // came from: { curve } or { record }. Throws where the records the session applied are not
-// the ones it holds.
-//   -> { entities, constraints, from }
-export function sketchLists(model, curves, records) {
+// the ones it holds. A session with live features (`model.features`) is written by
+// `featureLists` instead (`w` the kernel, `exprs` its count expressions); otherwise
+// `features` is undefined.
+//   -> { entities, constraints, from, features }
+export function sketchLists(model, curves, records, { w, exprs } = {}) {
+    if (model.features?.size) return featureLists(w, model, curves, records, exprs);
     const entities = [], constraints = [], from = [];
-    const fields = (kind, refs) => Object.fromEntries(FIELDS[kind].map((f, i) => [f, refs[i]]));
     const held = curves.filter((c) => model.described.has(c.id));
     for (const c of held) {
         for (const e of model.described.get(c.id).entities) entities.push(e.point || e.construction ? { ...e } : { ...e, construction: true });
@@ -223,22 +225,110 @@ export function sketchLists(model, curves, records) {
             from.push({ curve: c.id });
         }
     }
-    const applied = new Set(model.applied.filter((id) => model.kernelOf.has(id)));
-    if (applied.size !== model.kernelOf.size) throw new Error(`sketch ${model.sketchId}: the session holds records it did not apply`);
     const spotId = (curve, at) => model.described.get(curve)?.spots[at];
-    for (const k of records) {
-        if (!applied.has(k.id)) continue;
-        const r = recordConstraint(k, spotId);
-        if (r.stale || r.error) throw new Error(`sketch ${model.sketchId}: ${r.error}`);
-        const out = { kind: r.kind, ...fields(r.kind, r.refs) };
-        if (r.value !== undefined) out.value = r.kind === "angle" && typeof r.value === "number" ? r.value * 180 / Math.PI : r.value;
-        if (r.driving === false) out.driving = false;
-        if (r.sense) out.sense = r.sense;
-        if (r.end) out.end = r.end;
-        constraints.push(out);
+    for (const k of appliedRecords(model, records)) {
+        constraints.push(writtenRecord(model, k, spotId));
         from.push({ record: k.id });
     }
-    return { entities, constraints, from };
+    return { entities, constraints, from, features: undefined };
+}
+const fields = (kind, refs) => Object.fromEntries(FIELDS[kind].map((f, i) => [f, refs[i]]));
+// The records the session applied, in record order. Throws where they are not the ones it holds.
+function appliedRecords(model, records) {
+    const applied = new Set(model.applied.filter((id) => model.kernelOf.has(id)));
+    if (applied.size !== model.kernelOf.size) throw new Error(`sketch ${model.sketchId}: the session holds records it did not apply`);
+    return records.filter((k) => applied.has(k.id));
+}
+// Record `k` as the node writes it, its refs through `spotId(curve, at)`.
+function writtenRecord(model, k, spotId) {
+    const r = recordConstraint(k, spotId);
+    if (r.stale || r.error) throw new Error(`sketch ${model.sketchId}: ${r.error}`);
+    const out = { kind: r.kind, ...fields(r.kind, r.refs) };
+    if (r.value !== undefined) out.value = r.kind === "angle" && typeof r.value === "number" ? r.value * 180 / Math.PI : r.value;
+    if (r.driving === false) out.driving = false;
+    if (r.sense) out.sense = r.sense;
+    if (r.end) out.end = r.end;
+    return out;
+}
+
+// The node's lists for built session `model` with live features, from the session's own
+// `sketch_to_json`: its entities in order, its constraints in order but the features' own
+// moved last (their indices in `features` renumbered to match). A load adds the constraints
+// one by one, each solved where the last left the geometry; a count changed since the file
+// was written makes the step angle new, so the curves' and records' constraints (a `fix`
+// holds a point where it is when added) go in before it moves anything.
+// Kernel ids are named back as the forge's keys: a plain curve's entities as
+// `curveEntities` names them, a feature polygon's spots under its curve's keys
+// (`<curve>:<at>`), and every other entity (pattern copies, step lines, a null centre's
+// point, a polygon's incircle) by its session id prefixed `k` ("kp12"). Curve entities are
+// `"construction": true`. A record is written as `sketchLists` writes it (an expression as
+// its text); a feature's count is its `exprs` text where it has one (`exprs`:
+// Map<item, { count?, count2?, sides? }>, a polygon's `sides` its `count`), else the
+// session's number. `from[i]` is { record }, { curve } (a curve's internal constraints) or
+// { feature: item } (the feature's constraints, and a null centre's fix). Throws where a
+// constraint is none of these.
+//   -> { entities, constraints, features, from }
+export function featureLists(w, model, curves, records, exprs = new Map()) {
+    const json = JSON.parse(w.cadaclysm_blacksmith_sketch_to_json(model.h));
+    const nameOf = new Map(model.entityId);
+    for (const [key, kid] of model.entity) if (!nameOf.has(kid)) nameOf.set(kid, key);
+    const name = (jid) => nameOf.get(Number(jid.slice(1))) ?? `k${jid}`;
+    const names = (list) => list.map(name);
+    const entities = json.entities.map((e) => {
+        const out = { ...e, id: name(e.id) };
+        if (e.line) out.line = names(e.line);
+        else if (e.circle) out.circle = [name(e.circle[0]), e.circle[1]];
+        for (const k of ["arc", "bezier", "conic", "nurbs"]) if (e[k]) out[k] = names(e[k]);
+        if (!e.point && !e.reference) out.construction = true;
+        return out;
+    });
+    // where each constraint came from, by kernel constraint id
+    const cids = Array.from(w.cadaclysm_blacksmith_sketch_constraints(model.h));
+    const source = new Map();
+    for (const [curve, part] of model.parts) for (const cid of part.internal ?? []) source.set(cid, { curve });
+    const fids = Array.from(w.cadaclysm_blacksmith_sketch_features(model.h));
+    const itemOf = new Map([...model.features].map(([item, f]) => [f.fid, item]));
+    const jf = json.features ?? [];
+    jf.forEach((f, j) => {
+        for (const i of f.constraints) source.set(cids[i], { feature: itemOf.get(fids[j]) });
+    });
+    for (const [item, f] of model.features) if (f.originFix !== undefined) source.set(f.originFix, { feature: item });
+    const recordAt = new Map(appliedRecords(model, records).map((k) => [model.kernelOf.get(k.id), k]));
+    const spotId = (curve, at) => nameOf.get(model.entity.get(`${curve}:${at}`));
+    const rows = json.constraints.map((k, i) => {
+        const cid = cids[i], record = recordAt.get(cid);
+        if (record) return { out: writtenRecord(model, record, spotId), src: { record: record.id } };
+        const src = source.get(cid);
+        if (!src) throw new Error(`sketch ${model.sketchId}: session constraint ${cid} (${k.kind}) is no curve's, record's or feature's`);
+        const out = { ...k };
+        for (const f of FIELDS[k.kind] ?? []) if (typeof k[f] === "string") out[f] = name(k[f]);
+        return { out, src };
+    });
+    const order = [...rows.keys()].filter((i) => rows[i].src.feature === undefined)
+        .concat([...rows.keys()].filter((i) => rows[i].src.feature !== undefined));
+    const at = new Map(order.map((i, k) => [i, k]));
+    const constraints = order.map((i) => rows[i].out), from = order.map((i) => rows[i].src);
+    const features = jf.map((f, j) => {
+        const e = exprs.get(itemOf.get(fids[j])) ?? {};
+        const out = { ...f, constraints: f.constraints.map((i) => at.get(i)) };
+        if (typeof f.angle === "number") out.angle = at.get(f.angle);
+        if (Array.isArray(f.dimensions)) out.dimensions = f.dimensions.map((p) => (Array.isArray(p) ? p.map((i) => at.get(i)) : p));
+        for (const k of ["centre", "circumcircle", "incircle"]) if (typeof f[k] === "string") out[k] = name(f[k]);
+        for (const k of ["entities", "steps", "corners", "sides"]) if (Array.isArray(f[k])) out[k] = names(f[k]);
+        for (const k of ["instances", "copies"]) if (Array.isArray(f[k])) out[k] = f[k].map(names);
+        const count = f.kind === "polygon" ? e.sides : e.count;
+        if (typeof count === "string") out.count = count;
+        // a circular count that moves takes its step angle with it: the angle dimension is
+        // the total angle over the count (360) or over the gaps (less), as `patternArgs`
+        if (f.kind === "pattern_circular" && typeof count === "string") {
+            const total = model.features.get(itemOf.get(fids[j])).angle;
+            const n = /^\s*[A-Za-z_]\w*\s*$/.test(count.slice(1)) ? count.slice(1).trim() : `(${count.slice(1)})`;
+            constraints[out.angle] = { ...constraints[out.angle], value: total === 360 ? `=${total} / ${n}` : `=${total} / (${n} - 1)` };
+        }
+        if (f.kind === "pattern_rectangular" && typeof e.count2 === "string") out.count2 = e.count2;
+        return out;
+    });
+    return { entities, constraints, features, from };
 }
 
 // One curve into the session: its spots (`at` -> kernel id), every kernel id it made,
@@ -440,13 +530,15 @@ function buildInto(w, h, sketch, curves, test, skip, features = []) {
     for (const c of curves) {
         if (featured.has(c.id)) continue;
         let got;
+        const before = model.internal.length;
         try {
             got = addCurve(w, h, c, model.internal);
         } catch (e) {
             model.refused.push({ id: null, error: typeof e === "string" ? e : `${c.kind} ${c.id}: ${message(e)}` });
             continue;
         }
-        const part = { kind: c.kind, ids: got.ids };
+        // `internal`: the kernel ids of the curve's own constraints (`featureLists`' `from`)
+        const part = { kind: c.kind, ids: got.ids, internal: model.internal.slice(before) };
         if (got.reversed !== undefined) part.reversed = got.reversed;
         model.parts.set(c.id, part);
         for (const id of got.ids) model.curveOf.set(id, c.id);
@@ -921,7 +1013,8 @@ export function copyCurve(m, c, copyOf, n, { turned, mirror }) {
 // `fid` the kernel's feature id, `list` the call's list (a pattern's `[k, m, s, d, ...]`,
 // a polygon's `[feature, centre, circumcircle, incircle, corners..., sides...]`), each
 // copy `copyCurve`'s form (index from 1, the source's spots mapped to the copy's kernel
-// ids), `origin` the point a null centre made. Throws "<kind> <item>: <kernel words>".
+// ids), `origin` the point a null centre made and `originFix` the fix on it; a circular
+// pattern's `angle` is its total angle in degrees. Throws "<kind> <item>: <kernel words>".
 export function addFeatures(w, model, features) {
     for (const f of features) {
         let got;
@@ -968,13 +1061,14 @@ function addPatternFeature(w, model, f) {
         let o;
         if (f.centre === null || f.centre === undefined) {
             o = w.cadaclysm_blacksmith_sketch_add_point(model.h, 0, 0);
-            w.cadaclysm_blacksmith_sketch_constrain(model.h, FIX, Uint32Array.of(o), 0, true, 0, 0);
+            out.originFix = w.cadaclysm_blacksmith_sketch_constrain(model.h, FIX, Uint32Array.of(o), 0, true, 0, 0);
             out.origin = o;
         } else {
             o = model.entity.get(`${f.centre.curve}:${f.centre.at}`);
             if (o === undefined || w.cadaclysm_blacksmith_sketch_kind(model.h, o) !== 0) throw "the centre is not a point on the sketch";
         }
         list = w.cadaclysm_blacksmith_sketch_pattern_circular(model.h, ents, o, count, step);
+        out.angle = f.angle;
     } else if (f.kind === "rectangular") {
         const { a, b } = patternArgs(f);
         list = w.cadaclysm_blacksmith_sketch_pattern_rectangular(model.h, ents, a[0], a[1], a[2], b[0], b[1], b[2]);

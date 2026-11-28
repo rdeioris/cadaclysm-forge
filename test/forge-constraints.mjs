@@ -14,7 +14,7 @@ import { mergedEnds, remapMerged, remapExploded } from "../forge-constraints.js"
 import { dimensionValue } from "../forge-constraints.js";
 import { geometryOf } from "../forge-constraints.js";
 import { curveEntities, recordConstraint, sketchLists } from "../forge-constraints.js";
-import { Model, openDocument } from "../forge-model.js";
+import { Model, openDocument, UNITS } from "../forge-model.js";
 import { pageItems } from "../forge-commands.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -1127,5 +1127,131 @@ const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} vs
     const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 })];
     const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 1, angle: 360 }];
     assert.throws(() => buildModel(w, sketch([]), cs, { features }), /^circular 9: /);
+}
+
+// ---- the node's lists of a sketch with live features ----
+
+// A raw document: parameters `params`, the sketch node `s` from `lists` and a
+// `curve.from_sketch` node per name in `reads` (`r0`, `r1`, ...).
+function rawDoc(lists, params, reads) {
+    const doc = w.cadaclysm_blacksmith_document_new(UNITS);
+    const apply = (op) => w.cadaclysm_blacksmith_document_apply(doc, JSON.stringify(op), null);
+    for (const [name, value] of Object.entries(params)) apply({ op: "param", name, value });
+    apply({ op: "add", node: { id: "s", kind: "sketch", entities: lists.entities, constraints: lists.constraints, features: lists.features } });
+    reads.forEach((entity, i) => apply({ op: "add", node: { id: `r${i}`, kind: "curve.from_sketch", sketch: "s", entity } }));
+    return {
+        doc,
+        apply,
+        states: () => new Map(JSON.parse(w.cadaclysm_blacksmith_document_evaluate(doc, true)).map((s) => [s.id, s.state])),
+        // a circle node's centre: the circumcentre of its first three Bezier ends
+        centre: (id) => {
+            const b = w.cadaclysm_blacksmith_document_result_beziers(doc, id, null);
+            const [p, q, r] = [0, 1, 2].map((k) => [b[16 * k] / b[16 * k + 3], b[16 * k + 1] / b[16 * k + 3]]);
+            const d = 2 * (p[0] * (q[1] - r[1]) + q[0] * (r[1] - p[1]) + r[0] * (p[1] - q[1]));
+            const s = (v) => v[0] * v[0] + v[1] * v[1];
+            return [(s(p) * (q[1] - r[1]) + s(q) * (r[1] - p[1]) + s(r) * (p[1] - q[1])) / d,
+                (s(p) * (r[0] - q[0]) + s(q) * (p[0] - r[0]) + s(r) * (q[0] - p[0])) / d];
+        },
+        free: () => w.cadaclysm_blacksmith_document_free(doc),
+    };
+}
+const nearXY = ([x, y], t, what) => assert.ok(Math.abs(x - 10 * Math.cos(t)) < 1e-6 && Math.abs(y - 10 * Math.sin(t)) < 1e-6, `${what}: ${x}, ${y}`);
+
+// A plain sketch's lists are what they were (pinned from before features): the circle alone,
+// and with an expression record; no `features`.
+{
+    const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 })];
+    const records = [{ id: 1, kind: "diameter", refs: [{ curve: 2, at: "curve" }], value: 6, driving: true, expr: "=2 * r" }];
+    for (const [recs, want] of [
+        [[], '{"entities":[{"id":"2:centre","point":[10,0]},{"id":"2:curve","circle":["2:centre",3],"construction":true}],"constraints":[],"from":[]}'],
+        [records, '{"entities":[{"id":"2:centre","point":[10,0]},{"id":"2:curve","circle":["2:centre",3],"construction":true}],"constraints":[{"kind":"diameter","circle":"2:curve","value":"=2 * r"}],"from":[{"record":1}]}'],
+    ]) {
+        const m = buildModel(w, sketch(recs), cs);
+        try {
+            const lists = sketchLists(m, cs, recs, { w, exprs: new Map() });
+            assert.equal(JSON.stringify(lists), want);
+            assert.equal(lists.features, undefined);
+        } finally {
+            freeModel(w, m);
+        }
+    }
+}
+
+// The circular pattern of 6 with its count `=holes`: the node evaluates, copy 3 sits at 180
+// degrees; at `holes = 4` copy 4 is gone and copy 3 sits at 270. The source's centre is fixed
+// by a record (a free source would turn with the new step).
+{
+    const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 })];
+    const records = [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }], driving: true }];
+    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 6, angle: 360 }];
+    const m = buildModel(w, sketch(records), cs, { features });
+    let t;
+    try {
+        const lists = sketchLists(m, cs, records, { w, exprs: new Map([[9, { count: "=holes" }]]) });
+        assert.equal(lists.features.length, 1);
+        assert.equal(lists.features[0].count, "=holes");
+        t = rawDoc(lists, { holes: 6 }, ["2:curve#3", "2:curve#4"]);
+        let st = t.states();
+        assert.deepEqual([st.get("s"), st.get("r0"), st.get("r1")], ["ok", "ok", "ok"], JSON.stringify([...st]));
+        nearXY(t.centre("r0"), Math.PI, "copy 3 at 6");
+        t.apply({ op: "param", name: "holes", value: 4 });
+        st = t.states();
+        assert.equal(st.get("s"), "ok");
+        assert.notEqual(st.get("r1"), "ok", "copy 4 at holes = 4");
+        assert.equal(st.get("r0"), "ok");
+        nearXY(t.centre("r0"), 3 * Math.PI / 2, "copy 3 at 4");
+    } finally {
+        t?.free();
+        freeModel(w, m);
+    }
+}
+
+// A record's expression is its text; `from` names the feature, the curve and the record.
+{
+    const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 }), curve(3, "rect", { x0: 30, y0: 0, x1: 34, y1: 2 })];
+    const records = [{ id: 1, kind: "diameter", refs: [{ curve: 2, at: "curve" }], value: 6, driving: true, expr: "=2 * r" }];
+    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 6, angle: 360 }];
+    const m = buildModel(w, sketch(records), cs, { features });
+    try {
+        const lists = sketchLists(m, cs, records, { w, exprs: new Map() });
+        const i = lists.from.findIndex((f) => f.record === 1);
+        assert.deepEqual(lists.constraints[i], { kind: "diameter", circle: "2:curve", value: "=2 * r" });
+        assert.equal(lists.from.filter((f) => f.curve === 3).length, 4, "the rect's own four");
+        assert.equal(lists.from.filter((f) => f.feature === 9).length, lists.from.length - 5);
+        assert.ok(lists.from.every((f) => f.record === 1 || f.curve === 3 || f.feature === 9));
+        assert.equal(lists.features[0].count, 6, "a count with no expression stays a number");
+        assert.ok(lists.entities.filter((e) => !e.point).every((e) => e.construction === true));
+        const t = rawDoc(lists, { r: 3 }, ["2:curve#5"]);
+        try {
+            const st = t.states();
+            assert.deepEqual([st.get("s"), st.get("r0")], ["ok", "ok"]);
+            nearXY(t.centre("r0"), 5 * Math.PI / 3, "copy 5");
+        } finally {
+            t.free();
+        }
+    } finally {
+        freeModel(w, m);
+    }
+}
+
+// The polygon with `sides` `=n`: at n = 7 the node is ok and side 6 is a place name, side 7 not.
+{
+    const cs = [curve(2, "polygon", { cx: 5, cy: -3, r: 10, sides: 7, angle: 20 })];
+    const m = buildModel(w, sketch([]), cs, { features: [{ item: 9, kind: "polygon", curve: 2, sides: 7 }] });
+    try {
+        const lists = sketchLists(m, cs, [], { w, exprs: new Map([[9, { sides: "=n" }]]) });
+        assert.equal(lists.features[0].count, "=n");
+        assert.equal(lists.features[0].circumcircle, "2:ring");
+        const t = rawDoc(lists, { n: 7 }, ["2:ring#side6", "2:ring#side7"]);
+        try {
+            const st = t.states();
+            assert.deepEqual([st.get("s"), st.get("r0")], ["ok", "ok"], JSON.stringify([...st]));
+            assert.notEqual(st.get("r1"), "ok");
+        } finally {
+            t.free();
+        }
+    } finally {
+        freeModel(w, m);
+    }
 }
 console.log("forge-constraints.mjs: ok");
