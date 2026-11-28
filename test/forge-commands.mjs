@@ -2715,7 +2715,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     t.run({ op: "primitive", id: 11, kind: "coil", plane: "top", dims: [15, 2, 8, 4] });
     t.run({ op: "set", id: 11, exprs: { "dims.1": "=hole_d / 11" } });
     t.raw({ op: "variants", variants: [{ name: "big", params: { hole_d: 30 } }] });
-    const variants = () => JSON.parse(wasm[K + "document_save"](t.doc)).variants;
+    const variants = () => JSON.parse(wasm[K + "document_save"](t.doc)).configurations;
     const nodes0 = JSON.stringify(t.nodes()), params0 = docParams(t), variants0 = JSON.stringify(variants());
     const rev = t.revision();
     const { op } = t.run({ op: "params", rename: { from: "hole_d", to: "hole" } });
