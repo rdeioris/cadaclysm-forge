@@ -1093,15 +1093,8 @@ function addPatternFeature(w, model, f) {
     let list;
     if (f.kind === "circular") {
         const { count, step } = patternArgs(f);
-        let o;
-        if (f.centre === null || f.centre === undefined) {
-            o = w.cadaclysm_blacksmith_sketch_add_point(model.h, 0, 0);
-            out.originFix = w.cadaclysm_blacksmith_sketch_constrain(model.h, FIX, Uint32Array.of(o), 0, true, 0, 0);
-            out.origin = o;
-        } else {
-            o = model.entity.get(`${f.centre.curve}:${f.centre.at}`);
-            if (o === undefined || w.cadaclysm_blacksmith_sketch_kind(model.h, o) !== 0) throw "the centre is not a point on the sketch";
-        }
+        const { o, fix } = patternCentre(w, model, f.centre);
+        if (fix !== undefined) Object.assign(out, { originFix: fix, origin: o });
         list = w.cadaclysm_blacksmith_sketch_pattern_circular(model.h, ents, o, count, step);
         out.angle = f.angle;
     } else if (f.kind === "rectangular") {
@@ -1113,18 +1106,11 @@ function addPatternFeature(w, model, f) {
     list = Array.from(list);
     const [k, per] = list;
     const made = list.slice(4, 4 + k * per);
-    const copies = [];
-    for (let j = 0; j < k; j++) {
-        let at = 0;
-        for (const c of sources) {
-            const own = model.parts.get(c.id).ids;
-            const copyOf = new Map(own.map((id, i) => [id, made[j * per + at + i]]));
-            at += own.length;
-            const { id: _, ...copy } = copyCurve(model, c, copyOf, undefined, { turned: f.kind === "circular", mirror: false });
-            const item = f.items?.[copies.length];
-            copies.push({ source: c.id, index: j + 1, ...copy });
-            for (const [src, id] of copyOf) model.placeOf.set(id, { src, index: j + 1 });
-            if (item === undefined) continue;
+    const copies = eachCopy(model, sources, made, k, per, (c, copyOf, index, n) => {
+        const { id: _, ...copy } = copyCurve(model, c, copyOf, undefined, { turned: f.kind === "circular", mirror: false });
+        const item = f.items?.[n];
+        for (const [src, id] of copyOf) model.placeOf.set(id, { src, index });
+        if (item !== undefined) {
             for (const id of copy.ids) if (!model.curveOf.has(id)) model.curveOf.set(id, item);
             for (const [spot, id] of Object.entries(copy.spots)) {
                 if (id === undefined) continue;
@@ -1132,8 +1118,52 @@ function addPatternFeature(w, model, f) {
                 if (!model.owner.has(id)) model.owner.set(id, { curve: item, at: spot });
             }
         }
-    }
+        return { source: c.id, index, ...copy };
+    });
     return { list, copies, ...out };
+}
+
+// A circular pattern's centre in session `model`: where `centre` is null, the sketch origin
+// as a new point, fixed (`{ o, fix }`: the point and the fix's kernel id); else the point
+// spot `centre` (`{ curve, at }`) names (`{ o }`). Throws "the centre is not a point on the
+// sketch".
+export function patternCentre(w, model, centre) {
+    if (centre === null || centre === undefined) {
+        const o = w.cadaclysm_blacksmith_sketch_add_point(model.h, 0, 0);
+        return { o, fix: w.cadaclysm_blacksmith_sketch_constrain(model.h, FIX, Uint32Array.of(o), 0, true, 0, 0) };
+    }
+    const o = model.entity.get(`${centre.curve}:${centre.at}`);
+    if (o === undefined || w.cadaclysm_blacksmith_sketch_kind(model.h, o) !== 0) throw "the centre is not a point on the sketch";
+    return { o };
+}
+
+// The one copy order of a pattern call (Decision 1): its copies' kernel ids `made` (the
+// call's list from 4, or a mirror's from 0) are `k` blocks of `per`, one block per copy, each
+// block the sources' own ids in the order `sources` gives them. `each(c, copyOf, index, n)`
+// for every copy of every source, copy-major: `copyOf` maps source `c`'s own ids to the
+// copy's, `index` counts the copies from 1, `n` counts the calls from 0. Returns what each
+// gave, in that order -- the order the live pattern's `instances` follow.
+export function eachCopy(model, sources, made, k, per, each) {
+    const out = [];
+    for (let j = 0; j < k; j++) {
+        let at = 0;
+        for (const c of sources) {
+            const own = model.parts.get(c.id).ids;
+            const copyOf = new Map(own.map((id, i) => [id, made[j * per + at + i]]));
+            at += own.length;
+            out.push(each(c, copyOf, j + 1, out.length));
+        }
+    }
+    return out;
+}
+
+// A circular pattern call's construction step lines (their kernel ids `steps`), as
+// `madeByCall` curves: line `i` numbered `idFor(i)`.
+export function stepLines(w, model, steps, idFor) {
+    return steps.map((e, i) => {
+        const [a, b] = Array.from(w.cadaclysm_blacksmith_sketch_ends(model.h, e));
+        return { id: idFor(i), kind: "line", shape: {}, spots: { start: a, end: b, curve: e }, ids: [e], extra: { construction: true } };
+    });
 }
 
 // ---- what a session call made (a pattern, a mirror), as page curves and records ----

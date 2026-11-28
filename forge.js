@@ -10638,7 +10638,9 @@ function loadDocument(text, { upgrade = true } = {}) {
         undoOrder.reset();
         openWorkerReplica();
         afterChange({ reset: true });
-        // a count another client changed (Correction 5): the copies it now makes take new ids
+        // a count another client changed (Correction 5): the copies it now makes take new ids,
+        // `nextId` on: `run`'s `reserve` bumps `nextId` past `copies`, so nothing else takes
+        // them, and the command's re-run past a sketch the probe refuses keeps `copies`
         if (upgrade && sketchesToUpgrade(model).length) {
             const want = copiesToUpgrade(model);
             await run(want ? { op: "upgrade_sketches", copies: Array.from({ length: want }, (_, k) => nextId + k) } : { op: "upgrade_sketches" });

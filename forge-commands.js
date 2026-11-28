@@ -255,7 +255,7 @@ import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
 import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, dimensionValue, sketchLists, curveEntities, writeBack, refusalOf } from "./forge-constraints.js";
-import { copyCurve, patternArgs, featureCopies } from "./forge-constraints.js";
+import { copyCurve, patternArgs, featureCopies, patternCentre, eachCopy, stepLines } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
 
@@ -3811,14 +3811,7 @@ function sketchCopies(d, cmd, op) {
             const { step } = patternArgs({ kind: "circular", count, angle });
             const centre = get(cmd, "centre");
             call = (m, ents) => {
-                let o;
-                if (centre === null || centre === undefined) {
-                    o = d.kernel.cadaclysm_blacksmith_sketch_add_point(m.h, 0, 0);
-                    d.kernel.cadaclysm_blacksmith_sketch_constrain(m.h, SKETCH_FIX, Uint32Array.of(o), 0, true, 0, 0);
-                } else {
-                    o = m.entity.get(`${get(centre, "curve")}:${get(centre, "at")}`);
-                    if (o === undefined || d.kernel.cadaclysm_blacksmith_sketch_kind(m.h, o) !== 0) fail("sketch_pattern: the centre is not a point on the sketch");
-                }
+                const { o } = patternCentre(d.kernel, m, centre === null || centre === undefined ? null : { curve: get(centre, "curve"), at: get(centre, "at") });
                 return d.kernel.cadaclysm_blacksmith_sketch_pattern_circular(m.h, Uint32Array.from(ents), o, count, step);
             };
         } else if (type === "rectangular") {
@@ -3862,21 +3855,8 @@ function sketchCopies(d, cmd, op) {
                 const [k, per, steps] = mirror ? [1, ents.length, 0] : list;
                 const copies = mirror ? list.slice(0, ents.length) : list.slice(4, 4 + k * per);
                 const turned = mirror || get(cmd, "type") === "circular";
-                const out = [];
-                for (let j = 0; j < k; j++) {
-                    let at = 0;
-                    for (const c of sources) {
-                        const own = m.parts.get(c.id).ids;
-                        const copyOf = new Map(own.map((id, i) => [id, copies[j * per + at + i]]));
-                        at += own.length;
-                        out.push(copyCurve(m, c, copyOf, nextId(), { turned, mirror }));
-                    }
-                }
-                for (const e of list.slice(4 + k * per, 4 + k * per + steps)) {
-                    const [a, b] = Array.from(w.cadaclysm_blacksmith_sketch_ends(m.h, e));
-                    out.push({ id: nextId(), kind: "line", shape: {}, spots: { start: a, end: b, curve: e }, ids: [e], extra: { construction: true } });
-                }
-                return out;
+                const out = eachCopy(m, sources, copies, k, per, (c, copyOf) => copyCurve(m, c, copyOf, nextId(), { turned, mirror }));
+                return [...out, ...stepLines(w, m, list.slice(4 + k * per, 4 + k * per + steps), nextId)];
             });
         } catch (e) {
             if (typeof e === "string") fail(`${op}: ${e}`);
@@ -3933,14 +3913,7 @@ function explodePattern(d, n, ids) {
         const call = (mm) => {
             if (f.kind === "circular") {
                 const { count, step } = patternArgs(f);
-                let o;
-                if (f.centre === null || f.centre === undefined) {
-                    o = w.cadaclysm_blacksmith_sketch_add_point(mm.h, 0, 0);
-                    w.cadaclysm_blacksmith_sketch_constrain(mm.h, SKETCH_FIX, Uint32Array.of(o), 0, true, 0, 0);
-                } else {
-                    o = mm.entity.get(`${f.centre.curve}:${f.centre.at}`);
-                    if (o === undefined || w.cadaclysm_blacksmith_sketch_kind(mm.h, o) !== 0) fail(`${op}: the centre is not a point on the sketch`);
-                }
+                const { o } = patternCentre(w, mm, f.centre);
                 return w.cadaclysm_blacksmith_sketch_pattern_circular(mm.h, ents, o, count, step);
             }
             const { a, b } = patternArgs(f);
@@ -3953,21 +3926,9 @@ function explodePattern(d, n, ids) {
                 const ks = list.slice(4, 4 + k * per);
                 if (copies.length < k * sources.length) fail(`${nameText(g.name)}: fewer \`copies\` ids than copies`);
                 if (ids.length < steps) fail(`${op}: fewer ids than pieces`);
-                const out = [];
-                for (let j = 0; j < k; j++) {
-                    let at = 0;
-                    for (const c of sources) {
-                        const own = m.parts.get(c.id).ids;
-                        const copyOf = new Map(own.map((id, i) => [id, ks[j * per + at + i]]));
-                        at += own.length;
-                        out.push(copyCurve(m, c, copyOf, copies[out.length], { turned: f.kind === "circular", mirror: false }));
-                    }
-                }
-                list.slice(4 + k * per, 4 + k * per + steps).forEach((e, i) => {
-                    const [a, b] = Array.from(w.cadaclysm_blacksmith_sketch_ends(m.h, e));
-                    out.push({ id: ids[i], kind: "line", shape: {}, spots: { start: a, end: b, curve: e }, ids: [e], extra: { construction: true } });
-                });
-                return out;
+                // the copies numbered as `syncCopies` numbered them: `instances` in the one order
+                const out = eachCopy(m, sources, ks, k, per, (c, copyOf, _index, n) => copyCurve(m, c, copyOf, copies[n], { turned: f.kind === "circular", mirror: false }));
+                return [...out, ...stepLines(w, m, list.slice(4 + k * per, 4 + k * per + steps), (i) => ids[i])];
             });
         } catch (e) {
             if (typeof e === "string") fail(`${op}: ${e}`);
@@ -3995,7 +3956,6 @@ function explodePattern(d, n, ids) {
 
 /// The curve kinds a sketch pattern or mirror copies.
 const COPIED_KINDS = ["line", "arc", "circle", "rect", "polygon", "polyline", "nurbs"];
-const SKETCH_FIX = 15;
 const messageOf = (e) => (e && e.message) || String(e);
 
 /// An airfoil's controls (the kernel's `naca_spline`: an open clamped cubic on uniform knots,

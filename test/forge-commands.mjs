@@ -3738,6 +3738,33 @@ const POLY12 = { cx: 30, cy: 0, r: 4 };
     t.free();
 }
 
+// Explode with a driving distance on copy 2 (#5) to its source: the record stays driving on
+// the now plain curve, every node evaluates, the copies stay where they were, and the stored
+// sketch re-solves with every record applying and the distance held.
+{
+    const t = fresh();
+    countedPattern(t);
+    const span = 2 * 10 * Math.sin(Math.PI / 3);
+    t.run({ op: "edit", items: [{ id: 1, constraints: [
+        { id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] },
+        { id: 2, kind: "distance", refs: [{ curve: 5, at: "centre" }, { curve: 2, at: "centre" }], value: span, driving: true },
+    ] }] });
+    assert.deepStrictEqual(notOk(t), []);
+    const placed = new Map([4, 5, 6, 7, 8].map((m) => [m, circleOf(t, `i${m}`)]));
+    t.run({ op: "explode", id: 3, ids: [21, 22] });
+    const dist = t.item(1).constraints.find((k) => k.kind === "distance");
+    assert.deepStrictEqual([dist.refs, dist.driving], [[{ curve: 5, at: "centre" }, { curve: 2, at: "centre" }], true]);
+    const k = t.node("i1").constraints.find((x) => x.kind === "distance");
+    assert.deepStrictEqual([k.a, k.b, k.driving !== false], ["5:centre", "2:centre", true]);   // the node leaves `driving` out when true
+    assert.deepStrictEqual(notOk(t), []);
+    for (const m of [4, 5, 6, 7, 8]) assert.ok(close(circleOf(t, `i${m}`), placed.get(m), 1e-6), `#${m}: ${JSON.stringify([circleOf(t, `i${m}`), placed.get(m)])}`);
+    const solved = solvedSketch(t, 1);
+    for (const [id, shape] of solved) assert.ok(close(shape, t.item(id).shape, 1e-9), `#${id} moved on a re-solve`);
+    const a = solved.get(5), b = solved.get(2);
+    assert.ok(near(Math.hypot(a.cx - b.cx, a.cy - b.cy), span, 1e-9), "the distance holds");
+    t.free();
+}
+
 // Delete: a copy alone is refused with nothing written; the group takes its copies along and
 // the body on copy 5 stands in; the source takes the group and its copies along.
 {
@@ -3788,6 +3815,57 @@ const POLY12 = { cx: 30, cy: 0, r: 4 };
     copiesRound(o, 8);
     assert.deepStrictEqual(sketchesToUpgrade(o.model), []);
     assert.strictEqual(copiesToUpgrade(o.model), 0);
+    o.free();
+}
+
+// Load, the count down: holes 6 -> 4 by another client, with a body on the last copy (#8).
+// Opened and upgraded (no ids wanted), #7 and #8 go, the body stands in naming #8, and the
+// rest evaluates.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { holes: 6 } });
+    countedPattern(t);
+    t.run({ op: "sketch_pattern_edit", id: 3, exprs: { count: "=holes" }, copies: COPIES });
+    t.run({ op: "solid", id: 20, from: 8, height: 5 });
+    assert.deepStrictEqual(notOk(t), []);
+    t.raw({ op: "param", name: "holes", value: 4 });
+    const text = wasm[K + "document_save"](t.doc);
+    t.free();
+    const o = fresh(text);
+    assert.deepStrictEqual(sketchesToUpgrade(o.model), [1]);
+    assert.strictEqual(copiesToUpgrade(o.model), 0);
+    o.run({ op: "upgrade_sketches" });
+    assert.deepStrictEqual(o.item(3).instances, [4, 5, 6]);
+    for (const m of [7, 8]) assert.strictEqual(o.model.item(m), undefined, `#${m} is gone`);
+    const src = o.node("i20_src");
+    assert.deepStrictEqual([src.kind, src.why], ["value.unresolved", "i20_src: curve #8 is gone"]);
+    assert.deepStrictEqual(notOk(o).map((s) => s.id).sort(), ["i20", "i20_src"]);
+    copiesRound(o, 4);
+    assert.deepStrictEqual(sketchesToUpgrade(o.model), []);
+    o.free();
+}
+
+// The upgrade's re-run past a sketch the probe refuses keeps its `copies`: an old sketch (#40,
+// records in its head only, a line 1e-10 long beside a fixed one, as forge-document.mjs's)
+// is skipped, and pattern 1 still takes its two new ids.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { holes: 6 } });
+    countedPattern(t);
+    t.run({ op: "sketch_pattern_edit", id: 3, exprs: { count: "=holes" }, copies: COPIES });
+    t.run({ op: "sketch", id: 40, mode: "offset", base: "top", offset: 5 });
+    t.run({ op: "add", id: 41, kind: "line", plane: 40, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
+    t.run({ op: "add", id: 42, kind: "line", plane: 40, shape: { x0: 20, y0: 0, x1: 20 + 1e-10, y1: 0 } });
+    t.raw({ op: "batch", ops: [{ op: "set", id: "i40", fields: { forge_constraints: [{ id: 1, kind: "fix", refs: [{ curve: 41, at: "start" }] }] } }, { op: "param", name: "holes", value: 8 }], message: "another client" });
+    const text = wasm[K + "document_save"](t.doc);
+    t.free();
+    const o = fresh(text);
+    assert.deepStrictEqual(sketchesToUpgrade(o.model), [1, 40]);
+    const { skipped } = o.run({ op: "upgrade_sketches", copies: [50, 51] });
+    assert.deepStrictEqual(skipped, [o.item(40).name]);
+    assert.deepStrictEqual(o.item(3).instances, [4, 5, 6, 7, 8, 50, 51]);
+    copiesRound(o, 8);
+    assert.strictEqual(o.node("i40").entities, undefined);
     o.free();
 }
 
