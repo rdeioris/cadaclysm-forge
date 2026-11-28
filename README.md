@@ -49,13 +49,26 @@ and a body mirror.
 | tab | tool | what it makes | kernel call |
 |---|---|---|---|
 | Sketch | airfoil | a NACA 4- or 5-digit section (by code, or a 4-digit's camber, position and thickness) placed by its leading edge, with a chord and an angle: one spline, its ends meeting at a closed trailing edge (an open one is closed by a line held to both ends); selected, its fields edit it again until a control point is dragged | `cadaclysm_blacksmith_naca_parse`, `cadaclysm_blacksmith_naca_spline` |
-| Sketch | pattern | copies of the picked curves on the same sketch, circular about the origin or a picked point (count, angle) or rectangular (two directions, counts and spacings), held by constraints so the original's size and the step drive them | `cadaclysm_blacksmith_sketch_pattern_circular`, `cadaclysm_blacksmith_sketch_pattern_rectangular` on the sketch session |
+| Sketch | pattern | copies of the picked curves on the same sketch, circular about the origin or a picked point (count, angle) or rectangular (two directions, counts and spacings), live: one item per copy, held by constraints so the original's size and the step drive them and a count can be an expression | `cadaclysm_blacksmith_sketch_pattern_circular`, `cadaclysm_blacksmith_sketch_pattern_rectangular` on the sketch session |
 | Sketch | mirror | the picked curves reflected across a line of the sketch, held symmetric to the originals | `cadaclysm_blacksmith_sketch_mirror` on the sketch session |
 | Sketch | move | the selected curves of one sketch slid and turned as a block in its plane (x, y, angle) about a pivot (their box's middle, or a snapped point), or copies of them so moved; on a constrained sketch what is held to them follows. The manipulator: arrows, plane squares and arcs; Shift drags free of the steps; click a handle to type a value | the sketch session's solve (`cadaclysm_blacksmith_sketch_drag`) where it has constraints |
 | Sketch | copy to plane | a sketch, its curves and constraints on another plane | none (page) |
 | Solid | move | every selected body (a pattern group: its instances) slid and turned about a pivot -- the middle of their box, or a snapped point (Set pivot, or Ctrl-click the manipulator's centre) -- by the manipulator or typed X, Y, Z and angles in world or object axes, or from one picked point to another; or copies of them so moved. The manipulator: arrows, plane squares and arcs; Shift drags free of the steps; click a handle to type a value | each body's place, its `solid.transform` |
 | Solid | pattern | bodies: a pattern group and one body per copy, circular about an axis, rectangular, or along a path; a feature: the cut or join placed again on its target | `placements.circular` / `placements.rectangular` / `placements.along` with `solid.pattern` and `solid.nth`; `solid.pattern_feature` |
 | Solid | mirror | bodies: a new mirrored body each, or the body joined with its mirror; a feature: the cut or join repeated across the plane | `placements.mirror` with `solid.pattern` and `solid.nth`; `solid.mirror` and `solid.join` (`solid.mirror_join` for a sheet on the plane); `solid.pattern_feature` |
+
+**Sketch patterns are live.** Sketch › pattern makes one item per copy under a pattern group. A
+count (and the second direction's count) takes a number or `=expression`, for example
+`=holes`, and the copies follow every change of the parameter, in one commit and one undo.
+Reopen the pattern to change its counts, angle, spacings or centre. **Explode** returns plain
+curves and drops the pattern. Deleting a single copy is refused; deleting the group takes its
+copies, and deleting a source curve takes the pattern with it. A polygon's `sides` takes an
+expression the same way, from 3 to 64. The `params` command reaches them with the keys
+`count:<item>`, `count2:<item>` and `sides:<item>`; the saved file keeps them in the sketch
+node's `features`. A count changed outside the forge, by another program on the
+saved file, is synced when the file loads. One limit: a pattern source that no constraint holds
+can move when its count changes outside a forge session (the kernel loads such a file in an order
+that does not hold it); pin it with a fix to avoid that.
 
 ## Parameters
 
