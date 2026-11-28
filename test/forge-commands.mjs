@@ -8,8 +8,8 @@
 // Run: node test/forge-commands.mjs   (after npm run setup)
 import assert from "node:assert";
 import { loadWasm } from "./package.mjs";
-import { Model, UNITS } from "../forge-model.js";
-import { command, commandOps, readItem, Draft, sketchFillet, trimmedCurves, kernelTakes, pageItems, touchesPlane, inverseOfPlaced } from "../forge-commands.js";
+import { Model, UNITS, openDocument } from "../forge-model.js";
+import { command, commandOps, readItem, Draft, sketchFillet, trimmedCurves, kernelTakes, pageItems, touchesPlane, inverseOfPlaced, sketchesToUpgrade, copiesToUpgrade } from "../forge-commands.js";
 import { buildModel, freeModel, solveModel, writeBack, addConstraint, removeConstraint, dragModel, setValue } from "../forge-constraints.js";
 import { isBody } from "../forge-model.js";
 import { docPicks } from "../forge-picks.js";
@@ -25,8 +25,9 @@ const ALONG = kernelTakes(wasm, "sheet.split_by_curve", "along");
 // What the 0.14 layer answered for the same commands, recorded before it went.
 const answers = JSON.parse(readFileSync(new URL("./fixtures/layer-0.14-answers.json", import.meta.url), "utf8")).commands;
 
-function fresh() {
-    const doc = wasm[K + "document_new"](UNITS);
+// A new document, or the one file `text` opens.
+function fresh(text = undefined) {
+    const doc = text === undefined ? wasm[K + "document_new"](UNITS) : openDocument(wasm, text);
     const model = new Model(wasm, doc);
     const run = (cmd) => {
         wasm[K + "document_evaluate"](doc, false);
@@ -3678,6 +3679,150 @@ const POLY12 = { cx: 30, cy: 0, r: 4 };
     sidesAt(t, 1, 7);
     refused(t, { op: "params", set: { n: 100 } }, /^Polygon 1: `sides` must be at most 64$/);
     t.free();
+}
+
+// ---- sketch patterns: explode, delete, load ----
+// Explode leaves a live pattern as the one-shot does: plain curves held by the session's
+// records. A delete takes a pattern's copies along with it, and a copy goes only with its
+// pattern. A file whose counts another client changed is caught up when it opens.
+
+// Explode: the copies are plain curves where they were, held by the session's records (four
+// rotations, a driving angle, the origin fixed at the first step line's start), the group
+// gone and the node's features with it; a record on a copy still binds that curve; the body
+// on copy 5 keeps its volume; the angle record re-spaces the copies.
+{
+    const t = fresh();
+    countedPattern(t);
+    const span = 2 * 10 * Math.sin(Math.PI / 3);
+    t.run({ op: "edit", items: [{ id: 1, constraints: [
+        { id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] },
+        { id: 2, kind: "distance", refs: [{ curve: 5, at: "centre" }, { curve: 2, at: "centre" }], value: span, driving: false },
+    ] }] });
+    t.run({ op: "solid", id: 20, from: 8, height: 5 });
+    assert.deepStrictEqual(notOk(t), []);
+    const vol = solidNow(t, "i20").volume;
+    const placed = new Map([4, 5, 6, 7, 8].map((m) => [m, circleOf(t, `i${m}`)]));
+    refused(t, { op: "explode", id: 3, ids: [21] }, /^explode: fewer ids than pieces$/);
+    t.run({ op: "explode", id: 3, ids: [21, 22] });
+    assert.strictEqual(t.model.item(3), undefined, "the group is gone");
+    assert.strictEqual(t.node("i3"), undefined);
+    for (const m of [4, 5, 6, 7, 8]) {
+        assert.strictEqual(t.model.item(m).kind, "circle", `#${m}`);
+        const c = t.item(m);
+        assert.deepStrictEqual([c.pattern, c.index, c.source, c.name, c.plane], [undefined, undefined, undefined, `Circle 1 ${m - 2}`, 1]);
+        assert.ok(close(circleOf(t, `i${m}`), placed.get(m), 1e-6), `#${m}: ${JSON.stringify([circleOf(t, `i${m}`), placed.get(m)])}`);
+    }
+    assert.deepStrictEqual([21, 22].map((n) => [t.item(n).kind, t.item(n).construction]), [["line", true], ["line", true]]);
+    const nd = t.node("i1");
+    assert.ok(!nd.features?.length, JSON.stringify(nd.features));
+    const records = t.item(1).constraints;
+    const kinds = records.map((k) => k.kind);
+    assert.strictEqual(kinds.filter((k) => k === "rotated").length, 4, JSON.stringify(kinds));
+    const angle = records.filter((k) => k.kind === "angle");
+    assert.ok(angle.length === 1 && near(angle[0].value, Math.PI / 3) && angle[0].driving === true, JSON.stringify(angle));
+    assert.ok(records.some((k) => k.kind === "fix" && k.refs[0].curve === 21 && k.refs[0].at === "start"), "the origin is the first step line's start, fixed");
+    assert.deepStrictEqual(records.map((k) => k.id), records.map((_, i) => i + 1));
+    const dist = records.find((k) => k.kind === "distance");
+    assert.deepStrictEqual(dist.refs, [{ curve: 5, at: "centre" }, { curve: 2, at: "centre" }]);
+    const k = nd.constraints.find((x) => x.kind === "distance");
+    assert.deepStrictEqual([k.a, k.b], ["5:centre", "2:centre"]);
+    assert.deepStrictEqual(notOk(t), []);
+    assert.ok(close(solidNow(t, "i20").volume, vol, 1e-6), `volume ${solidNow(t, "i20").volume} vs ${vol}`);
+    // the sketch as stored solves where the pattern put it, and the angle record drives it
+    for (const [id, shape] of solvedSketch(t, 1)) assert.ok(close(shape, t.item(id).shape, 1e-9), `#${id} moved on a re-solve`);
+    const spaced = solvedSketch(t, 1, (m) => assert.ok(setValue(wasm, m, angle[0].id, Math.PI / 6).ok));
+    for (const m of [4, 5, 6, 7, 8]) {
+        const a = Math.PI / 6 * (m - 3), s = spaced.get(m);
+        assert.ok(near(s.cx, 10 * Math.cos(a), 1e-6) && near(s.cy, 10 * Math.sin(a), 1e-6), `#${m} re-spaced: ${JSON.stringify(s)}`);
+    }
+    t.free();
+}
+
+// Delete: a copy alone is refused with nothing written; the group takes its copies along and
+// the body on copy 5 stands in; the source takes the group and its copies along.
+{
+    const t = fresh();
+    countedPattern(t);
+    t.run({ op: "solid", id: 20, from: 8, height: 5 });
+    refused(t, { op: "delete", ids: [5] }, /^Circle 1 3: a pattern's copy goes with its pattern — change the count or explode it$/);
+    const before = JSON.stringify(t.nodes());
+    t.run({ op: "delete", ids: [3] });
+    for (const m of [3, 4, 5, 6, 7, 8]) assert.strictEqual(t.model.item(m), undefined, `#${m} is gone`);
+    assert.strictEqual(t.model.item(2).kind, "circle");
+    assert.ok(!t.node("i1").features?.length, JSON.stringify(t.node("i1").features));
+    const src = t.node("i20_src");
+    assert.deepStrictEqual([src.kind, src.why], ["value.unresolved", "i20_src: curve #8 is gone"]);
+    assert.deepStrictEqual(notOk(t).map((s) => s.id).sort(), ["i20", "i20_src"]);
+    undoOnce(t);
+    assert.strictEqual(JSON.stringify(t.nodes()), before);
+    // the source: its record pruned as the page prunes it
+    t.run({ op: "delete", ids: [2], sketchConstraints: [{ sketch: 1, constraints: [] }] });
+    for (const m of [2, 3, 4, 5, 6, 7, 8]) assert.strictEqual(t.model.item(m), undefined, `#${m} is gone`);
+    assert.ok(!t.node("i1").features?.length, JSON.stringify(t.node("i1").features));
+    assert.deepStrictEqual(notOk(t).map((s) => s.id).sort(), ["i20", "i20_src"]);
+    t.free();
+}
+
+// Load (Correction 5): a file saved at holes 6, then holes 8 set by another client. Opened,
+// its sketch is listed for the upgrade, which needs two more copy ids (refused without
+// them); with them it makes seven copies at 45 degrees and the document evaluates.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { holes: 6 } });
+    countedPattern(t);
+    t.run({ op: "sketch_pattern_edit", id: 3, exprs: { count: "=holes" }, copies: COPIES });
+    assert.deepStrictEqual(t.item(3).instances, [4, 5, 6, 7, 8]);
+    t.raw({ op: "param", name: "holes", value: 8 });
+    const text = wasm[K + "document_save"](t.doc);
+    t.free();
+    const o = fresh(text);
+    assert.deepStrictEqual(sketchesToUpgrade(o.model), [1]);
+    assert.strictEqual(copiesToUpgrade(o.model), 2);
+    refused(o, { op: "upgrade_sketches" }, /^Pattern 1: fewer `copies` ids than copies$/);
+    o.run({ op: "upgrade_sketches", copies: [30, 31] });
+    assert.deepStrictEqual(o.item(3).instances, [4, 5, 6, 7, 8, 30, 31]);
+    assert.strictEqual(o.model.items().filter((it) => it.kind === "pattern_copy").length, 7);
+    for (const [m, k] of [[30, 6], [31, 7]]) assert.deepStrictEqual([o.item(m).pattern, o.item(m).index, o.item(m).name], [3, k, `Circle 1 ${k + 1}`]);
+    assert.strictEqual(o.node("i1").features[0].count, "=holes");
+    assert.deepStrictEqual(notOk(o), []);
+    copiesRound(o, 8);
+    assert.deepStrictEqual(sketchesToUpgrade(o.model), []);
+    assert.strictEqual(copiesToUpgrade(o.model), 0);
+    o.free();
+}
+
+// The same for a live polygon's chain: n 7 -> 5 by another client leaves its outline naming
+// sides the node no longer has; the upgrade on load names five, and the document evaluates.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { n: 7 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "polygon", plane: 1, shape: { cx: 0, cy: 0, r: 10, sides: 6, angle: 0 } });
+    t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }] }] });
+    t.run({ op: "set", id: 2, exprs: { sides: "=n" } });
+    assert.strictEqual(t.node("i2").entities.length, 7);
+    t.raw({ op: "param", name: "n", value: 5 });
+    const text = wasm[K + "document_save"](t.doc);
+    t.free();
+    const o = fresh(text);
+    assert.ok(notOk(o).some((s) => s.id === "i2"), "the outline names a side the node lost");
+    assert.deepStrictEqual(sketchesToUpgrade(o.model), [1]);
+    assert.strictEqual(copiesToUpgrade(o.model), 0);
+    o.run({ op: "upgrade_sketches" });
+    assert.deepStrictEqual(o.node("i2").entities, Array.from({ length: 5 }, (_, k) => `2:ring#side${k}`));
+    assert.strictEqual(o.item(2).shape.sides, 5);
+    assert.deepStrictEqual(notOk(o), []);
+    sidesAt(o, 2, 5);
+    assert.deepStrictEqual(sketchesToUpgrade(o.model), []);
+    o.free();
+}
+
+// An old file with nothing live loads as it is: nothing to upgrade, no ids wanted.
+{
+    const o = fresh(readFileSync(new URL("./fixtures/forge-tilted.json", import.meta.url), "utf8"));
+    assert.deepStrictEqual(sketchesToUpgrade(o.model), []);
+    assert.strictEqual(copiesToUpgrade(o.model), 0);
+    o.free();
 }
 
 // The census: every file with forge records (the examples, the fixtures, the golden corpus's

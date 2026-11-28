@@ -36,7 +36,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
 import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry, geometryOf, toShown, fromShown, namesIn } from "./forge-exprs.js";
-import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, isDirectKey, sketchesToUpgrade } from "./forge-commands.js";
+import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, isDirectKey, sketchesToUpgrade, copiesToUpgrade } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
 import * as sk from "./forge-constraints.js";
@@ -10638,7 +10638,11 @@ function loadDocument(text, { upgrade = true } = {}) {
         undoOrder.reset();
         openWorkerReplica();
         afterChange({ reset: true });
-        if (upgrade && sketchesToUpgrade(model).length) await run({ op: "upgrade_sketches" });
+        // a count another client changed (Correction 5): the copies it now makes take new ids
+        if (upgrade && sketchesToUpgrade(model).length) {
+            const want = copiesToUpgrade(model);
+            await run(want ? { op: "upgrade_sketches", copies: Array.from({ length: want }, (_, k) => nextId + k) } : { op: "upgrade_sketches" });
+        }
     });
 }
 // Save and load go through the browser's file pickers (the File System Access API,

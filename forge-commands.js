@@ -3899,6 +3899,100 @@ function sketchCopies(d, cmd, op) {
     }
 }
 
+/// A live sketch pattern exploded (`explode` of a `sketch_pattern`): left as the one-shot
+/// pattern (`sketchCopies`) leaves its copies. The sketch's session is built without the
+/// group, its pattern call run once at the group's counts now, and what it made written
+/// back (`madeByCall`): each copy item a plain curve where it was (same id, name and look),
+/// a circular pattern's two construction step lines new curves numbered from `ids` (refused
+/// "explode: fewer ids than pieces"), and every constraint the call added a record of the
+/// sketch. The group goes, and with it the node's feature. A record on a copy names the
+/// copy's item, so it binds the same curve, now plain.
+function explodePattern(d, n, ids) {
+    const op = "explode";
+    const g = readItem(d, n, { raw: true });
+    const s = g.plane;
+    if (!isSketch(d.item(s))) fail(`${op}: ${nameText(g.name)} is on no sketch`);
+    const live = liveFeatures(d, s);
+    const f = live.features.find((x) => x.item === n);
+    if (!f) fail(`${op}: ${nameText(g.name)} is not live`);
+    const others = live.features.filter((x) => x !== f);
+    const copies = idsOf(g.instances);
+    const w = d.kernel;
+    const sketch = readItem(d, s, { raw: true });
+    const curves = sidedCurves(curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c)), others);
+    const sources = idsOf(g.sources).map((m) => curves.find((c) => c.id === m) ?? fail(`${op}: #${m} is not a curve on sketch #${s}`));
+    let m;
+    try {
+        m = buildModel(w, sketch, curves, { features: others });
+    } catch (e) {
+        throw featureRefusal(d, e);
+    }
+    try {
+        for (const c of sources) if (!m.parts.has(c.id)) fail(`${op}: ${curveName(c)} is not in the sketch's session`);
+        const ents = Uint32Array.from(sources.flatMap((c) => m.parts.get(c.id).ids));
+        const call = (mm) => {
+            if (f.kind === "circular") {
+                const { count, step } = patternArgs(f);
+                let o;
+                if (f.centre === null || f.centre === undefined) {
+                    o = w.cadaclysm_blacksmith_sketch_add_point(mm.h, 0, 0);
+                    w.cadaclysm_blacksmith_sketch_constrain(mm.h, SKETCH_FIX, Uint32Array.of(o), 0, true, 0, 0);
+                } else {
+                    o = mm.entity.get(`${f.centre.curve}:${f.centre.at}`);
+                    if (o === undefined || w.cadaclysm_blacksmith_sketch_kind(mm.h, o) !== 0) fail(`${op}: the centre is not a point on the sketch`);
+                }
+                return w.cadaclysm_blacksmith_sketch_pattern_circular(mm.h, ents, o, count, step);
+            }
+            const { a, b } = patternArgs(f);
+            return w.cadaclysm_blacksmith_sketch_pattern_rectangular(mm.h, ents, a[0], a[1], a[2], b[0], b[1], b[2]);
+        };
+        let made;
+        try {
+            made = madeByCall(w, m, sketch, call, (list) => {
+                const [k, per, steps] = list;
+                const ks = list.slice(4, 4 + k * per);
+                if (copies.length < k * sources.length) fail(`${nameText(g.name)}: fewer \`copies\` ids than copies`);
+                if (ids.length < steps) fail(`${op}: fewer ids than pieces`);
+                const out = [];
+                for (let j = 0; j < k; j++) {
+                    let at = 0;
+                    for (const c of sources) {
+                        const own = m.parts.get(c.id).ids;
+                        const copyOf = new Map(own.map((id, i) => [id, ks[j * per + at + i]]));
+                        at += own.length;
+                        out.push(copyCurve(m, c, copyOf, copies[out.length], { turned: f.kind === "circular", mirror: false }));
+                    }
+                }
+                list.slice(4 + k * per, 4 + k * per + steps).forEach((e, i) => {
+                    const [a, b] = Array.from(w.cadaclysm_blacksmith_sketch_ends(m.h, e));
+                    out.push({ id: ids[i], kind: "line", shape: {}, spots: { start: a, end: b, curve: e }, ids: [e], extra: { construction: true } });
+                });
+                return out;
+            });
+        } catch (e) {
+            if (typeof e === "string") fail(`${op}: ${e}`);
+            throw e;
+        }
+        const { ids: gone } = takeOut(d, [n]);
+        const now = readItem(d, s);
+        writeItem(d, s, { ...now, constraints: [...(now.constraints ?? []), ...made.records] });
+        let pos;
+        for (const c of made.curves) {
+            if (d.item(c.id)) {
+                const { pattern: _p, index: _i, source: _s, ...rest } = readItem(d, c.id, { raw: true });
+                writeItem(d, c.id, { ...rest, kind: c.kind, shape: kept(c.shape) });
+            } else {
+                d.bump(c.id);
+                writeItem(d, c.id, { id: c.id, name: d.nameFor(c.kind), kind: c.kind, plane: s, shape: kept(c.shape), construction: true, hidden: false }, pos);
+            }
+            pos = d.index(headId(c.id)) + 1;
+        }
+        orphanReaders(d, gone);
+    } finally {
+        freeModel(w, m);
+    }
+}
+
 /// The curve kinds a sketch pattern or mirror copies.
 const COPIED_KINDS = ["line", "arc", "circle", "rect", "polygon", "polyline", "nurbs"];
 const SKETCH_FIX = 15;
@@ -4070,9 +4164,23 @@ function build(model, cmd, env, broken) {
             break;
         // An old file's sketches given their nodes' lists (B5): `writeSketchNodes` writes each
         // one `sketchesToUpgrade` lists, from the curves as they stand (nothing re-solved);
-        // `skip` (ids) leaves those as they are, named in `skipped`.
+        // `skip` (ids) leaves those as they are, named in `skipped`. A live feature behind its
+        // count (`countsBehind`, Correction 5) is caught up first: a pattern takes its new
+        // copies' ids from `copies` (`copiesToUpgrade` of them; refused "Pattern 1: fewer
+        // `copies` ids than copies"), a live polygon its evaluated sides.
         case "upgrade_sketches": {
             const skip = new Set(idsOf(get(cmd, "skip")));
+            const pool = idsOf(get(cmd, "copies"));
+            for (const b of countsBehind(model)) {
+                if (skip.has(b.sketch)) continue;
+                const c = readItem(d, b.item, { raw: true });
+                if (isSketchPattern(d.item(b.item))) {
+                    const ids = idsOf(c.instances);
+                    if (ids.length < b.want) c.instances = [...ids, ...pool.splice(0, b.want - ids.length)];
+                    followCounts(d, c);
+                } else followSides(d, c);
+                writeItem(d, b.item, c);
+            }
             d.upgrade = sketchesToUpgrade(model).filter((s) => !skip.has(s));
             d.skipped = [...skip].sort((a, b) => a - b).map((s) => d.item(s)?.name ?? `Sketch ${s}`);
             break;
@@ -4103,6 +4211,17 @@ function build(model, cmd, env, broken) {
                     if (doomed.includes(it.id) || it.of !== undefined) continue;
                     if (readItem(d, it.id).plane === n) doomed.push(it.id);
                 }
+            }
+            // A sketch pattern goes with any of its sources and takes its copies along; a
+            // copy goes only with its pattern.
+            const patterns = model.items().filter((it) => it.of === undefined && isSketchPattern(it));
+            for (const it of patterns) {
+                if (!doomed.includes(it.id) && idsOf(readItem(d, it.id, { raw: true }).sources).some((m) => doomed.includes(m))) doomed.push(it.id);
+            }
+            const copies = model.items().filter((it) => it.of === undefined && isPatternCopy(it)).map((it) => readItem(d, it.id, { raw: true }));
+            for (const c of copies) if (!doomed.includes(c.id) && doomed.includes(c.pattern)) doomed.push(c.id);
+            for (const c of copies) {
+                if (doomed.includes(c.id) && d.item(c.pattern) && !doomed.includes(c.pattern)) fail(`${nameText(c.name)}: a pattern's copy goes with its pattern — change the count or explode it`);
             }
             const gone = [];
             const heldNamed = (keep) => new Set(model.items().filter((it) => keep(it.id)).map((it) => (it.of !== undefined ? it.node : model.node(headId(it.id))?.meta?.forge?.node)).filter((v) => typeof v === "string"));
@@ -4176,6 +4295,7 @@ function build(model, cmd, env, broken) {
         case "explode": {
             const n = cmdId(cmd, "id", op);
             if (!d.item(n)) break;
+            if (op === "explode" && isSketchPattern(d.item(n))) { explodePattern(d, n, idsOf(get(cmd, "ids"))); break; }
             const c = readItem(d, n);
             const ids = idsOf(get(cmd, "ids"));
             let list;
@@ -4721,18 +4841,66 @@ function sketchGuard(d, statuses) {
 }
 const SKETCH_REFUSED = "the document cannot hold the sketch the forge solved: ";
 
-/// The sketches of an old file (B5): each sketch head whose `forge_constraints` holds a record
-/// and whose `entities` is absent or empty, ids ascending. What `upgrade_sketches` writes.
+/// The sketches to upgrade on load, ids ascending; what `upgrade_sketches` writes:
+/// - an old file's (B5): each sketch head whose `forge_constraints` holds a record and whose
+///   `entities` is absent or empty;
+/// - a file whose counts another client changed (Correction 5): each sketch with a live
+///   feature behind its count (`countsBehind`).
 export function sketchesToUpgrade(model) {
-    const out = [];
+    const out = new Set(countsBehind(model).map((b) => b.sketch));
     for (const it of model.items()) {
         if (it.of !== undefined || !isSketch(it)) continue;
         const head = model.node(headId(it.id));
         if (head?.kind !== "sketch" || !Array.isArray(head.forge_constraints) || !head.forge_constraints.some(isMap)) continue;
         if (Array.isArray(head.entities) && head.entities.length) continue;
-        out.push(it.id);
+        out.add(it.id);
     }
-    return out.sort((a, b) => a - b);
+    return [...out].sort((a, b) => a - b);
+}
+
+/// How many new copy ids an upgrade of `model` takes (`upgrade_sketches`' `copies`): the
+/// copies each pattern behind its count (`countsBehind`) makes past its `instances`.
+export function copiesToUpgrade(model) {
+    return countsBehind(model).reduce((sum, b) => sum + (b.ids === undefined ? 0 : Math.max(0, b.want - b.ids)), 0);
+}
+
+/// The live features of `model`'s sketches whose items stand at another count than the one
+/// their expressions give now (a parameter changed by another client, Correction 5): `[{
+/// sketch, item, want, have, ids? }]`.
+/// - A sketch pattern: `want` the copies its counts make, `have` its copy items, `ids` its
+///   `instances`' length.
+/// - A live polygon: `want` its evaluated sides, `have` the entities its chain names.
+/// A count that is no count (2.5, 1, a polygon past 3-64) is left out: the document says
+/// why, as it did before the file was saved.
+function countsBehind(model) {
+    const d = new Draft(model);
+    const out = [];
+    for (const it of model.items()) {
+        if (it.of !== undefined || !isSketch(it) || model.node(headId(it.id))?.kind !== "sketch") continue;
+        let live;
+        try {
+            live = liveFeatures(d, it.id);
+        } catch {
+            continue;
+        }
+        for (const f of live.features) {
+            if (f.kind === "polygon") {
+                const head = model.node(headId(f.item));
+                if (head?.kind !== "curve.from_sketch_chain" || !Number.isInteger(f.sides) || f.sides < 3 || f.sides > 64) continue;
+                const have = Array.isArray(head.entities) ? head.entities.length : 0;
+                if (have !== f.sides) out.push({ sketch: it.id, item: f.item, want: f.sides, have });
+                continue;
+            }
+            const whole = (x, min) => Number.isInteger(x) && x >= min;
+            const placements = f.kind === "circular" ? (whole(f.count, 2) ? f.count : 0) : whole(f.count1, 1) && whole(f.count2, 1) ? f.count1 * f.count2 : 0;
+            if (placements < 2) continue;
+            const want = (placements - 1) * f.sources.length;
+            let have = 0;
+            for (const c of model.items()) if (c.of === undefined && isPatternCopy(c) && readItem(d, c.id, { raw: true }).pattern === f.item) have++;
+            if (have !== want) out.push({ sketch: it.id, item: f.item, want, have, ids: f.items.length });
+        }
+    }
+    return out;
 }
 
 /// The sketches of an upgrade (draft `d`) the probe `statuses` refuse: left as they are, the
