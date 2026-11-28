@@ -895,6 +895,12 @@ function switchOf(d, n, c) {
     const chain = ["rect", "polygon", "polyline"].includes(c.kind);
     if (!chain && !["line", "arc", "circle", "nurbs"].includes(c.kind)) return undefined;
     if (c.kind === "nurbs" && c.shape.closed) return undefined;
+    // a polygon whose sides follow an expression is the node's own polygon (Correction 2): its
+    // sides by place name, `<ring>#side<k>`, as many as its evaluated count (`followSides`)
+    if (isLivePolygon(c)) {
+        const sides = Math.max(3, Math.round(num(c.shape.sides) ?? 3));
+        return { sketch: headId(s), kind: "curve.from_sketch_chain", entities: Array.from({ length: sides }, (_, k) => `${n}:ring#side${k}`), closed: true };
+    }
     const records = readItem(d, s, { raw: true }).constraints;
     if (!Array.isArray(records) || !records.some((k) => isMap(k) && Array.isArray(k.refs) && k.refs.some((r) => get(r, "curve") === n))) return undefined;
     let got;
@@ -909,6 +915,39 @@ function switchOf(d, n, c) {
         return { sketch, kind: "curve.from_sketch_chain", entities, closed: c.kind !== "polyline" || c.shape.closed === true };
     }
     return got.reversed ? { sketch, kind: "curve.from_sketch", entity: `${n}:curve`, reversed: true } : { sketch, kind: "curve.from_sketch", entity: `${n}:curve` };
+}
+
+/// Whether curve fields `c` are a polygon whose `sides` follows an expression (`exprs.sides`):
+/// on a sketch, a live polygon of its node (`liveFeatures`).
+const isLivePolygon = (c) => isMap(c) && c.kind === "polygon" && isMap(c.shape) && isText(get(c.exprs, "sides"));
+
+/// Polygon fields `c` with `shape.sides` its `exprs.sides` evaluated at `params` (the
+/// draft's when not given): the page's `sides` holds the count the node solves. Refused
+/// "<name>: `sides` must be a whole number, 3 or more", or "<name> sides: <error>" where the
+/// expression does not evaluate. Anything else as it is. Whether it changed.
+function followSides(d, c, params = undefined) {
+    if (!isLivePolygon(c)) return false;
+    const text = c.exprs.sides;
+    let got;
+    try {
+        const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+        [got] = evalAll(d.kernel, d.doc, [text], overridesFor(now, params ?? d.params()));
+    } catch (e) {
+        got = { error: messageOf(e) };
+    }
+    const name = nameText(c.name);
+    if (got?.error !== undefined || typeof got?.value !== "number") fail(`${name} sides: ${got?.error ?? "not a number"}`);
+    if (!(Number.isInteger(got.value) && got.value >= 3)) fail(`${name}: \`sides\` must be a whole number, 3 or more`);
+    if (c.shape.sides === got.value) return false;
+    c.shape = { ...c.shape, sides: got.value };
+    return true;
+}
+
+/// `curves` for a session with live `features`: each live polygon's shape at its feature's
+/// evaluated `sides`, so the session's readings and the polygon's spots agree.
+function sidedCurves(curves, features) {
+    const sides = new Map(features.filter((f) => f.kind === "polygon").map((f) => [f.curve, f.sides]));
+    return sides.size ? curves.map((c) => (sides.has(c.id) && c.shape.sides !== sides.get(c.id) ? { ...c, shape: { ...c.shape, sides: sides.get(c.id) } } : c)) : curves;
 }
 
 /// A live sketch pattern's copy, as page fields: a curve's (its source's kind, its shape the
@@ -2497,6 +2536,15 @@ function writeParams(d, cmd) {
         const users = new Set(items.filter((c) => isMap(c.exprs) && Object.values(c.exprs).some((e) => typeof e === "string" && references(e).includes(name))).map((c) => nameText(c.name)));
         if (users.size) fail(`${name} is used by ${[...users].join(", ")}`);
     }
+    // A polygon whose sides follow an expression takes its new count (`followSides`): its
+    // outline names that many sides of the node.
+    if (Object.keys(set).length) {
+        for (const it of d.model.items()) {
+            if (it.of !== undefined || !d.item(it.id) || !curveItem(d.item(it.id))) continue;
+            const c = readItem(d, it.id, { raw: true });
+            if (followSides(d, c)) writeAny(d, it.id, c);
+        }
+    }
     const next = d.params(Object.fromEntries(Object.entries(set).map(([name, v]) => [name, v === null ? null : kept(v)])));
     // A field whose parameters now reach a body it did not reach before: checked as if typed.
     if (Object.keys(set).length) {
@@ -2864,8 +2912,8 @@ function solvedOf(d, s, params = undefined) {
     }
     if (got.some((g) => g.error !== undefined || typeof g.value !== "number")) return null;
     const values = new Map(links.map((k, i) => [k.id, dimensionValue(k.kind, got[i].value)]));
-    const curves = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c));
     const live = liveFeatures(d, s, params);
+    const curves = sidedCurves(curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c)), live.features);
     const key = JSON.stringify([head, curves.map((c) => d.node(headId(c.id))), [...values], live.features, [...live.exprs]]);
     let cache = SOLVED.get(d.model);
     if (cache?.revision !== d.model.revision) SOLVED.set(d.model, (cache = { revision: d.model.revision, map: new Map() }));
@@ -3749,9 +3797,10 @@ function sketchCopies(d, cmd, op) {
     const sketch = readItem(d, s);
     const curves = d.model.items().filter((it) => it.of === undefined && isCurve(it)).map((it) => readItem(d, it.id)).filter((c) => c.plane === s && isCurveKind(c.kind) && !isCopyFields(c));
     const w = d.kernel;
+    const features = liveFeatures(d, s).features;
     let m;
     try {
-        m = buildModel(w, sketch, curves, { features: liveFeatures(d, s).features });
+        m = buildModel(w, sketch, sidedCurves(curves, features), { features });
     } catch (e) {
         fail(`${op}: ${messageOf(e)}`);
     }
@@ -4124,6 +4173,7 @@ function build(model, cmd, env, broken) {
                 c[k] = k === "exprs" ? mergeExprs(c.exprs, kept(v)) : kept(v);
             }
             dropAirfoil(c, cmd);
+            followSides(d, c);
             writeAny(d, n, c);
             break;
         }
@@ -4556,7 +4606,7 @@ function writeSketchNodes(d) {
         let want = { entities: undefined, constraints: undefined, features: undefined };
         const live = liveFeatures(d, s, params);
         if (records.length || live.features.length) {
-            const curves = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c));
+            const curves = sidedCurves(curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c)), live.features);
             let m;
             try {
                 m = buildModel(d.kernel, { ...sketch, constraints: records }, curves, { features: live.features });
@@ -4584,7 +4634,9 @@ function writeSketchNodes(d) {
         for (const c of curvesOnSketch(d, s, true)) {
             const h = d.node(headId(c.id));
             if (!isCurveKind(c.kind) || isCopyFields(c) || !h || h.kind === "value.unresolved") continue;
-            if (isSwitched(h) !== (switchOf(d, c.id, c) !== undefined)) writeItem(d, c.id, c);
+            const sw = switchOf(d, c.id, c);
+            // a live polygon's sides named again where its count moved
+            if (isSwitched(h) !== (sw !== undefined) || (isLivePolygon(c) && sw && !same(h.entities, sw.entities))) writeItem(d, c.id, c);
         }
     }
 }

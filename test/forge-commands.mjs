@@ -3455,6 +3455,116 @@ const COPIES = [4, 5, 6, 7, 8, 9, 10];
     t.free();
 }
 
+// ---- polygon sides as an expression ----
+// A polygon whose `sides` follows an expression is a live polygon of the sketch node: its
+// outline reads the node's sides by place name ("<ring>#side<k>"), its `sides` the evaluated
+// count; taking the expression off makes it a plain polygon again.
+
+// A regular polygon's area, circumradius r.
+const polygonArea = (n, r) => n / 2 * r * r * Math.sin(2 * Math.PI / n);
+// Polygon #n's evaluated outline is the regular polygon of `sides` about (cx, cy), r, angle
+// 0: each of its corners is a control point, and every control point lies between the
+// polygon's incircle and its circumcircle.
+const sidesAt = (t, n, sides, { cx = 0, cy = 0, r = 10 } = {}) => {
+    const p = controlPoints(t, `i${n}`), apothem = r * Math.cos(Math.PI / sides);
+    for (let k = 0; k < sides; k++) {
+        const a = 2 * Math.PI / sides * k, x = cx + r * Math.cos(a), y = cy + r * Math.sin(a);
+        assert.ok(p.some((q) => near(q[0], x, 1e-4) && near(q[1], y, 1e-4)), `#${n}: corner ${k} of ${sides} at ${x}, ${y}`);
+    }
+    for (const q of p) {
+        const d = Math.hypot(q[0] - cx, q[1] - cy);
+        assert.ok(d <= r + 1e-4 && d >= apothem - 1e-4, `#${n}: ${JSON.stringify(q)} is off the polygon of ${sides}`);
+    }
+};
+
+// n = 5 -> 8 -> (2 refused) -> the expression off. The polygon's centre is fixed: a curve no
+// constraint holds can drift when the document re-solves a changed count (the kernel's load
+// order).
+{
+    const t = fresh();
+    const POLY = { cx: 0, cy: 0, r: 10, sides: 6, angle: 0 };
+    const FIX = [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }];
+    t.run({ op: "params", set: { n: 5 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "polygon", plane: 1, shape: POLY });
+    t.run({ op: "edit", items: [{ id: 1, constraints: FIX }] });
+    t.run({ op: "set", id: 2, exprs: { sides: "=n" } });
+    const chain = (sides) => {
+        const head = t.node("i2");
+        assert.deepStrictEqual([head.kind, head.sketch, head.entities, head.closed],
+            ["curve.from_sketch_chain", "i1", Array.from({ length: sides }, (_, k) => `2:ring#side${k}`), true]);
+    };
+    chain(5);
+    assert.strictEqual(t.item(2).shape.sides, 5);
+    assert.strictEqual(t.node("i1").features[0].count, "=n");
+    t.run({ op: "solid", id: 3, from: 2, height: 5 });
+    assert.deepStrictEqual(notOk(t), []);
+    sidesAt(t, 2, 5);
+    let s = solidNow(t, "i3");
+    assert.deepStrictEqual([s.kind, s.faces], ["solid", 7]);
+    assert.ok(close(s.volume, polygonArea(5, 10) * 5, 1e-5), `volume ${s.volume}`);
+    t.run({ op: "params", set: { n: 8 } });
+    chain(8);
+    assert.strictEqual(t.item(2).shape.sides, 8);
+    assert.deepStrictEqual(notOk(t), []);
+    sidesAt(t, 2, 8);
+    s = solidNow(t, "i3");
+    assert.deepStrictEqual([s.kind, s.faces], ["solid", 10]);
+    assert.ok(close(s.volume, polygonArea(8, 10) * 5, 1e-5), `volume ${s.volume}`);
+    refused(t, { op: "params", set: { n: 2 } }, /^Polygon 1: `sides` must be a whole number, 3 or more$/);
+    refused(t, { op: "params", set: { n: 6.5 } }, /^Polygon 1: `sides` must be a whole number, 3 or more$/);
+    // The expression off: a plain polygon of 8 sides, its nodes what a plain one writes.
+    t.run({ op: "set", id: 2, exprs: { sides: null } });
+    assert.deepStrictEqual([t.item(2).exprs, t.item(2).shape.sides], [undefined, 8]);
+    const plain = fresh();
+    plain.run({ op: "params", set: { n: 8 } });
+    plain.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    plain.run({ op: "add", id: 2, kind: "polygon", plane: 1, shape: { ...POLY, sides: 8 } });
+    plain.run({ op: "edit", items: [{ id: 1, constraints: FIX }] });
+    plain.run({ op: "solid", id: 3, from: 2, height: 5 });
+    assert.strictEqual(JSON.stringify(t.node("i1")), JSON.stringify(plain.node("i1")));
+    assert.strictEqual(JSON.stringify(t.node("i2")), JSON.stringify(plain.node("i2")));
+    assert.strictEqual(t.node("i1").features, undefined);
+    assert.deepStrictEqual(t.node("i2").entities, Array.from({ length: 8 }, (_, k) => `2:side:${k}`));
+    assert.deepStrictEqual(notOk(t), []);
+    assert.strictEqual(solidNow(t, "i3").faces, 10);
+    plain.free();
+    t.free();
+}
+
+// Two live features on one sketch: a circular pattern of a circle and a polygon whose sides
+// follow `n`. The node's features and constraints are matched to items by position: the node
+// evaluates, each copy and each side is at its place, and each count changes alone.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { n: 5 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
+    t.run({ op: "add", id: 9, kind: "polygon", plane: 1, shape: { cx: 30, cy: 0, r: 4, sides: 6, angle: 0 } });
+    t.run({ op: "set", id: 9, exprs: { sides: "=n" } });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8] });
+    // the pattern's source and the polygon's centre fixed (the kernel's load order, above)
+    t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }, { id: 2, kind: "fix", refs: [{ curve: 9, at: "centre" }] }] }] });
+    const POLY9 = { cx: 30, cy: 0, r: 4 };
+    const counts = () => Object.fromEntries(t.node("i1").features.map((f) => [f.circumcircle ? "polygon" : "pattern", f.count]));
+    assert.deepStrictEqual(counts(), { pattern: 6, polygon: "=n" });
+    assert.deepStrictEqual(notOk(t), []);
+    copiesRound(t, 6);
+    sidesAt(t, 9, 5, POLY9);
+    t.run({ op: "sketch_pattern_edit", id: 3, count: 4, copies: COPIES });
+    assert.deepStrictEqual(counts(), { pattern: 4, polygon: "=n" });
+    assert.deepStrictEqual(notOk(t), []);
+    copiesRound(t, 4);
+    sidesAt(t, 9, 5, POLY9);
+    t.run({ op: "params", set: { n: 7 } });
+    assert.deepStrictEqual(counts(), { pattern: 4, polygon: "=n" });
+    assert.strictEqual(t.node("i9").entities.length, 7);
+    assert.deepStrictEqual(notOk(t), []);
+    copiesRound(t, 4);
+    sidesAt(t, 9, 7, POLY9);
+    t.free();
+}
+
 // The census: every file with forge records (the examples, the fixtures, the golden corpus's
 // documents), upgraded: every sketch node evaluates, every switched curve draws as a plain
 // curve of its read-back shape, every body as before.
