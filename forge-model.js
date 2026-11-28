@@ -18,6 +18,11 @@
 //   `solid.pattern` (a list of bodies, `combine: "separate"`) over `i<n>_at`; and one body
 //   item per instance (kind `instance`), its head `solid.nth { list: "i<n>", index }`. A
 //   mirror as new bodies is a group too (`placements.mirror`).
+// - A live sketch pattern is a GROUP item too (kind `sketch_pattern`, its `plane` a sketch):
+//   its head `i<n>` is a `value` node holding its first count; and one curve item per copy
+//   (kind `pattern_copy`), its head `curve.from_sketch` / `curve.from_sketch_chain` over the
+//   sketch node's copy by place name (`"<source entity>#<k>"`), its curve kind in
+//   `meta.forge.curve`.
 // - A body's chain, each step reading the one before:
 //     the verb node `i<n>_inner` (or `i<n>` itself when nothing follows it)
 //     -> `solid.merge_flush` `i<n>_flush`                      when the body is flush
@@ -94,6 +99,7 @@
 //   headId(n), helperId(n, role), itemOfId(id), isFacePlaneId(id), isForgeId(id)
 //   heldOf(node)                 "solid" | "sheet" | "profile" for a held node, else undefined
 //   isBody / isSketch / isCurve / isImage / isHeldProfile / isPattern(item)   the page's predicates
+//   isSketchPattern / isPatternCopy(item)   a live sketch pattern's group / one of its copies
 //   isBodyKind / isMadeKind / isQuickKind(kind), label(kind), CURVE_KINDS, COUNTERS, UNITS
 
 /// The units of every forge document.
@@ -104,7 +110,7 @@ const U32_MAX = 4294967295;
 
 /// The counters as the page starts them, in its order (all 0 when the meta has none).
 export const COUNTERS = [
-    "image", "line", "polyline", "rect", "circle", "arc", "ellipse", "polygon", "nurbs", "polycurve", "surface", "extrusion", "revolution", "solid", "sweep", "loft", "join", "cut", "intersect", "chamfer", "shell", "thicken", "trim", "prism", "press", "refillet", "rechamfer", "remove", "fillet", "sketch", "face", "box", "cylinder", "sphere", "cone", "pyramid", "torus", "coil", "pipe", "split", "pattern", "instance", "mirror",
+    "image", "line", "polyline", "rect", "circle", "arc", "ellipse", "polygon", "nurbs", "polycurve", "surface", "extrusion", "revolution", "solid", "sweep", "loft", "join", "cut", "intersect", "chamfer", "shell", "thicken", "trim", "prism", "press", "refillet", "rechamfer", "remove", "fillet", "sketch", "face", "box", "cylinder", "sphere", "cone", "pyramid", "torus", "coil", "pipe", "split", "pattern", "instance", "mirror", "sketch_pattern",
 ];
 
 const LABELS = {
@@ -112,7 +118,7 @@ const LABELS = {
     surface: "Surface", extrusion: "Extrusion", revolution: "Revolution", solid: "Solid", sweep: "Sweep", loft: "Loft", join: "Join", cut: "Cut", intersect: "Intersect", chamfer: "Chamfer",
     shell: "Shell", thicken: "Thicken", trim: "Trim", prism: "Solid", press: "Press Pull", refillet: "Refillet", rechamfer: "Rechamfer", remove: "Remove", fillet: "Fillet", sketch: "Sketch",
     face: "Face", box: "Box", cylinder: "Cylinder", sphere: "Sphere", cone: "Cone", pyramid: "Pyramid", torus: "Torus", coil: "Coil", pipe: "Pipe", split: "Split",
-    pattern: "Pattern", instance: "Instance", pattern_feature: "Pattern", mirror: "Mirror",
+    pattern: "Pattern", instance: "Instance", pattern_feature: "Pattern", mirror: "Mirror", sketch_pattern: "Pattern", pattern_copy: "Copy",
 };
 
 /// An item kind's label; "undefined" for a kind it lacks, as a template string writes it.
@@ -141,8 +147,16 @@ export const isImage = (item) => kindOf(item) === "image";
 export const isPattern = (item) => kindOf(item) === "pattern";
 /// A held profile (another app's): listed and kept, not drawn, and no curve a tool takes.
 export const isHeldProfile = (item) => kindOf(item) === "held_profile";
-/// Neither a body, a sketch, an image, a held profile nor a pattern group.
-export const isCurve = (item) => !isBody(item) && !isSketch(item) && !isImage(item) && !isHeldProfile(item) && !isPattern(item);
+/// A live sketch pattern's group item (kind `sketch_pattern`, on a sketch): its head a
+/// `value` node holding its first count, not a curve. Its copies are curve items of their
+/// own (`isPatternCopy`).
+export const isSketchPattern = (item) => kindOf(item) === "sketch_pattern";
+/// A live sketch pattern's copy (kind `pattern_copy`): a curve item, its geometry the
+/// sketch node's copy by place name. Its page fields carry its source's curve kind.
+export const isPatternCopy = (item) => kindOf(item) === "pattern_copy";
+/// Neither a body, a sketch, an image, a held profile nor a pattern group (a body
+/// pattern's or a sketch pattern's).
+export const isCurve = (item) => !isBody(item) && !isSketch(item) && !isImage(item) && !isHeldProfile(item) && !isPattern(item) && !isSketchPattern(item);
 
 // ---------------------------------------------------------------------------------
 // Ids.

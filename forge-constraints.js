@@ -1027,6 +1027,29 @@ export function addFeatures(w, model, features) {
         model.features.set(f.item, { fid: all[all.length - 1], kind: f.kind, ...got });
     }
 }
+// Pattern `item`'s copies in built session `model` (`addFeatures`' `copies`) at the shapes the
+// session gives them now (`solvedShape`, each copy's spots standing in for a curve's): `[{
+// source, index, kind, shape, reversed?, extra? }]`, copy-major as the kernel made them.
+export function featureCopies(w, model, item) {
+    const f = model.features.get(item);
+    if (!f) return [];
+    return f.copies.map((cp) => {
+        const key = `copy:${item}:${cp.source}:${cp.index}`;
+        const part = { kind: cp.kind, ids: cp.ids };
+        if (cp.reversed !== undefined) part.reversed = cp.reversed;
+        model.parts.set(key, part);
+        for (const [at, id] of Object.entries(cp.spots)) model.entity.set(`${key}:${at}`, id);
+        try {
+            const out = { source: cp.source, index: cp.index, kind: cp.kind, shape: solvedShape(w, model, { id: key, kind: cp.kind, shape: cp.shape }) };
+            if (cp.reversed !== undefined) out.reversed = cp.reversed;
+            if (cp.extra) out.extra = { ...cp.extra };
+            return out;
+        } finally {
+            model.parts.delete(key);
+            for (const at of Object.keys(cp.spots)) model.entity.delete(`${key}:${at}`);
+        }
+    });
+}
 function addPolygonFeature(w, model, f) {
     const c = model.curvesById.get(f.curve);
     if (!c || c.kind !== "polygon") throw `#${f.curve} is not a polygon on the sketch`;

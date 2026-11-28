@@ -207,6 +207,17 @@
 //   body's bounds: `touchesPlane`), else read off the evaluated document; the item keeps it,
 //   so a write again makes the same nodes. A feature:
 //   a `pattern_feature` item over `placements.mirror`.
+// - `{ op: "sketch_pattern", live: true, id, sketch, ids, type, centre, count, angle | d1,
+//   count (or count1), spacing1, d2, count2, spacing2, exprs?, copies: [ids] }`: a live sketch
+//   pattern (`livePattern`): a group item `id` (kind `sketch_pattern`, its `plane` the sketch,
+//   `sources` the curves `ids`, `instances` the copy items) whose head is a `value` node
+//   holding its first count, and one `pattern_copy` curve item per copy, synced to the count
+//   the sketch's session makes when the sketch node is written (`writeSketchNodes`,
+//   `syncCopies`). A copy reads the node's copy of its source by place name (`<source
+//   entity>#<index>`, `copySwitch`) and keeps its last solved shape in its meta; read back it
+//   is a curve of its source's kind with `pattern`, `index` and `source`. The node gets the
+//   pattern as a kernel feature (`features`). Without `live`, `sketch_pattern` is the one-shot
+//   (`sketchCopies`).
 // - On the items the mirror plane is `across` (a body's `plane` is its own plane).
 // - `madeTail`'s `axis` and `angle` (a revolution's) are a feature pattern's own fields.
 //
@@ -233,12 +244,12 @@
 // any other node is a `value.unresolved` stand-in of its output type, `why` "<id>: curve #n
 // is gone" (the 0.14 layer's words). A held node no item names any more goes with its last
 // item.
-import { headId, helperId, itemOfId, isFacePlaneId, CURVE_KINDS, isBodyKind, isMadeKind, isQuickKind, isBody, isSketch, isCurve, isHeldProfile, isPattern, metaOp, bumpId, heldOf } from "./forge-model.js";
+import { headId, helperId, itemOfId, isFacePlaneId, CURVE_KINDS, isBodyKind, isMadeKind, isQuickKind, isBody, isSketch, isCurve, isHeldProfile, isPattern, isSketchPattern, isPatternCopy, metaOp, bumpId, heldOf } from "./forge-model.js";
 import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
 import { composeMove, turnOf } from "./forge-move.js";
 import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, dimensionValue, sketchLists, curveEntities, writeBack, refusalOf } from "./forge-constraints.js";
-import { copyCurve, patternArgs } from "./forge-constraints.js";
+import { copyCurve, patternArgs, featureCopies } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
 
@@ -894,9 +905,67 @@ function switchOf(d, n, c) {
     return got.reversed ? { sketch, kind: "curve.from_sketch", entity: `${n}:curve`, reversed: true } : { sketch, kind: "curve.from_sketch", entity: `${n}:curve` };
 }
 
+/// A live sketch pattern's copy, as page fields: a curve's (its source's kind, its shape the
+/// session's last) with the numbers `pattern`, `index` and `source`.
+const isCopyFields = (c) => isMap(c) && typeof c.pattern === "number" && isCurveKind(c.kind);
+
+/// What copy `c` (page fields) of a live sketch pattern reads (Decision 2): the sketch node's
+/// copy of its source by place name, `<source entity>#<index>` -- `curve.from_sketch` over
+/// `<source>:curve#<k>` for a line, an arc (reversed as `switchOf` says), a circle, an open
+/// NURBS; `curve.from_sketch_chain` over `<source>:side:<i>#<k>` for a rectangle, a polygon, a
+/// polyline (a rectangle turned is a closed polyline over the rectangle's sides). The names
+/// are the source's entity names, which the copy's own kind and shape give again
+/// (`curveEntities` keyed by the source). Undefined where it reads nothing.
+function copySwitch(d, c) {
+    const s = typeof c.plane === "number" && isSketch(d.item(c.plane)) ? c.plane : undefined;
+    const src = idOf(c.source), k = c.index;
+    if (s === undefined || !isMap(c.shape) || src === undefined || !(Number.isInteger(k) && k >= 1)) return undefined;
+    const chain = ["rect", "polygon", "polyline"].includes(c.kind);
+    if (!chain && (!["line", "arc", "circle", "nurbs"].includes(c.kind) || (c.kind === "nurbs" && c.shape.closed))) return undefined;
+    let got;
+    try {
+        got = curveEntities(d.kernel, { kind: c.kind, shape: c.shape, id: src });
+    } catch {
+        return undefined;
+    }
+    const sketch = headId(s);
+    if (chain) {
+        const entities = got.entities.filter((e) => e.line && /:side:\d+$/.test(e.id)).map((e) => `${e.id}#${k}`);
+        return { sketch, kind: "curve.from_sketch_chain", entities, closed: c.kind !== "polyline" || c.shape.closed === true };
+    }
+    return got.reversed ? { sketch, kind: "curve.from_sketch", entity: `${src}:curve#${k}`, reversed: true } : { sketch, kind: "curve.from_sketch", entity: `${src}:curve#${k}` };
+}
+
+/// A live sketch pattern's copy (`pattern_copy`): its head the switched node `copySwitch`
+/// gives, `meta.forge` `{ kind: "pattern_copy", curve: <its curve kind>, shape (whole), plane?
+/// (where its sketch does not give it), pattern, index, source, ... }`. Read back, its page
+/// kind is its curve kind. One that reads nothing is a stand-in.
+const patternCopyClass = {
+    read(d, n, head) {
+        const mf = head.meta?.forge ?? {};
+        const out = { id: n, name: head.name, kind: mf.curve, plane: Object.hasOwn(mf, "plane") ? clone(mf.plane) : planeOfFrame(head.sketch ?? head.frame ?? "xy"), shape: clone(mf.shape ?? {}) };
+        for (const [k, v] of Object.entries(mf)) if (!["kind", "curve", "plane", "shape"].includes(k)) out[k] = clone(v);
+        out.hidden = head.hidden === true;
+        return out;
+    },
+    write(d, n, c) {
+        const sw = copySwitch(d, c);
+        if (!sw) return [standIn(n, c, "curve", `${headId(n)}: copy ${nameText(c.index)} of curve #${nameText(c.source)} reads no sketch`)];
+        const { kind, ...fields } = sw;
+        const head = { ...headOf(n, kind, c), ...fields };
+        const mf = { kind: "pattern_copy", curve: c.kind };
+        if (c.plane !== undefined && !same(planeOfFrame(sw.sketch), c.plane)) mf.plane = clone(c.plane);
+        mf.shape = Object.fromEntries(Object.entries(c.shape).filter(([, v]) => v !== undefined).map(([k, v]) => [k, clone(v)]));
+        for (const [k, v] of Object.entries(c)) if (v !== undefined && ![...OWN, "kind", "plane", "shape"].includes(k)) mf[k] = clone(v);
+        head.meta = { forge: mf };
+        return [head];
+    },
+};
+
 const curveClass = {
     read(d, n, head) {
         const mf = head.meta?.forge ?? {};
+        if (mf.kind === "pattern_copy") return patternCopyClass.read(d, n, head);
         const kind = typeof mf.kind === "string" ? mf.kind : PAGE_CURVE_KINDS[head.kind];
         const shape = {};
         for (const k of SHAPE_KEYS[kind] ?? []) {
@@ -911,6 +980,7 @@ const curveClass = {
         return out;
     },
     write(d, n, c, pending) {
+        if (isCopyFields(c)) return patternCopyClass.write(d, n, c);
         const kind = c.kind;
         if (!isCurveKind(kind)) return [standIn(n, c, "curve", `${headId(n)}: no item kind \`${kind}\``)];
         const head = headOf(n, CURVE_KINDS[kind], c);
@@ -1027,7 +1097,7 @@ function sketchFrame(d, n, c, pending) {
 
 const SKETCH_NODE_HELD = ["constraints", "faceRefs"];
 /// The sketch node fields the forge's session of the sketch gives (`writeSketchNodes`).
-const SKETCH_NODE_LISTS = ["entities", "constraints"];
+const SKETCH_NODE_LISTS = ["entities", "constraints", "features"];
 
 const sketchClass = {
     read(d, n, head) {
@@ -1642,6 +1712,223 @@ function writeGroup(d, n, c) {
         for (const m of doomed) for (const id of d.nodesOf(m)) { d.remove(id); gone.push(id); }
         orphanReaders(d, gone);
     }
+}
+
+// ---------------------------------------------------------------------------------
+// Live sketch patterns.
+
+/// A live sketch pattern's group (`sketch_pattern`, on a sketch: its `plane`; Decision 4): its
+/// head a `value` node holding its first count (`count`: a circular count, or a rectangular
+/// pattern's first), as the number or as its `exprs.count` text; `meta.forge` every other
+/// field -- `sources`, `type`, `centre` / `angle` or `d1`, `spacing1`, `d2`, `count2`,
+/// `spacing2`, `exprs`, `instances` (the copy items, in the kernel's order), and `count` too
+/// where the value is a text (its last value). The node's `features` count is the authority:
+/// the head only gives the item a node that undo, rename and delete already handle. Its copies
+/// are items of their own (`syncCopies`).
+const sketchPatternClass = {
+    read(d, n, head) {
+        const mf = head.meta?.forge ?? {};
+        const out = { id: n, name: head.name, kind: "sketch_pattern" };
+        for (const [k, v] of Object.entries(mf)) if (k !== "kind") out[k] = clone(v);
+        if (typeof head.value === "number") out.count = head.value;
+        else if (typeof head.value === "string" && head.value.startsWith("=")) out.exprs = { ...(isMap(out.exprs) ? out.exprs : {}), count: head.value };
+        out.hidden = head.hidden === true;
+        return out;
+    },
+    write(d, n, c) {
+        const text = get(c.exprs, "count");
+        const value = typeof text === "string" && text.startsWith("=") ? text : num(c.count);
+        if (value === undefined) return [standIn(n, c, "number", `${headId(n)}: a pattern without a count`)];
+        const head = { ...headOf(n, "value", c), value };
+        const mf = { kind: "sketch_pattern" };
+        for (const [k, v] of Object.entries(c)) if (v !== undefined && ![...OWN, "kind"].includes(k) && !(k === "count" && v === value)) mf[k] = clone(v);
+        head.meta = { forge: mf };
+        return [head];
+    },
+};
+
+/// Sketch `s`'s live features (forge-constraints.js `addFeatures`' form), in document order:
+/// each `sketch_pattern` on it, and each polygon on it whose `sides` follows an expression
+/// (Correction 2). A count with an expression is evaluated at `params` (the draft's when not
+/// given; one that does not give a number leaves the stored count), and its text goes in
+/// `exprs` for the node. `{ features, exprs: Map<item, { count?, count2?, sides? }>, groups:
+/// [pattern item] }`.
+function liveFeatures(d, s, params = undefined) {
+    const features = [], exprs = new Map(), groups = [], asks = [];
+    const ask = (f, key, field, text) => {
+        if (typeof text !== "string" || !text.startsWith("=")) return;
+        if (!exprs.has(f.item)) exprs.set(f.item, {});
+        exprs.get(f.item)[key] = text;
+        asks.push({ f, field, text });
+    };
+    for (const id of d.order) {
+        const n = ownerOf(id);
+        if (n === undefined || id !== headId(n)) continue;
+        const it = d.item(n), head = d.node(id);
+        if (isSketchPattern(it) && head?.kind === "value") {
+            const g = readItem(d, n, { raw: true });
+            if (g.plane !== s) continue;
+            const sources = idsOf(g.sources);
+            let f;
+            if (g.type === "circular") f = { item: n, kind: "circular", sources, centre: isMap(g.centre) ? clone(g.centre) : null, count: g.count, angle: g.angle };
+            else if (g.type === "rectangular") f = { item: n, kind: "rectangular", sources, d1: clone(g.d1), count1: g.count, spacing1: g.spacing1, d2: clone(g.d2), count2: g.count2 ?? 1, spacing2: g.spacing2 };
+            else continue;
+            ask(f, "count", f.kind === "circular" ? "count" : "count1", get(g.exprs, "count"));
+            if (f.kind === "rectangular") ask(f, "count2", "count2", get(g.exprs, "count2"));
+            features.push(f);
+            groups.push(n);
+        } else if (curveItem(it) && it.kind === "polygon") {
+            const c = readItem(d, n, { raw: true });
+            const text = get(c.exprs, "sides");
+            if (c.plane !== s || typeof text !== "string" || !text.startsWith("=")) continue;
+            const f = { item: n, kind: "polygon", curve: n, sides: Math.max(3, Math.round(num(get(c.shape, "sides")) ?? 3)) };
+            ask(f, "sides", "sides", text);
+            features.push(f);
+        }
+    }
+    if (asks.length) {
+        let got;
+        try {
+            const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+            got = evalAll(d.kernel, d.doc, asks.map((a) => a.text), overridesFor(now, params ?? d.params()));
+        } catch {
+            got = [];
+        }
+        asks.forEach((a, i) => {
+            if (typeof got[i]?.value === "number" && got[i].error === undefined) a.f[a.field] = got[i].value;
+        });
+    }
+    return { features, exprs, groups };
+}
+
+/// A refusal of a sketch's session over its live features (`addFeatures`' "<kind> <item>:
+/// <words>") in the item's name ("Pattern 1: <words>"); anything else as it is.
+function featureRefusal(d, e) {
+    const m = typeof e === "string" ? /^(?:circular|rectangular|polygon) (\d+): ([\s\S]*)$/.exec(e) : null;
+    if (!m) return e instanceof Error ? e : new Error(String(e));
+    const n = Number(m[1]);
+    const name = d.item(n) ? nameText(readItem(d, n, { raw: true }).name) : `#${n}`;
+    return new Error(`${name}: ${m[2]}`);
+}
+
+/// Sketch pattern `n` (fields `c`)'s copy items synced to the copies its sketch's session
+/// made (`d.liveCopies`, from `writeSketchNodes`), as `writeGroup` syncs a body pattern's
+/// instances: one `pattern_copy` item per copy in the kernel's order (copy-major, then
+/// source), numbered from `c.instances` -- named "<source> <index + 1>" (Decision 3), its
+/// shape the session's, reading `<source entity>#<index>` (`patternCopyClass`). A copy
+/// already there keeps its own fields (a name, a look, hidden), renamed only when it is now
+/// another index or source; the ones no longer made go, and what read them is made whole
+/// again (`orphanReaders`). Refused where `instances` has fewer ids than copies ("Pattern 2:
+/// fewer `copies` ids than copies"). All in the command's one batch.
+function syncCopies(d, n, c) {
+    const made = d.liveCopies?.get(n);
+    if (!made) return;
+    const ids = idsOf(c.instances);
+    if (ids.length < made.length) fail(`${nameText(c.name)}: fewer \`copies\` ids than copies`);
+    const keep = ids.slice(0, made.length);
+    if (!same(keep, ids)) writeItem(d, n, { ...c, instances: keep });
+    let pos = d.index(headId(n)) + 1;
+    made.forEach((cp, k) => {
+        const m = keep[k];
+        const src = readItem(d, cp.source, { raw: true });
+        const name = `${nameText(src.name)} ${cp.index + 1}`;
+        const prev = isPatternCopy(d.item(m)) ? readItem(d, m, { raw: true }) : undefined;
+        let f;
+        if (prev && prev.pattern === n) {
+            f = { ...prev, kind: cp.kind, shape: kept(cp.shape), index: cp.index, source: cp.source };
+            if (prev.index !== cp.index || prev.source !== cp.source) f.name = name;
+        } else {
+            d.bump(m);
+            f = { id: m, name, kind: cp.kind, plane: c.plane, shape: kept(cp.shape), pattern: n, index: cp.index, source: cp.source };
+            if (cp.extra?.construction === true) f.construction = true;
+            if (src.look) f.look = clone(src.look);
+            f.hidden = false;
+        }
+        writeItem(d, m, f, pos);
+        pos = d.index(headId(m)) + 1;
+    });
+    // The copies no longer made: every copy item of this pattern not kept.
+    const doomed = [];
+    for (const id of d.order) {
+        const m = ownerOf(id);
+        if (m === undefined || id !== headId(m) || keep.includes(m) || !isPatternCopy(d.item(m))) continue;
+        if (readItem(d, m, { raw: true }).pattern === n) doomed.push(m);
+    }
+    if (doomed.length) {
+        const gone = [];
+        for (const m of doomed) for (const id of d.nodesOf(m)) { d.remove(id); gone.push(id); }
+        orphanReaders(d, gone);
+    }
+}
+
+/// A live sketch pattern (`sketch_pattern` with `live: true`): the group item `id` (kind
+/// `sketch_pattern`, after its last source) over curves `ids` of sketch `sketch`, with the
+/// command's placement (circular: `centre`, `count`, `angle`; rectangular: `d1`, `count` --
+/// or `count1` --, `spacing1`, `d2`, `count2`, `spacing2`), its `exprs` (`{ count?, count2?
+/// }`, evaluated for the checks) and `instances` the command's `copies`. Its copies are
+/// written with the sketch's node (`writeSketchNodes`, `syncCopies`). Refused in the
+/// one-shot's words, and where a source is a pattern's copy, a polygon whose sides follow an
+/// expression (Decision 2), a closed NURBS, or `copies` has fewer ids than copies.
+function livePattern(d, cmd) {
+    const op = "sketch_pattern";
+    const n = cmdId(cmd, "id", op);
+    const ids = idsOf(get(cmd, "ids"));
+    if (!ids.length) fail(`${op}: nothing to pattern`);
+    if (new Set(ids).size !== ids.length) fail(`${op}: a curve is picked twice`);
+    const s = idOf(get(cmd, "sketch"));
+    if (s === undefined || !d.item(s) || !isSketch(d.item(s))) fail(`${op}: \`sketch\` is not a sketch`);
+    for (const m of ids) {
+        const c = d.item(m) ? readItem(d, m, { raw: true }) : undefined;
+        if (!c || !isCurveFields(c) || c.plane !== s) fail(`${op}: #${m} is not a curve on sketch #${s}`);
+        if (isPatternCopy(d.item(m))) fail(`${op}: ${curveName(c)} is a pattern's copy, which cannot be patterned`);
+        if (!COPIED_KINDS.includes(c.kind)) fail(`${op}: ${curveName(c)} is a ${c.kind}, which cannot be copied`);
+        if (c.kind === "nurbs" && get(c.shape, "closed") === true) fail(`${op}: ${curveName(c)} is a closed NURBS, which a live pattern cannot copy yet`);
+        if (c.kind === "polygon" && typeof get(c.exprs, "sides") === "string") fail("Pattern: a polygon with a sides expression cannot be patterned yet");
+    }
+    const exprs = isMap(get(cmd, "exprs")) ? kept(cmd.exprs) : undefined;
+    if (exprs) knownNames(d, op, Object.values(exprs));
+    // a count: its expression's value where it has one, else the command's number
+    const countOf = (key, given) => {
+        const text = get(exprs, key);
+        if (typeof text !== "string" || !text.startsWith("=")) return given;
+        const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+        const [got] = evalAll(d.kernel, d.doc, [text], overridesFor(now, d.params()));
+        if (got.error !== undefined || typeof got.value !== "number") fail(`${op}: \`${key}\` ${text}: ${got.error ?? "not a number"}`);
+        return got.value;
+    };
+    const type = get(cmd, "type");
+    const g = { id: n, name: d.nameFor("sketch_pattern"), kind: "sketch_pattern", plane: s, sources: ids, type };
+    let copies;
+    if (type === "circular") {
+        const count = countOf("count", num(get(cmd, "count"))), angle = num(get(cmd, "angle"));
+        if (count === undefined || !Number.isInteger(count) || count < 2) fail(`${op}: \`count\` must be a whole number, 2 or more`);
+        if (angle === undefined || !(angle > 0) || angle > 360) fail(`${op}: the angle must be more than 0 and at most 360`);
+        const centre = get(cmd, "centre");
+        Object.assign(g, { centre: isMap(centre) ? kept(centre) : null, count, angle });
+        copies = count - 1;
+    } else if (type === "rectangular") {
+        const axis = (k) => {
+            const given = num(get(cmd, k === 1 ? "count" : "count2")) ?? num(get(cmd, `count${k}`)) ?? 1;
+            const c = countOf(k === 1 ? "count" : "count2", given);
+            if (!Number.isInteger(c) || c < 1) fail(`${op}: \`count${k}\` must be a whole number, 1 or more`);
+            const dir = get(cmd, `d${k}`), sp = num(get(cmd, `spacing${k}`)) ?? 0;
+            const [x, y] = Array.isArray(dir) ? [num(dir[0]) ?? NaN, num(dir[1]) ?? NaN] : [NaN, NaN];
+            if (c > 1 && !(Math.hypot(x, y) > 0)) fail(`${op}: a zero direction (\`d${k}\`)`);
+            if (c > 1 && !(Math.abs(sp) > 0)) fail(`${op}: a zero spacing (\`spacing${k}\`)`);
+            return { c, d: Array.isArray(dir) ? kept(dir) : [1, 0], sp };
+        };
+        const a = axis(1), b = axis(2);
+        if (a.c * b.c < 2) fail(`${op}: \`count\` must be 2 or more`);
+        Object.assign(g, { d1: a.d, count: a.c, spacing1: a.sp, d2: b.d, count2: b.c, spacing2: b.sp });
+        copies = a.c * b.c - 1;
+    } else fail(`${op}: \`type\` is not circular or rectangular`);
+    if (exprs) g.exprs = exprs;
+    const reserved = idsOf(get(cmd, "copies"));
+    if (reserved.length < copies * ids.length) fail(`${g.name}: fewer \`copies\` ids than copies`);
+    g.instances = reserved.slice(0, copies * ids.length);
+    g.hidden = false;
+    d.bump(n);
+    writeItem(d, n, g, Math.max(...ids.map((m) => d.index(headId(m)))) + 1);
 }
 
 /// A body verb's steps (its helpers pushed to `pre`), before its flush and its moves.
@@ -2467,13 +2754,15 @@ const bodyClass = {
 
 /// Item classes by the page's kind: each `{ read(d, n, head), write(d, n, fields, pending) }`.
 /// The body verbs (5.3c) add their kinds to the body class.
-export const ITEM_CLASSES = { curve: curveClass, sketch: sketchClass, held: heldClass, body: bodyClass, pattern: patternClass };
+export const ITEM_CLASSES = { curve: curveClass, sketch: sketchClass, held: heldClass, body: bodyClass, pattern: patternClass, sketch_pattern: sketchPatternClass };
 
-/// The class name of a page kind.
+/// The class name of a page kind. A live sketch pattern's copy (`pattern_copy`) is a curve:
+/// the curve class reads and writes it as `patternCopyClass` says.
 export function classOf(kind) {
     if (kind === "sketch") return "sketch";
     if (kind === "held_profile") return "held";
     if (kind === "pattern") return "pattern";
+    if (kind === "sketch_pattern") return "sketch_pattern";
     if (isBodyKind(kind)) return "body";
     if (kind === "image") return "image";
     return "curve";
@@ -2494,7 +2783,7 @@ function standIn(n, c, type, why) {
     return head;
 }
 
-const standInType = (c) => (c.kind === "sketch" ? "sketch" : c.kind === "pattern" ? "solid" : classOf(c.kind) === "curve" ? "curve" : c.kind === "held_profile" ? "profile" : bodyIsSheet(c) ? "sheet" : "solid");
+const standInType = (c) => (c.kind === "sketch" ? "sketch" : c.kind === "pattern" ? "solid" : c.kind === "sketch_pattern" ? "number" : classOf(c.kind) === "curve" ? "curve" : c.kind === "held_profile" ? "profile" : bodyIsSheet(c) ? "sheet" : "solid");
 
 /// The readback's sessions, per model: `{ revision, map: key -> solvedOf's answer }`, dropped
 /// when the model's revision moves (`Model.refresh`).
@@ -2526,22 +2815,28 @@ function solvedOf(d, s, params = undefined) {
     }
     if (got.some((g) => g.error !== undefined || typeof g.value !== "number")) return null;
     const values = new Map(links.map((k, i) => [k.id, dimensionValue(k.kind, got[i].value)]));
-    const curves = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind));
-    const key = JSON.stringify([head, curves.map((c) => d.node(headId(c.id))), [...values]]);
+    const curves = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c));
+    const live = liveFeatures(d, s, params);
+    const key = JSON.stringify([head, curves.map((c) => d.node(headId(c.id))), [...values], live.features, [...live.exprs]]);
     let cache = SOLVED.get(d.model);
     if (cache?.revision !== d.model.revision) SOLVED.set(d.model, (cache = { revision: d.model.revision, map: new Map() }));
     if (cache.map.has(key)) return cache.map.get(key);
     let out = null;
     try {
         const at = records.map((k) => (values.has(k.id) ? { ...k, value: values.get(k.id) } : k));
-        const m = buildModel(d.kernel, { ...sketch, constraints: at }, curves);
+        const m = buildModel(d.kernel, { ...sketch, constraints: at }, curves, { features: live.features });
         try {
+            const shapes = new Map(writeBack(d.kernel, m, new Map(curves.map((c) => [c.id, c]))).map((x) => [x.id, x.shape]));
+            // a live pattern's copies: each copy item at its copy's solved shape
+            for (const g of live.groups) {
+                const inst = idsOf(readItem(d, g, { raw: true }).instances);
+                featureCopies(d.kernel, m, g).forEach((cp, k) => { if (inst[k] !== undefined) shapes.set(inst[k], cp.shape); });
+            }
             out = {
-                values, curves, records: at,
-                shapes: new Map(writeBack(d.kernel, m, new Map(curves.map((c) => [c.id, c]))).map((x) => [x.id, x.shape])),
+                values, curves, records: at, shapes,
                 applied: m.applied.filter((id) => m.kernelOf.has(id)),
                 refused: m.refused.filter((r) => r.id !== null).map((r) => ({ id: r.id, text: r.collapse ? String(r.error).replace(/^constraint \d+: /, "") : refusalOf(m, at, r.error) })),
-                lists: sketchLists(m, curves, at),
+                lists: sketchLists(m, curves, at, { w: d.kernel, exprs: live.exprs }),
             };
         } finally {
             freeModel(d.kernel, m);
@@ -3169,7 +3464,9 @@ function copySketch(d, op, src, id, ids, frame, given = [], exprs = undefined) {
         if (isCurveKind(cv.kind)) map.set(cv.id, ids[k]);
         else skipped++;
     });
-    const copied = curves.filter((cv) => map.has(cv.id)).map((cv) => ({ ...cv, id: map.get(cv.id), name: d.nameFor(cv.kind), plane: id, ...(show ? { hidden: false } : {}) }));
+    // a live pattern's copy is copied as a plain curve at its shape: the pattern stays behind
+    const plain = (cv) => (isCopyFields(cv) ? (({ pattern: _p, index: _i, source: _s, ...rest }) => rest)(cv) : cv);
+    const copied = curves.filter((cv) => map.has(cv.id)).map((cv) => ({ ...plain(cv), id: map.get(cv.id), name: d.nameFor(cv.kind), plane: id, ...(show ? { hidden: false } : {}) }));
     if (Array.isArray(s.constraints)) {
         const moved = [];
         for (const k of s.constraints) {
@@ -3360,11 +3657,11 @@ function sketchCopies(d, cmd, op) {
         } else fail("sketch_pattern: `type` is not circular or rectangular");
     }
     const sketch = readItem(d, s);
-    const curves = d.model.items().filter((it) => it.of === undefined && isCurve(it)).map((it) => readItem(d, it.id)).filter((c) => c.plane === s && isCurveKind(c.kind));
+    const curves = d.model.items().filter((it) => it.of === undefined && isCurve(it)).map((it) => readItem(d, it.id)).filter((c) => c.plane === s && isCurveKind(c.kind) && !isCopyFields(c));
     const w = d.kernel;
     let m;
     try {
-        m = buildModel(w, sketch, curves);
+        m = buildModel(w, sketch, curves, { features: liveFeatures(d, s).features });
     } catch (e) {
         fail(`${op}: ${messageOf(e)}`);
     }
@@ -3666,10 +3963,12 @@ function build(model, cmd, env, broken) {
             }
             break;
         }
-        // A sketch pattern and a sketch mirror: the session's copies (`sketchCopies`).
+        // A sketch pattern and a sketch mirror: the session's copies (`sketchCopies`); a
+        // sketch pattern with `live: true` a group and its copies (`livePattern`).
         case "sketch_pattern":
         case "sketch_mirror":
-            sketchCopies(d, cmd, op);
+            if (op === "sketch_pattern" && get(cmd, "live") === true) livePattern(d, cmd);
+            else sketchCopies(d, cmd, op);
             break;
         case "merge": {
             const n = cmdId(cmd, "id", op);
@@ -4130,7 +4429,11 @@ function sketchUnder(d, nd) {
 /// written where they differ. A sketch with no records, or none the session holds, has no lists. Each one with lists has
 /// its head in `d.sketchesWritten` (the guard probes them) and its lists in `d.sketchLists`
 /// (for the guard's words). A record's expression that names something the document lacks is
-/// written as the record's stored value.
+/// written as the record's stored value. A sketch with live features (`liveFeatures`: its
+/// `sketch_pattern` groups -- a group written touches its sketch -- and its polygons whose
+/// sides follow an expression) has lists even with no records, `features` among them, and
+/// each of its patterns' copy items is synced to the session's copies (`syncCopies`); the
+/// copies are no curves of the session.
 function writeSketchNodes(d) {
     const touched = new Set(d.upgrade ?? []);
     for (const id of d.over.keys()) {
@@ -4140,6 +4443,8 @@ function writeSketchNodes(d) {
         for (const nd of [d.node(id), d.model.node(id)]) {
             const s = sketchUnder(d, nd);
             if (s !== undefined) touched.add(s);
+            const mf = nd?.meta?.forge;
+            if (mf?.kind === "sketch_pattern" && typeof mf.plane === "number" && isSketch(d.item(mf.plane))) touched.add(mf.plane);
         }
     }
     d.sketchesWritten ??= new Set();
@@ -4155,15 +4460,23 @@ function writeSketchNodes(d) {
         const known = (t) => typeof t === "string" && t.startsWith("=") && references(t).every((x) => Object.hasOwn(params, x));
         const records = (Array.isArray(sketch.constraints) ? sketch.constraints : []).filter(isMap)
             .map((k) => (Object.hasOwn(k, "expr") && !known(k.expr) ? (({ expr: _, ...rest }) => rest)(k) : k));
-        let want = { entities: undefined, constraints: undefined };
-        if (records.length) {
-            const curves = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind));
-            const m = buildModel(d.kernel, { ...sketch, constraints: records }, curves);
+        let want = { entities: undefined, constraints: undefined, features: undefined };
+        const live = liveFeatures(d, s, params);
+        if (records.length || live.features.length) {
+            const curves = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c));
+            let m;
             try {
-                const lists = sketchLists(m, curves, records);
+                m = buildModel(d.kernel, { ...sketch, constraints: records }, curves, { features: live.features });
+            } catch (e) {
+                throw featureRefusal(d, e);
+            }
+            try {
+                const lists = sketchLists(m, curves, records, { w: d.kernel, exprs: live.exprs });
                 d.sketchLists.set(s, { lists, curves, records });
                 // nothing the session holds (records on no curve): no lists, as with no records
-                if (lists.entities.length || lists.constraints.length) want = { entities: lists.entities, constraints: lists.constraints };
+                if (lists.entities.length || lists.constraints.length) want = { entities: lists.entities, constraints: lists.constraints, features: lists.features };
+                d.liveCopies ??= new Map();
+                for (const g of live.groups) d.liveCopies.set(g, featureCopies(d.kernel, m, g));
             } finally {
                 freeModel(d.kernel, m);
             }
@@ -4173,10 +4486,11 @@ function writeSketchNodes(d) {
         if (Object.keys(fields).length) d.set(headId(s), fields);
         if (want.entities !== undefined) d.sketchesWritten.add(headId(s));
         else d.sketchesWritten.delete(headId(s));
+        for (const g of live.groups) syncCopies(d, g, readItem(d, g, { raw: true }));
         // its curves whose switch (`switchOf`) is not their head's: written again
         for (const c of curvesOnSketch(d, s, true)) {
             const h = d.node(headId(c.id));
-            if (!isCurveKind(c.kind) || !h || h.kind === "value.unresolved") continue;
+            if (!isCurveKind(c.kind) || isCopyFields(c) || !h || h.kind === "value.unresolved") continue;
             if (isSwitched(h) !== (switchOf(d, c.id, c) !== undefined)) writeItem(d, c.id, c);
         }
     }

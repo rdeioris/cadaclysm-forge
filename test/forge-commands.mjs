@@ -3218,6 +3218,118 @@ const sameF32 = (a, b) => a.length === b.length && a.every((x, i) => Object.is(x
     t.free();
 }
 
+// ---- live sketch patterns ----
+// A `sketch_pattern` with `live: true` is a group item and one `pattern_copy` curve item per
+// copy, each copy reading the sketch node's copy by its place name ("<source entity>#<k>").
+// The copies are checked through the document's evaluated curves and the bodies built on
+// them.
+
+// A curve node's evaluated control points, [x, y] each (the document evaluated first).
+const controlPoints = (t, id) => {
+    const b = beziersOf(t, id), out = [];
+    for (let k = 0; k < b.length; k += 4) out.push([b[k] / b[k + 3], b[k + 1] / b[k + 3]]);
+    return out;
+};
+// A circle node's centre and radius: the circumcentre of its first three Bezier starts.
+const circleOf = (t, id) => {
+    const p = controlPoints(t, id);
+    const [a, b, c] = [p[0], p[4], p[8]];
+    const d = 2 * (a[0] * (b[1] - c[1]) + b[0] * (c[1] - a[1]) + c[0] * (a[1] - b[1]));
+    const s = (v) => v[0] * v[0] + v[1] * v[1];
+    const o = [(s(a) * (b[1] - c[1]) + s(b) * (c[1] - a[1]) + s(c) * (a[1] - b[1])) / d, (s(a) * (c[0] - b[0]) + s(b) * (a[0] - c[0]) + s(c) * (b[0] - a[0])) / d];
+    return { cx: o[0], cy: o[1], r: Math.hypot(a[0] - o[0], a[1] - o[1]) };
+};
+const notOk = (t) => JSON.parse(wasm[K + "document_evaluate"](t.doc, false)).filter((s) => s.state !== "ok");
+
+// 1. Circular, about the sketch origin: the group, five copies named after their source, each
+//    reading `2:curve#k`; the node's feature counts 6; every node evaluates and copy k sits at
+//    60 degrees times k. 4. Undo takes it back byte for byte.
+{
+    const t = fresh();
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
+    const before = JSON.stringify(t.nodes());
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8] });
+    assert.strictEqual(t.model.item(3).kind, "sketch_pattern");
+    const group = t.item(3);
+    assert.deepStrictEqual([group.name, group.plane, group.instances], ["Pattern 1", 1, [4, 5, 6, 7, 8]]);
+    for (let k = 1; k <= 5; k++) {
+        const m = 3 + k;
+        assert.strictEqual(t.model.item(m).kind, "pattern_copy", `#${m}`);
+        const c = t.item(m);
+        assert.deepStrictEqual([c.pattern, c.index, c.source, c.name, c.plane, c.kind], [3, k, 2, `Circle 1 ${k + 1}`, 1, "circle"]);
+        const head = t.node(`i${m}`);
+        assert.deepStrictEqual([head.kind, head.sketch, head.entity], ["curve.from_sketch", "i1", `2:curve#${k}`]);
+    }
+    assert.strictEqual(t.node("i1").features[0].count, 6);
+    assert.deepStrictEqual(notOk(t), []);
+    for (let k = 1; k <= 5; k++) {
+        const got = circleOf(t, `i${3 + k}`), a = Math.PI / 3 * k;
+        assert.ok(near(got.cx, 10 * Math.cos(a), 1e-6) && near(got.cy, 10 * Math.sin(a), 1e-6) && near(got.r, 3, 1e-6), `copy ${k}: ${JSON.stringify(got)}`);
+    }
+    t.model.refresh(wasm[K + "document_undo"](t.doc));
+    assert.strictEqual(JSON.stringify(t.nodes()), before);
+    assert.deepStrictEqual(t.model.nodes(), t.nodes());
+    t.free();
+}
+
+// 2. Rectangular, 3 x 2 of a line: five copies, each one's `index` the place name it reads,
+//    its evaluated ends at its grid offset.
+{
+    const t = fresh();
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 2, y1: 1 } });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "rectangular", d1: [1, 0], count1: 3, spacing1: 5, d2: [0, 1], count2: 2, spacing2: 4, copies: [4, 5, 6, 7, 8] });
+    assert.deepStrictEqual(t.item(3).instances, [4, 5, 6, 7, 8]);
+    assert.deepStrictEqual(notOk(t), []);
+    const offsets = [[5, 0], [10, 0], [0, 4], [5, 4], [10, 4]];
+    for (let m = 4; m <= 8; m++) {
+        const c = t.item(m);
+        assert.strictEqual(t.node(`i${m}`).entity, `2:curve#${c.index}`, `#${m}`);
+        const [dx, dy] = offsets[c.index - 1];
+        const p = controlPoints(t, `i${m}`), [a, b] = [p[0], p[p.length - 1]];
+        assert.ok(near(a[0], dx, 1e-6) && near(a[1], dy, 1e-6) && near(b[0], 2 + dx, 1e-6) && near(b[1], 1 + dy, 1e-6), `#${m} (index ${c.index}): ${JSON.stringify([a, b])}`);
+    }
+    t.free();
+}
+
+// 3. A rectangle copied circularly: a closed polyline reading its sides' copies `2:side:i#k`;
+//    an extrusion of one copy is a box of six faces.
+{
+    const t = fresh();
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "rect", plane: 1, shape: { x0: 20, y0: 0, x1: 24, y1: 2 } });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8] });
+    const c = t.item(5);
+    assert.deepStrictEqual([c.kind, c.shape.closed, c.index], ["polyline", true, 2]);
+    const head = t.node("i5");
+    assert.deepStrictEqual([head.kind, head.entities, head.closed], ["curve.from_sketch_chain", [0, 1, 2, 3].map((i) => `2:side:${i}#2`), true]);
+    t.run({ op: "solid", id: 9, from: 5, height: 5 });
+    assert.deepStrictEqual(notOk(t), []);
+    const s = solidNow(t, "i9");
+    assert.deepStrictEqual([s.kind, s.faces], ["solid", 6]);
+    assert.ok(close(s.volume, 40, 1e-5), `volume ${s.volume}`);
+    t.free();
+}
+
+// 5. Refusals, each in the forge's words with nothing written: count 1, too few `copies`
+//    ids, a copy of a copy, a polygon whose sides follow an expression.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { n: 6 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
+    const circ = { op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8] };
+    refused(t, { ...circ, count: 1 }, /^sketch_pattern: `count` must be a whole number, 2 or more$/);
+    refused(t, { ...circ, copies: [4, 5, 6] }, /^Pattern 1: fewer `copies` ids than copies$/);
+    t.run(circ);
+    refused(t, { ...circ, id: 9, ids: [4], copies: [10, 11, 12, 13, 14] }, /^sketch_pattern: Circle 1 2 is a pattern's copy, which cannot be patterned$/);
+    t.run({ op: "add", id: 15, kind: "polygon", plane: 1, shape: { cx: -20, cy: 0, r: 4, sides: 6, angle: 0 } });
+    t.run({ op: "set", id: 15, exprs: { sides: "=n" } });
+    refused(t, { ...circ, id: 16, ids: [15], copies: [17, 18, 19, 20, 21] }, /^Pattern: a polygon with a sides expression cannot be patterned yet$/);
+    t.free();
+}
+
 // The census: every file with forge records (the examples, the fixtures, the golden corpus's
 // documents), upgraded: every sketch node evaluates, every switched curve draws as a plain
 // curve of its read-back shape, every body as before.
