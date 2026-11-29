@@ -1135,7 +1135,8 @@ async function checkMove(cdp, base, { webgl2, out }) {
 // the circle's centre 10 over, one commit, and no chip of its own (its sketch's chip covers
 // it). Esc in a fresh session changes nothing. On a constrained sketch -- a line coincident
 // with the end of a fixed line -- a move keeps the coincidence or says why not and keeps
-// nothing, as a drag of the block does.
+// nothing, as a drag of the block does. Copy of a dimensioned circle and a line tangent to it:
+// the copies take their records along and stay tangent where they land.
 async function checkSketchMove(cdp, base, { webgl2, out }) {
     const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
     const settled = () => evaluate("window.__forgeTest.settled()");
@@ -1206,9 +1207,37 @@ async function checkSketchMove(cdp, base, { webgl2, out }) {
         const said = status.error && (await T("headCount()")) === head1;
         if (!kept && !said) throw new Error(`the held line is ${JSON.stringify(l2)}, off the fixed line's end, and nothing was said (${status.text})`);
         const how = kept ? `keeps its start on the fixed line's end (its end at (${+l2.x1.toFixed(3)}, ${+l2.y1.toFixed(3)}))` : `is refused: ${status.text}`;
+
+        // Copy: a circle held by a radius and a line tangent to it on top, copied 40 along x.
+        // The sources stay; the copies stand 40 over with records of their own (the radius,
+        // the tangency), and the line is still tangent.
+        const C = S + 4, L = S + 5;
+        const records = (await item(S)).constraints;
+        for (const c of [{ op: "add", id: C, kind: "circle", plane: S, shape: { cx: 0, cy: -20, r: 3 } },
+            { op: "add", id: L, kind: "line", plane: S, shape: { x0: -5, y0: -17, x1: 5, y1: -17 } },
+            { op: "edit", items: [{ id: S, constraints: [...records, { id: 10, kind: "radius", refs: [{ curve: C, at: "curve" }], value: 3, driving: true },
+                { id: 11, kind: "tangent", refs: [{ curve: C, at: "curve" }, { curve: L, at: "curve" }], driving: true }] }] }]) await T(`run(${JSON.stringify(c)})`);
+        await settled();
+        const before = new Set((await T("items()")).map((c) => c.id));
+        await T(`select([${C}, ${L}])`);
+        await key("m", "KeyM", 77);
+        await evaluate(`(() => { const el = document.getElementById("sketch-move-copy"); el.checked = true; el.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+        await sleep(100); await settled();
+        await field("sketch-move-x", 40);
+        await press("dialog-ok");
+        // the copies: the new circle and line (the session's preview runs take ids of their own)
+        const made = (await T("items()")).filter((c) => !before.has(c.id));
+        const C2 = made.find((c) => c.kind === "circle")?.id, Lc = made.find((c) => c.kind === "line")?.id;
+        const [c0, cc, lc] = [(await item(C))?.shape, (await item(C2))?.shape, (await item(Lc))?.shape];
+        if (!c0 || !near(c0.cx, 0) || !near(c0.cy, -20)) throw new Error(`Copy moved the source circle: ${JSON.stringify(c0)}`);
+        if (!cc || !lc || !near(cc.cx, 40, 1e-6) || !near(cc.cy, -20, 1e-6) || !near(cc.r, 3, 1e-6)) throw new Error(`the copies: ${JSON.stringify(made.map((c) => [c.id, c.kind, c.shape]))}`);
+        const theirs = (await item(S)).constraints.filter((k) => k.refs.some((r) => r.curve === C2 || r.curve === Lc)).map((k) => k.kind).sort();
+        if (JSON.stringify(theirs) !== JSON.stringify(["radius", "tangent"])) throw new Error(`the copies' records: ${JSON.stringify(theirs)}`);
+        const gap = Math.abs((lc.x1 - lc.x0) * (lc.y0 - cc.cy) - (lc.x0 - cc.cx) * (lc.y1 - lc.y0)) / Math.hypot(lc.x1 - lc.x0, lc.y1 - lc.y0);
+        if (!near(gap, 3, 1e-6)) throw new Error(`the copied line is ${gap} from the copied circle's centre, not tangent`);
         await sleep(300);
         if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
-        console.log(`ok - sketch move: no manipulator on a selection; M, X 10, OK moves the circle to (10, 0) in one sketch_move commit, no chip of its own; Esc restores; a line held to a fixed line ${how}`);
+        console.log(`ok - sketch move: no manipulator on a selection; M, X 10, OK moves the circle to (10, 0) in one sketch_move commit, no chip of its own; Esc restores; a line held to a fixed line ${how}; Copy X 40 of a dimensioned circle and its tangent line leaves them and gives copies 40 over with their own radius and tangency`);
     } catch (e) {
         if (out) {
             mkdirSync(out, { recursive: true });
@@ -2017,6 +2046,23 @@ async function checkSketchExpressions(cdp, base, { webgl2, out }) {
         const row = await evaluate(`(() => { const el = document.querySelector('input[data-dim="value"]'); return { expr: el.closest(".row").classList.contains("expr"), value: el.value }; })()`);
         if (!row.expr || row.value !== "22") throw new Error(`the row shows ${JSON.stringify(row)}`);
         await until("the label ƒx ⌀22", async () => (await label(S, 3))?.text === "ƒx ⌀22");
+
+        // The hole duplicated (the toolbar's button): one commit, the copy's diameter a record
+        // of its own that keeps `=hole_d`, drawn ƒx ⌀22; the polygon's distance to the hole
+        // (it names the polygon, not copied) stays the source's. One undo takes it back.
+        {
+            const H2 = await T("nextId()"), headD = await head();
+            await T(`select([${H}])`);
+            await evaluate(`document.getElementById("duplicate").click()`);
+            await sleep(100); await settled();
+            if (await head() !== headD + 1) throw new Error(`the duplicate is ${(await head()) - headD} commits`);
+            const copied = (await T("items()")).find((c) => c.id === S).constraints.filter((k) => k.refs.some((r) => r.curve === H2));
+            if (copied.length !== 1 || copied[0].kind !== "diameter" || copied[0].expr !== "=hole_d") throw new Error(`the duplicate's records: ${JSON.stringify(copied)}`);
+            await until("the duplicate's label ƒx ⌀22", async () => (await label(S, copied[0].id))?.text === "ƒx ⌀22");
+            await T("undo()"); await sleep(100); await settled();
+            if ((await T("items()")).some((c) => c.id === H2) || (await T("items()")).find((c) => c.id === S).constraints.length !== 4) throw new Error("one undo leaves the duplicate");
+            await T(`select([])`);
+        }
 
         // A real double-click on the distance's label: the canvas editor, 104; `plate_r`, Enter.
         const origin = await evaluate(`(() => { const r = document.getElementById("overlay").getBoundingClientRect(); return [r.left, r.top]; })()`);

@@ -355,6 +355,86 @@ for (const [k, c] of [
     t.free();
 }
 
+// duplicate of curves on a sketch: a record wholly among the copied curves comes along,
+// remapped to the copies with a fresh id -- a dimension keeps its `expr`, so a parameter
+// change moves the copy as it moves the source; horizontal, tangent and coincident between
+// copies hold -- while a record that names a curve not copied (a coincidence with a line
+// left behind, an equal with it) and `fix` stay with the source only. Construction flags
+// travel. One commit, one undo; nothing moves on a re-solve.
+{
+    const near = (a, b, tol) => Math.abs(a - b) <= tol;
+    const t = fresh();
+    t.run({ op: "params", set: { bore: 4 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 0, cy: 0, r: 4 } });
+    t.run({ op: "add", id: 3, kind: "line", plane: 1, shape: { x0: -4, y0: 10, x1: 6, y1: 10 } });
+    t.run({ op: "add", id: 4, kind: "arc", plane: 1, shape: { x0: 6, y0: 10, xm: 9, ym: 13, x1: 6, y1: 16 } });
+    t.run({ op: "add", id: 5, kind: "line", plane: 1, shape: { x0: 20, y0: 0, x1: 20, y1: 10 } });
+    t.run({ op: "add", id: 6, kind: "line", plane: 1, shape: { x0: 20, y0: 10, x1: 30, y1: 10 } });
+    t.run({ op: "set", id: 5, construction: true });
+    const at = (curve, a) => ({ curve, at: a });
+    const records = [
+        { id: 1, kind: "radius", refs: [at(2, "curve")], value: 4, driving: true, expr: "=bore" },
+        { id: 2, kind: "horizontal", refs: [at(3, "start"), at(3, "end")], driving: true },
+        { id: 3, kind: "coincident", refs: [at(3, "end"), at(4, "start")], driving: true },
+        { id: 4, kind: "tangent", refs: [at(3, "curve"), at(4, "curve")], driving: true },
+        { id: 5, kind: "coincident", refs: [at(5, "end"), at(6, "start")], driving: true },
+        { id: 6, kind: "fix", refs: [at(5, "start")] },
+        { id: 7, kind: "equal_length", refs: [at(5, "curve"), at(6, "curve")], driving: true },
+    ];
+    t.run({ op: "edit", items: [{ id: 1, constraints: records }] });
+    const source = JSON.stringify([2, 3, 4, 5, 6].map((n) => t.item(n)));
+    const rev = t.revision();
+    t.run({ op: "duplicate", ids: [2, 3, 4, 6], copies: [7, 8, 9, 10] });
+    assert.strictEqual(t.revision(), rev + 1, "one commit");
+    const map = new Map([[2, 7], [3, 8], [4, 9], [6, 10]]);
+    const remap = (k, id) => ({ ...k, id, refs: k.refs.map((r) => ({ ...r, curve: map.get(r.curve) })) });
+    assert.deepStrictEqual(t.item(1).constraints, [...records, remap(records[0], 8), remap(records[1], 9), remap(records[2], 10), remap(records[3], 11)]);
+    assert.strictEqual(JSON.stringify([2, 3, 4, 5, 6].map((n) => t.item(n))), source, "the sources are untouched");
+    for (const [id, shape] of solvedSketch(t, 1)) assert.ok(close(shape, t.item(id).shape, 1e-9), `#${id} moved on a re-solve`);
+    // construction travels; a fix alone does not
+    t.run({ op: "duplicate", ids: [5], copies: [11] });
+    assert.deepStrictEqual([t.item(11).construction, t.item(10).construction], [true, undefined]);
+    assert.strictEqual(t.item(1).constraints.length, 11);
+    // bore 6: the source circle and its copy both follow
+    t.run({ op: "params", set: { bore: 6 } });
+    assert.ok(near(t.item(2).shape.r, 6, 1e-9) && near(t.item(7).shape.r, 6, 1e-9), JSON.stringify([t.item(2).shape, t.item(7).shape]));
+    // one undo each: the parameter, the second duplicate, the first
+    for (let k = 0; k < 2; k++) t.model.refresh(wasm[K + "document_undo"](t.doc));
+    assert.strictEqual(t.item(7).shape.r, 4);
+    t.model.refresh(wasm[K + "document_undo"](t.doc));
+    assert.deepStrictEqual([t.model.item(7), t.item(1).constraints], [undefined, records]);
+    t.free();
+}
+
+// The move tool's Copy (duplicate, then sketch_move of the copies): a dimensioned circle and
+// a line tangent to it, copied and slid; the copy keeps its tangency and follows the
+// parameter, and the source's fix stays the source's.
+{
+    const near = (a, b, tol) => Math.abs(a - b) <= tol;
+    const t = fresh();
+    t.run({ op: "params", set: { bore: 3 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 0, cy: 0, r: 3 } });
+    t.run({ op: "add", id: 3, kind: "line", plane: 1, shape: { x0: -5, y0: 3, x1: 5, y1: 3 } });
+    t.run({ op: "edit", items: [{ id: 1, constraints: [
+        { id: 1, kind: "radius", refs: [{ curve: 2, at: "curve" }], value: 3, driving: true, expr: "=bore" },
+        { id: 2, kind: "tangent", refs: [{ curve: 2, at: "curve" }, { curve: 3, at: "curve" }], driving: true },
+        { id: 3, kind: "fix", refs: [{ curve: 2, at: "centre" }] }] }] });
+    t.run({ op: "duplicate", ids: [2, 3], copies: [4, 5] });
+    t.run({ op: "sketch_move", sketch: 1, items: [
+        { id: 4, kind: "circle", shape: { cx: 20, cy: 0, r: 3 } },
+        { id: 5, kind: "line", shape: { x0: 15, y0: 3, x1: 25, y1: 3 } }] });
+    assert.deepStrictEqual(t.item(1).constraints.map((k) => [k.kind, k.refs.map((r) => r.curve)]), [["radius", [2]], ["tangent", [2, 3]], ["fix", [2]], ["radius", [4]], ["tangent", [4, 5]]]);
+    t.run({ op: "params", set: { bore: 5 } });
+    const [c, l] = [t.item(4).shape, t.item(5).shape];
+    assert.ok(near(c.r, 5, 1e-9), JSON.stringify(c));
+    const dist = Math.abs((l.x1 - l.x0) * (l.y0 - c.cy) - (l.x0 - c.cx) * (l.y1 - l.y0)) / Math.hypot(l.x1 - l.x0, l.y1 - l.y0);
+    assert.ok(near(dist, 5, 1e-6), `still tangent: ${dist} ${JSON.stringify([c, l])}`);
+    assert.ok(near(t.item(2).shape.r, 5, 1e-9) && near(t.item(2).shape.cx, 0, 1e-9), JSON.stringify(t.item(2).shape));
+    t.free();
+}
+
 // duplicate of a sketch and some of its curves in one command: each curve is copied once,
 // with the sketch. `copies` holds one id per new item: first one per picked item that is
 // not a curve on a picked sketch, in the order picked, then each copied sketch's curves in

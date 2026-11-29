@@ -59,7 +59,11 @@ Each OK is one command, one timeline chip and one undo. **M** opens move on what
 Solid › move on bodies, Sketch › move on curves. Selecting a body or curves shows no
 manipulator; it shows only inside a move. The browser's **duplicate** on a sketch
 copies the whole sketch on its own plane: its curves, their constraints and construction
-flags. `examples/pattern-mirror.json` (written by
+flags. Duplicating curves, or Copy in Sketch › move, takes their construction flags and
+the constraints among the copied curves: dimensions (a `=param` still drives the copy),
+horizontal, vertical, tangent, coincident and equal. A constraint that names a curve
+left behind, or an axis, is not copied, and neither is a fix.
+`examples/pattern-mirror.json` (written by
 `scripts/pattern-example.mjs`) holds a sketch pattern cut through a plate, a body pattern
 and a body mirror.
 
