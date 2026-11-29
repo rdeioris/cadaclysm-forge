@@ -30,6 +30,7 @@
 //     node test/browser.mjs --no-airfoil            # no Sketch › airfoil check
 //     node test/browser.mjs --no-expressions        # no expression field check
 //     node test/browser.mjs --no-parameters         # no Parameters panel check
+//     node test/browser.mjs --no-configurations     # no configurations (Parameters panel) check
 //     node test/browser.mjs --no-param-history      # no parameter undo / load / duplicate / pattern check
 //     node test/browser.mjs --no-sketch-expressions # no sketch dimension expression check
 //     node test/browser.mjs --no-sketch-counts      # no live sketch pattern count check
@@ -1594,6 +1595,102 @@ async function checkParameters(cdp, base, { webgl2 }) {
     }
 }
 
+// Configurations in the Parameters panel: a box whose width is `w` = 20; add makes Config 1,
+// active, its name field focused, renamed Long; `w` 50 typed is Long's override (the base stays
+// 20, the row marked) and the box grows; picking "(as written)" in the picker puts it back in
+// one commit, one undo returns to Long; the row's reset drops the override; save and load keep
+// Long, active; delete takes it away and the box is back at 20.
+async function checkConfigurations(cdp, base, { webgl2 }) {
+    const { evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = async () => { await sleep(100); await evaluate("window.__forgeTest.settled()"); };
+    const cell = (name, which) => `document.querySelector('#params-rows .param-row[data-name="${name}"] .param-${which}')`;
+    const typeCell = async (name, which, text) => {
+        const ok = await evaluate(`(() => { const el = ${cell(name, which)}; if (!el) return false; el.focus(); el.value = ${JSON.stringify(text)};
+            el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); return true; })()`);
+        if (!ok) throw new Error(`no ${which} cell for ${name}`);
+        await settled();
+    };
+    const saved = async () => JSON.parse(await evaluate("window.__forgeTest.save()"));
+    const head = () => evaluate("window.__forgeTest.headCount()");
+    const pick = async (value) => {
+        await evaluate(`(() => { const el = document.getElementById("params-config"); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+        await settled();
+    };
+    try {
+        const B = await evaluate("window.__forgeTest.nextId()");
+        await evaluate(`window.__forgeTest.run({ op: "params", set: { w: 20 } })`);
+        await evaluate(`window.__forgeTest.run({ op: "primitive", id: ${B}, kind: "box", plane: "top", dims: [20, 20, 20] })`);
+        await evaluate(`window.__forgeTest.run({ op: "set", id: ${B}, exprs: { "dims.0": "=w" } })`);
+        await settled();
+        const volume = async () => (await evaluate("window.__forgeTest.figures()")).find((c) => c.id === B)?.volume;
+        const near = (a, b) => Math.abs(a - b) <= 1e-6 * Math.max(1, Math.abs(b));
+        if (!near(await volume(), 8000)) throw new Error(`the box is ${await volume()}`);
+
+        await evaluate(`document.getElementById("params-open").click()`);
+        const options = () => evaluate(`[...document.getElementById("params-config").options].map((o) => o.textContent)`);
+        if (JSON.stringify(await options()) !== JSON.stringify(["(as written)"])) throw new Error(`the picker offers ${JSON.stringify(await options())}`);
+        if (!(await evaluate(`document.getElementById("params-config-rename").disabled`))) throw new Error("rename is offered with no configuration active");
+
+        // add: Config 1, active, its name field focused; Enter after typing Long renames it.
+        await evaluate(`(() => { const b = document.getElementById("params-config-add"); b.focus(); b.click(); })()`);
+        await settled();
+        if (!(await evaluate(`document.activeElement === document.getElementById("params-config-name")`))) throw new Error("the new configuration's name is not focused");
+        if ((await evaluate(`document.getElementById("params-config-name").value`)) !== "Config 1") throw new Error("the new configuration is not Config 1");
+        await evaluate(`(() => { const el = document.getElementById("params-config-name"); el.value = "Long"; el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); })()`);
+        await settled();
+        let f = await saved();
+        if (JSON.stringify([f.configurations, f.configuration]) !== JSON.stringify([[{ name: "Long", params: {} }], "Long"])) throw new Error(`add + rename save ${JSON.stringify([f.configurations, f.configuration])}`);
+        if (JSON.stringify(await options()) !== JSON.stringify(["(as written)", "Long"]) || (await evaluate(`document.getElementById("params-config").value`)) !== "Long") throw new Error(`the picker shows ${JSON.stringify(await options())}`);
+
+        // w 50: Long's override; the base stays 20; the row marked; the box grows.
+        await typeCell("w", "expr", "50");
+        f = await saved();
+        if (f.params.w !== 20 || f.configurations[0].params.w !== 50) throw new Error(`w 50 saves ${JSON.stringify([f.params, f.configurations])}`);
+        if ((await evaluate("window.__forgeTest.params()")).w !== 50) throw new Error("the panel's parameters are not Long's");
+        if (!(await evaluate(`${cell("w", "expr")}.closest(".param-row").classList.contains("overridden")`))) throw new Error("the overridden row is not marked");
+        await until("the box at 50", async () => near(await volume(), 20000));
+
+        // (as written): back to 20 in one commit; one undo returns to Long.
+        const h0 = await head();
+        await pick("");
+        if (await head() !== h0 + 1) throw new Error(`the switch is ${(await head()) - h0} commits`);
+        await until("the box at 20", async () => near(await volume(), 8000));
+        if (await evaluate(`!!document.querySelector("#params-rows .param-row.overridden")`)) throw new Error("a row is marked with no configuration active");
+        await evaluate("window.__forgeTest.undo()");
+        await settled();
+        await until("the box at 50 again", async () => near(await volume(), 20000));
+        if ((await evaluate(`document.getElementById("params-config").value`)) !== "Long") throw new Error("the undo does not bring Long back in the picker");
+
+        // reset: the override dropped, the box at 20; undone.
+        await evaluate(`${cell("w", "reset")}.click()`);
+        await settled();
+        await until("the reset box at 20", async () => near(await volume(), 8000));
+        if ((await saved()).configurations[0].params.w !== undefined) throw new Error("the reset keeps the override");
+        await evaluate("window.__forgeTest.undo()");
+        await settled();
+
+        // save and load: Long, active, the box at 50.
+        const text = await evaluate("window.__forgeTest.save()");
+        await evaluate(`window.__forgeTest.load(${JSON.stringify(text)})`);
+        await settled();
+        if ((await evaluate(`document.getElementById("params-config").value`)) !== "Long") throw new Error("the load does not open on Long");
+        await until("the loaded box at 50", async () => near(await volume(), 20000));
+
+        // delete: no configuration, the box at 20.
+        await evaluate(`document.getElementById("params-config-delete").click()`);
+        await settled();
+        f = await saved();
+        if ((f.configurations ?? []).length || f.configuration != null) throw new Error(`the delete saves ${JSON.stringify([f.configurations, f.configuration])}`);
+        await until("the box at 20 after the delete", async () => near(await volume(), 8000));
+
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - configurations: add makes Config 1, active and named in place (Long); w 50 is Long's override (base 20, the row marked) and the box grows; (as written) puts it back in one commit and one undo returns; reset drops the override; save/load open on Long; delete leaves the box at 20");
+    } finally {
+        await close();
+    }
+}
+
 // Forge-resolved fields (a coil's wire: no one node field holds it) and patterns through a
 // parameter's history: a coil whose wire is `w / 15`, its duplicate, and a pattern whose
 // count is `n`. A change of `w` in the panel moves both coils' wires, one of `n` re-makes the
@@ -2786,6 +2883,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - parameters: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-configurations")) {
+            try {
+                await checkConfigurations(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2") });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - configurations: ${e.message}`);
             }
         }
         if (!failed && !flag("--no-param-history")) {

@@ -63,7 +63,9 @@
 // `mirror` (see Patterns); `move` (bodies moved about a pivot, their places composed;
 // `moveBodies`) and `sketch_move` (a sketch's curves moved as a block: `edit` under its own
 // name); `params` (the document's parameters and the fields they move, `writeParams`; an
-// item's `exprs` is written as `applyExprs` says); `set` / `edit` of curves,
+// item's `exprs` is written as `applyExprs` says; a value set while a configuration is active
+// is its override, `Draft.param`); `config` (the document's configurations, `writeConfig`);
+// `set` / `edit` of curves,
 // sketches, held items and every body: a body's in-plane move and its place in the world, a
 // rename, a hide (5.3d). `state` (a version-1 file's items, whole) is refused: the page
 // sends it for no file it opens, and a forge file of before is not loaded (spec, decision 2;
@@ -606,10 +608,47 @@ export class Draft {
         this._wrote(id);
     }
 
-    /// Parameter `name` set to `value` (a literal, or "=expression"; null removes it).
+    /// Parameter `name` set to `value` (a literal, or "=expression"; null removes it). While a
+    /// configuration is active, a value for a parameter the document has is that
+    /// configuration's override (the base stays); a new one goes into the base. A removed one
+    /// leaves every configuration's override of it too, before it goes (the kernel refuses an
+    /// override of a parameter there is not).
     param(name, value) {
+        const { list, active } = this.configs();
+        if (value !== null && active !== null && Object.hasOwn(this.baseParams(), name)) {
+            this.setConfigs(list.map((c) => (c.name === active ? { ...c, params: { ...c.params, [name]: value } } : c)), active);
+            return;
+        }
+        if (value === null && list.some((c) => Object.hasOwn(c.params, name))) {
+            this.setConfigs(list.map((c) => (Object.hasOwn(c.params, name) ? { ...c, params: Object.fromEntries(Object.entries(c.params).filter(([k]) => k !== name)) } : c)), active);
+        }
         this.ops.push({ op: "param", name, value });
         (this.paramsSet ??= {})[name] = value;
+    }
+
+    /// The configurations as this command's ops so far leave them: `{ list, active }`, the
+    /// kernel's list (`configsOf`) and the active one's name (null: the document as written).
+    configs() {
+        this._configs ??= configsOf(this.kernel, this.doc);
+        return this._configs;
+    }
+
+    /// The configurations set to `list` and `active`: a `configurations` op when the list
+    /// changed, a `configuration` op when the active one did. The kernel checks a
+    /// `configuration` op's name as it applies it (and undo applies the inverses backwards), so
+    /// a list that changes under an active name that changes or goes is written between
+    /// `configuration: null` and the new name: each op, forwards and backwards, names one there is.
+    setConfigs(list, active) {
+        const was = this.configs();
+        const listed = JSON.stringify(list) !== JSON.stringify(was.list);
+        let now = was.active;
+        if (listed && now !== null && (active !== now || !list.some((c) => c.name === now))) {
+            this.ops.push({ op: "configuration", name: null });
+            now = null;
+        }
+        if (listed) this.ops.push({ op: "configurations", configurations: clone(list) });
+        if (active !== now) this.ops.push({ op: "configuration", name: active });
+        this._configs = { list: clone(list), active };
     }
 
     /// Parameter `from` renamed `to`: the kernel's `param_rename`, which rewrites every
@@ -618,7 +657,7 @@ export class Draft {
     /// `forge_constraints`, which are the forge's own to rewrite) and its parameters, so the
     /// command's reads after it see the new name.
     renameParam(from, to) {
-        const params = this.params();
+        const params = this.baseParams();
         this.ops.push({ op: "param_rename", from, to });
         const walk = (v, moved) => {
             if (typeof v === "string") {
@@ -644,13 +683,30 @@ export class Draft {
             else if (r !== v) this.paramsSet[name] = r;
         }
         this.paramsSet[from] = null;
+        // The kernel's op renames the configurations' overrides too: the draft's copy follows.
+        const { list, active } = this.configs();
+        this._configs = { list: list.map((c) => (Object.hasOwn(c.params, from) ? { ...c, params: Object.fromEntries(Object.entries(c.params).map(([k, v]) => [k === from ? to : k, v])) } : c)), active };
     }
 
-    /// The parameters as this command's ops so far leave them (`document_params` with what it
-    /// set laid over), and `set` (a command's map, a null taking one away) over those.
-    params(set = {}) {
+    /// The document's own parameters as this command's ops so far leave them
+    /// (`document_params` with what it set laid over): no configuration's overrides.
+    baseParams() {
         const out = JSON.parse(call(this.kernel, "cadaclysm_blacksmith_document_params", this.doc));
-        for (const [name, v] of Object.entries({ ...this.paramsSet, ...set })) {
+        for (const [name, v] of Object.entries(this.paramsSet ?? {})) {
+            if (v === null) delete out[name];
+            else out[name] = v;
+        }
+        return out;
+    }
+
+    /// The parameters as this command's ops so far leave them and as they evaluate -- the
+    /// base (`baseParams`) with the active configuration's overrides laid over -- and `set` (a
+    /// command's map, a null taking one away) over those.
+    params(set = {}) {
+        const out = this.baseParams();
+        const { list, active } = this.configs();
+        if (active !== null) for (const [name, v] of Object.entries(list.find((c) => c.name === active)?.params ?? {})) if (Object.hasOwn(out, name)) out[name] = v;
+        for (const [name, v] of Object.entries(set)) {
             if (v === null) delete out[name];
             else out[name] = v;
         }
@@ -962,7 +1018,7 @@ function followSides(d, c, params = undefined) {
     const text = c.exprs.sides;
     let got;
     try {
-        const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+        const now = kernelParams(d);
         [got] = evalAll(d.kernel, d.doc, [text], overridesFor(now, params ?? d.params()));
     } catch (e) {
         got = { error: messageOf(e) };
@@ -985,7 +1041,7 @@ function followHeld(d, c, params = undefined) {
     if (!held.length) return false;
     let got;
     try {
-        const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+        const now = kernelParams(d);
         got = evalAll(d.kernel, d.doc, held.map((h) => h.text), overridesFor(now, params ?? d.params()));
     } catch (e) {
         got = held.map(() => ({ error: messageOf(e) }));
@@ -1969,7 +2025,7 @@ function liveFeatures(d, s, params = undefined) {
     if (asks.length) {
         let got;
         try {
-            const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+            const now = kernelParams(d);
             got = evalAll(d.kernel, d.doc, asks.map((a) => a.text), overridesFor(now, params ?? d.params()));
         } catch {
             got = [];
@@ -2088,7 +2144,7 @@ function placePattern(d, op, g, src, exprs) {
     const countOf = (key, given) => {
         const text = get(exprs, key);
         if (typeof text !== "string" || !text.startsWith("=")) return given;
-        const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+        const now = kernelParams(d);
         const [got] = evalAll(d.kernel, d.doc, [text], overridesFor(now, d.params()));
         if (got.error !== undefined || typeof got.value !== "number") fail(`${op}: \`${key}\` ${text}: ${got.error ?? "not a number"}`);
         return got.value;
@@ -2662,6 +2718,89 @@ function setKey(d, c, key, value) {
     holder[Array.isArray(holder) ? Number(last) : last] = value;
 }
 
+/// The parameters as the document evaluates them now: the active configuration's overrides
+/// laid over its own (`document_configuration`'s `params`). What `document_eval`'s overrides
+/// are laid over.
+function kernelParams(d) {
+    return JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_configuration", d.doc)).params;
+}
+
+/// Document `doc`'s configurations: `{ list, active }`, the list as the file writes it
+/// (`document_configurations`: `{ name, params, suppressed?, hidden?, label?, ... }`, in
+/// document order) and the active one's name, or null for the document as written.
+export function configsOf(kernel, doc) {
+    const list = JSON.parse(call(kernel, "cadaclysm_blacksmith_document_configurations", doc));
+    const active = JSON.parse(call(kernel, "cadaclysm_blacksmith_document_configuration", doc)).name ?? null;
+    return { list: list.map((c) => ({ ...c, params: isMap(c.params) ? c.params : {} })), active };
+}
+
+/// `{ op: "config", action, name?, to?, param?, values? }`: the document's configurations (the
+/// kernel's own: a name and parameter overrides, `configsOf`), one commit each.
+///   add     a configuration `name` with the active one's overrides (and its suppressed and
+///           hidden maps; none from the document as written), made the active one
+///   rename  configuration `name` called `to` (the active name with it)
+///   delete  configuration `name` (the document as written, when it was the active one)
+///   switch  configuration `name` made the active one (null: the document as written)
+///   reset   the active configuration's override of parameter `param` dropped
+/// Each writes the `configurations` / `configuration` ops (`Draft.setConfigs`), the keys the
+/// forge does not edit (suppressed, hidden, label, material, ...) as they were. `values`: the
+/// page fields the change moves, `params`' rows (`writeParams`), and what follows a parameter
+/// (a live polygon's sides, a sketch pattern's counts) follows it the same way. Refused, in
+/// the forge's words: a name empty or taken, a configuration there is not, a reset with none
+/// active or of a parameter it does not change.
+function writeConfig(d, cmd) {
+    const before = d.params();
+    const { list, active } = d.configs();
+    const action = get(cmd, "action");
+    const known = (name) => {
+        if (!list.some((c) => c.name === name)) fail(`config: no configuration ${name}`);
+        return name;
+    };
+    const fresh = (name) => {
+        const n = typeof name === "string" ? name.trim() : "";
+        if (!n) fail("config: a configuration needs a name");
+        if (list.some((c) => c.name === n)) fail(`config: there is a configuration called ${n}`);
+        return n;
+    };
+    switch (action) {
+        case "add": {
+            const name = fresh(get(cmd, "name"));
+            const from = list.find((c) => c.name === active);
+            const c = { name, params: clone(from?.params ?? {}) };
+            for (const k of ["suppressed", "hidden"]) if (from?.[k] !== undefined) c[k] = clone(from[k]);
+            d.setConfigs([...list, c], name);
+            break;
+        }
+        case "rename": {
+            const name = known(get(cmd, "name"));
+            const to = fresh(get(cmd, "to"));
+            d.setConfigs(list.map((c) => (c.name === name ? { ...c, name: to } : c)), active === name ? to : active);
+            break;
+        }
+        case "delete": {
+            const name = known(get(cmd, "name"));
+            d.setConfigs(list.filter((c) => c.name !== name), active === name ? null : active);
+            break;
+        }
+        case "switch": {
+            const name = get(cmd, "name") ?? null;
+            d.setConfigs(list, name === null ? null : known(name));
+            break;
+        }
+        case "reset": {
+            if (active === null) fail("config: no configuration is active");
+            const param = get(cmd, "param");
+            const c = list.find((x) => x.name === active);
+            if (typeof param !== "string" || !Object.hasOwn(c.params, param)) fail(`config: ${active} does not change ${param}`);
+            d.setConfigs(list.map((x) => (x === c ? { ...x, params: Object.fromEntries(Object.entries(x.params).filter(([k]) => k !== param)) } : x)), active);
+            break;
+        }
+        default:
+            fail(`config: no action \`${action}\``);
+    }
+    writeParams(d, { values: orElse(get(cmd, "values"), []) }, before);
+}
+
 /// `{ op: "params", set, values }`: parameters set (`set`: name -> a literal, "=expression",
 /// or null to remove it) and the page fields they move (`values`: `{ id, key, value?, expr?,
 /// instances? }`, each item's field `key` set to the number `value`, its `exprs[key]` to
@@ -2679,16 +2818,23 @@ function setKey(d, c, key, value) {
 /// change reaches are checked (`checkSketches`). Refused where a removed parameter is still
 /// named by an item's `exprs`, naming the items by their page names; a dimension still naming
 /// one is refused by the kernel's validate, in its words.
-function writeParams(d, cmd) {
+///
+/// `before`: the parameters as they evaluated before the command (a `config` command's, which
+/// has changed them by then); the draft's now when not given. Every parameter whose value
+/// differs from it moves what reads it, as one `set` does.
+function writeParams(d, cmd, given = undefined) {
     const set = orElse(get(cmd, "set"), {});
     if (!isMap(set)) fail("params: `set` is not a map of parameters");
     const rows = orElse(get(cmd, "values"), []);
     if (!Array.isArray(rows)) fail("params: `values` is not a list");
-    const before = d.params();
+    const before = given ?? d.params();
     const rename = get(cmd, "rename");
     if (rename !== undefined) renameParam(d, rename, set);
     knownNames(d, "params", [...Object.values(set), ...rows.map((row) => get(row, "expr"))], set);
     for (const [name, v] of Object.entries(set)) if (v !== null) d.param(name, kept(v));
+    // The names whose value moves: those set, and those a configuration change moved.
+    const after = d.params();
+    const moved = new Set([...Object.keys(set), ...Object.keys(after).filter((n) => Object.hasOwn(before, n) && JSON.stringify(before[n]) !== JSON.stringify(after[n]))]);
     for (const row of rows) {
         const n = idOf(get(row, "id"));
         if (n === undefined || !d.item(n)) fail(`params: #${n ?? get(row, "id") ?? "?"} is not an item`);
@@ -2734,7 +2880,7 @@ function writeParams(d, cmd) {
     }
     // A polygon whose sides follow an expression takes its new count (`followSides`): its
     // outline names that many sides of the node.
-    if (Object.keys(set).length) {
+    if (moved.size) {
         for (const it of d.model.items()) {
             if (it.of !== undefined || !d.item(it.id) || !curveItem(d.item(it.id))) continue;
             const c = readItem(d, it.id, { raw: true });
@@ -2747,7 +2893,7 @@ function writeParams(d, cmd) {
             const g = readItem(d, it.id, { raw: true });
             const texts = isMap(g.exprs) ? [g.exprs.count, g.exprs.count2] : [];
             const reads = namesRead(texts, d.params());
-            if (!Object.keys(set).some((name) => reads.has(name))) continue;
+            if (![...moved].some((name) => reads.has(name))) continue;
             const was = [g.count, g.count2];
             followCounts(d, g);
             if (!same(was, [g.count, g.count2])) writeAny(d, it.id, g);
@@ -2755,7 +2901,7 @@ function writeParams(d, cmd) {
     }
     const next = d.params(Object.fromEntries(Object.entries(set).map(([name, v]) => [name, v === null ? null : kept(v)])));
     // A field whose parameters now reach a body it did not reach before: checked as if typed.
-    if (Object.keys(set).length) {
+    if (moved.size) {
         for (const it of d.model.items()) {
             if (it.of !== undefined || !d.item(it.id)) continue;
             const c = readItem(d, it.id);
@@ -2870,7 +3016,7 @@ function extentOf(kernel, curves) {
 function checkSketches(d, before, next) {
     const changed = [...new Set([...Object.keys(before), ...Object.keys(next)])].filter((name) => JSON.stringify(before[name]) !== JSON.stringify(next[name]));
     if (!changed.length) return;
-    const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+    const now = kernelParams(d);
     for (const it of d.model.items()) {
         if (it.of !== undefined || !isSketch(it) || !d.item(it.id)) continue;
         const s = it.id, head = d.node(headId(s));
@@ -3120,7 +3266,7 @@ function solvedOf(d, s, params = undefined) {
     if (!links.length && !countsExpr(head) && !held.some((c) => heldFields(c).length)) return null;
     let got = [];
     if (links.length) try {
-        const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+        const now = kernelParams(d);
         got = evalAll(d.kernel, d.doc, links.map((k) => k.expr), overridesFor(now, params ?? d.params()));
     } catch {
         return null;
@@ -4403,6 +4549,9 @@ function build(model, cmd, env, broken) {
             break;
         case "params":
             writeParams(d, cmd);
+            break;
+        case "config":
+            writeConfig(d, cmd);
             break;
         // An old file's sketches given their nodes' lists (B5): `writeSketchNodes` writes each
         // one `sketchesToUpgrade` lists, from the curves as they stand (nothing re-solved);

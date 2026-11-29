@@ -102,7 +102,16 @@
     #params-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--edge); color: var(--fg); font-size: 13px; font-weight: 600; }
     #params-head span { flex: 1; }
     #params-body { padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; max-height: 35vh; overflow-y: auto; }
-    #params .param-row { display: grid; grid-template-columns: 1fr 1fr 4.5em 20px; align-items: center; gap: 4px; min-height: 24px; }
+    #params .param-row { display: grid; grid-template-columns: 1fr 1fr 4.5em 20px 20px; align-items: center; gap: 4px; min-height: 24px; }
+    /* A value the active configuration overrides: marked, with a reset to the base value. */
+    #params .param-row.overridden .param-expr { border-left: 3px solid var(--amber); }
+    #params .param-reset { padding: 0 4px; }
+    /* The configurations: a picker ("(as written)" and each one), its name while renamed,
+       add, rename and delete. */
+    #params-configs { display: flex; gap: 4px; align-items: center; padding: 6px 10px 0; }
+    #params-configs select { flex: 1; min-width: 0; background: var(--bg); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 2px 4px; font: inherit; }
+    #params-configs select[hidden], #params-config-name[hidden] { display: none; }
+    #params-configs #params-config-name { flex: 1; }
     #params .param-row[hidden] { display: none; }
     #params input { width: 100%; box-sizing: border-box; min-width: 0; background: var(--bg); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 2px 5px; font: inherit; }
     #params input[aria-invalid="true"] { border-color: var(--error); outline: 1px solid var(--error); }
@@ -609,6 +618,7 @@
         <div id="right">
         <section id="params" hidden>
             <div id="params-head"><span>Parameters</span><button id="params-close" title="close">&#x2715;</button></div>
+            <div id="params-configs"><select id="params-config" title="the configuration the model is built at: a named set of parameter values"></select><input id="params-config-name" spellcheck="false" hidden><button id="params-config-add" title="a new configuration with the values shown now, made the active one">+</button><button id="params-config-rename" title="rename the active configuration">rename</button><button id="params-config-delete" title="delete the active configuration">&#x2715;</button></div>
             <div id="params-body">
                 <div id="params-rows"></div>
                 <div id="params-note"></div>

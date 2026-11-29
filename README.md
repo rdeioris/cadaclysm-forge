@@ -144,13 +144,33 @@ so renaming the body renames what every field shows. A body's and a plane's own 
 parameters, may follow a body; a sketch dimension may not. A body something follows is not
 deleted: the forge names the fields that follow it, with *replace with its value*.
 
+### Configurations
+
+A configuration is a named set of parameter values, kept in the document itself: the file's
+`configurations` list (each a name and the values it overrides) and the active
+`configuration`, as the kernel writes them, so every reader of the file sees them, and a
+part brought in with Insert offers them. The Parameters panel lists them in a picker above
+the rows, **(as written)** first (the document's own values). Picking one rebuilds the
+model at its values in one commit, and one undo goes back. **+** adds a configuration with
+the values shown now, makes it the active one and puts its name up to type over
+(`Config 1`, Enter keeps it). **rename** renames the active one, and **✕** deletes it, which
+takes the model back to the document's own values. While a configuration is active, a value
+typed in the panel is that configuration's own; the document's value stays. The row is
+marked, its tooltip gives the document's value, and **↺** puts that value back. A new
+parameter goes into the document, for every configuration, and deleting one takes it out of
+every configuration too. What another program wrote into a configuration (bodies it
+suppresses or hides, its label or material) is kept as it was.
+
 Not yet: a body's X, Y or Z expression is written against its sketch plane's position when
 it is typed, so moving that plane later leaves the body where the plane takes it until the
 parameter changes again; a sketch dimension or a curve field cannot follow a body; a
 polygon's angle takes a number while its sides follow a parameter; an ellipse follows a
 parameter through its own fields only, not a dimension on its centre; and a closed spline and a
 polycurve cannot follow a parameter: their points take numbers, and a change that would move
-one is refused, naming it.
+one is refused, naming it. A field whose number the forge works out itself (one no single node
+field holds, such as a coil's wire) is saved at the active configuration's value, so another
+program that opens the file at a different configuration sees that number as saved. A
+configuration's suppressed and hidden bodies are kept but not edited.
 
 ## Architecture
 
@@ -414,6 +434,10 @@ npm test
   evaluated and drawn as its plain curves; one large parameter change against ten small
   steps) over the documents in the folder `FORGE_PRIVATE_MODELS` names, and prints counts
   only. Without the variable it skips.
+- `forge-configs.mjs` tests configurations: add, rename, delete, switch and reset, each one
+  commit with undo and redo; a value typed while one is active becoming its own; renames
+  and deletes of parameters reaching them; what the forge does not edit kept; a live
+  polygon's sides following a switch; and a save and load.
 - `forge-exprs.mjs` tests the expression fields' text (numbers, expressions, `name = value`,
   references, renames, names refused, references to bodies shown by name), checks the words
   it knows against the kernel's, and renames every recorded expression both ways, its own

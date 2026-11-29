@@ -36,7 +36,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
 import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry, geometryOf, toShown, fromShown, namesIn } from "./forge-exprs.js";
-import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, isDirectKey, sketchesToUpgrade, copiesToUpgrade } from "./forge-commands.js";
+import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, isDirectKey, sketchesToUpgrade, copiesToUpgrade, configsOf } from "./forge-commands.js";
 import { docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
 import * as sk from "./forge-constraints.js";
@@ -4074,7 +4074,10 @@ function commitSides(c, input) {
 // and the kernel's words go to the status line; nothing is changed. Values come from the
 // document itself (`document_eval`, `evalOn`), cached per parameters and text.
 let exprCache = { params: null, texts: new Map() };
-const docParams = () => wasm.cadaclysm_blacksmith_document_params(doc);
+// The parameters as the document evaluates them: the active configuration's overrides laid
+// over its own (`document_configuration`), as JSON text. The base alone is `docBaseParams`.
+const docParams = () => JSON.stringify(JSON.parse(wasm.cadaclysm_blacksmith_document_configuration(doc)).params);
+const docBaseParams = () => JSON.parse(wasm.cadaclysm_blacksmith_document_params(doc));
 // `text`'s value under the document's parameters (and `extra` ones): { value } or { error },
 // cached per document revision and text; { pending: true } where it reads a body (directly
 // or through a parameter), which only the worker has built (`evalLive`).
@@ -4285,6 +4288,13 @@ function setPageField(c, key, v) {
 // is refused while anything uses the parameter (with *replace with its value*, which writes
 // the users' numbers and removes it, in one commit). The rows follow the document after
 // every change (`afterChange`), but not under a cell being typed in.
+//
+// Above the rows, the document's configurations (the kernel's own: a name and parameter
+// overrides): a picker -- "(as written)" and each one -- with add, rename and delete, each a
+// `config` command, one commit. The rows show the parameters as the active one makes them;
+// a value it overrides is marked, the document's own value in its tooltip, with a reset (↺).
+// A value typed while one is active is its override (the command routes it); a switch, a
+// delete of the active one and a reset carry the fields they move, as a parameter change does.
 const paramsEl = document.getElementById("params");
 const paramsRowsEl = document.getElementById("params-rows");
 const paramsNoteEl = document.getElementById("params-note");
@@ -4322,11 +4332,16 @@ const paramText = (v) => (typeof v === "string" ? editText(v) : String(v));
 function renderParams(force = false) {
     if (paramsEl.hidden) return;
     const text = docParams();
-    if (!force && text === paramsShown) return;
-    if (!force && paramsFocus === null && paramsEl.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement !== paramsFilterEl) return;   // a cell being typed in: the focusout shows it
-    if (text !== paramsShown) paramsNoteEl.replaceChildren();
-    paramsShown = text;
+    const configs = configsOf(wasm, doc);
+    const shown = `${text}\n${JSON.stringify(configs)}`;
+    if (!force && shown === paramsShown) return;
+    if (!force && paramsFocus === null && configFocus === null && paramsEl.contains(document.activeElement) && document.activeElement.tagName === "INPUT" && document.activeElement !== paramsFilterEl) return;   // a cell being typed in: the focusout shows it
+    if (shown !== paramsShown) paramsNoteEl.replaceChildren();
+    paramsShown = shown;
+    renderConfigs(configs);
     const params = JSON.parse(text);
+    const base = docBaseParams();
+    const over = configs.list.find((c) => c.name === configs.active)?.params ?? {};
     const names = Object.keys(params);
     // A parameter that reads a body: the worker's figure (`refreshLive`), "…" until it comes.
     const values = names.map((n) => (readsGeometry(`=${n}`, params) ? liveParams.get(n) ?? { pending: true } : evalOn(wasm, doc, `=${n}`)));
@@ -4348,6 +4363,15 @@ function renderParams(force = false) {
         const del = document.createElement("button");
         del.className = "param-delete"; del.textContent = "\u2715"; del.title = `delete ${name}`;
         del.addEventListener("click", () => deleteParam(name));
+        // Overridden by the active configuration: marked, with a reset to the document's value.
+        let reset = document.createElement("span");
+        if (Object.hasOwn(over, name)) {
+            row.classList.add("overridden");
+            exprEl.title = `${configs.active} sets it; the document's own value is ${paramText(base[name])}`;
+            reset = document.createElement("button");
+            reset.className = "param-reset"; reset.textContent = "\u21BA"; reset.title = `back to the document's own value (${paramText(base[name])})`;
+            reset.addEventListener("click", () => resetOverride(name));
+        }
         for (const [el, commit] of [[nameEl, () => renameParam(name, nameEl.value.trim(), nameEl)], [exprEl, () => setParam(name, exprEl.value, exprEl)]]) {
             const was = el.value;
             el.addEventListener("change", commit);
@@ -4356,7 +4380,7 @@ function renderParams(force = false) {
                 else if (e.key === "Escape") { el.value = was; el.removeAttribute("aria-invalid"); say(""); el.blur(); }
             });
         }
-        row.append(nameEl, exprEl, valueEl, del);
+        row.append(nameEl, exprEl, valueEl, reset, del);
         return row;
     }));
     filterParams();
@@ -4366,6 +4390,91 @@ function renderParams(force = false) {
         if (el) { el.focus(); el.select(); }
     }
 }
+// The configurations' bar: the picker's options and value, the name field while one is
+// renamed (or just added: `configFocus`), rename and delete only with one active.
+const configEl = document.getElementById("params-config");
+const configNameEl = document.getElementById("params-config-name");
+const configRenameEl = document.getElementById("params-config-rename");
+const configDeleteEl = document.getElementById("params-config-delete");
+let configFocus = null;     // a configuration's name: its name field shown and focused once it is shown
+function renderConfigs({ list, active }) {
+    configEl.replaceChildren(new Option("(as written)", ""), ...list.map((c) => new Option(c.name, c.name)));
+    configEl.value = active ?? "";
+    configRenameEl.disabled = configDeleteEl.disabled = active === null;
+    if (configFocus !== null && configFocus === active) {
+        configFocus = null;
+        nameConfig(active);
+    } else if (!configNameEl.hidden && document.activeElement !== configNameEl) endNameConfig();
+}
+// The parameters configuration `name` makes (null: the document as written): the base with
+// its overrides laid over.
+function paramsOfConfig(name) {
+    const base = docBaseParams();
+    const over = configsOf(wasm, doc).list.find((c) => c.name === name)?.params ?? {};
+    for (const [k, v] of Object.entries(over)) if (Object.hasOwn(base, k)) base[k] = v;
+    return base;
+}
+// A `config` command that moves the parameters to `next`: the fields they move go with it
+// (`recomputeFor`), refused in its words before the round trip.
+function runConfig(cmd, next) {
+    const r = next ? recomputeFor(next) : { values: [] };
+    if (r.error !== undefined) { say(r.error, true); renderParams(true); return; }
+    say("");
+    return Promise.resolve(run({ ...cmd, values: r.values })).then((ok) => { if (ok === false) renderParams(true); return ok; });
+}
+configEl.addEventListener("change", () => {
+    const name = configEl.value === "" ? null : configEl.value;
+    runConfig({ op: "config", action: "switch", name }, paramsOfConfig(name));
+});
+document.getElementById("params-config-add").addEventListener("click", () => {
+    const { list } = configsOf(wasm, doc);
+    let k = 1;
+    while (list.some((c) => c.name === `Config ${k}`)) k++;
+    configFocus = `Config ${k}`;
+    runConfig({ op: "config", action: "add", name: configFocus });
+});
+configRenameEl.addEventListener("click", () => { const { active } = configsOf(wasm, doc); if (active !== null) nameConfig(active); });
+configDeleteEl.addEventListener("click", () => {
+    const { active } = configsOf(wasm, doc);
+    if (active !== null) runConfig({ op: "config", action: "delete", name: active }, paramsOfConfig(null));
+});
+// The active configuration's override of `name` dropped: the document's own value again.
+function resetOverride(name) {
+    if (configsOf(wasm, doc).active === null) return;
+    const next = JSON.parse(docParams());
+    next[name] = docBaseParams()[name];
+    runConfig({ op: "config", action: "reset", param: name }, next);
+}
+// Configuration `name`'s name in a field over the picker: Enter or blur renames it, Esc keeps it.
+function nameConfig(name) {
+    configNameEl.value = name;
+    configNameEl.dataset.was = name;
+    configNameEl.removeAttribute("aria-invalid");
+    configNameEl.hidden = false;
+    configEl.hidden = true;
+    configNameEl.focus();
+    configNameEl.select();
+}
+function endNameConfig() {
+    configNameEl.hidden = true;
+    configEl.hidden = false;
+}
+function commitNameConfig() {
+    if (configNameEl.hidden) return;
+    const was = configNameEl.dataset.was, to = configNameEl.value.trim();
+    if (to === was) { configNameEl.removeAttribute("aria-invalid"); endNameConfig(); return; }
+    if (!to) { refuseCell(configNameEl, "a configuration needs a name"); return; }
+    if (configsOf(wasm, doc).list.some((c) => c.name === to)) { refuseCell(configNameEl, `there is a configuration called ${to}`); return; }
+    configNameEl.removeAttribute("aria-invalid");
+    endNameConfig();
+    runConfig({ op: "config", action: "rename", name: was, to });
+}
+configNameEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); commitNameConfig(); }
+    else if (e.key === "Escape") { say(""); configNameEl.removeAttribute("aria-invalid"); endNameConfig(); }
+});
+// Left with a name refused: the old name stays.
+configNameEl.addEventListener("blur", () => { if (configNameEl.getAttribute("aria-invalid") !== "true") commitNameConfig(); else { configNameEl.removeAttribute("aria-invalid"); endNameConfig(); } });
 // A field of an item's as the page holds it: a body's row (X / Y / Z are its place in the
 // world), or the item's field at that path.
 function valueAt(c, key) {
