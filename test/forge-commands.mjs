@@ -4062,4 +4062,21 @@ const POLY12 = { cx: 30, cy: 0, r: 4 };
     console.log(`census: ${withRecords} files, ${sketches} sketches, ${curves} switched curves`);
 }
 
+// A surface over one curve of a sketch hides that curve and leaves the sketch shown while it
+// has others still to use (construction curves aside); the last one used hides it.
+{
+    const t = fresh();
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "rect", plane: 1, shape: { x0: 0, y0: 0, x1: 60, y1: 30 } });
+    t.run({ op: "add", id: 3, kind: "circle", plane: 1, shape: { cx: 15, cy: 15, r: 5 } });
+    t.run({ op: "add", id: 4, kind: "circle", plane: 1, shape: { cx: 45, cy: 15, r: 5 } });
+    t.run({ op: "add", id: 5, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 60, y1: 30 } });
+    t.run({ op: "set", id: 5, construction: true });
+    t.run({ op: "surface", id: 6, loops: [[3]], plane: 1 });
+    assert.deepStrictEqual([1, 2, 3, 4].map((n) => t.item(n).hidden === true), [false, false, true, false]);
+    t.run({ op: "surface", id: 7, loops: [[2], [4]], plane: 1 });
+    assert.deepStrictEqual([1, 2, 4].map((n) => t.item(n).hidden === true), [true, true, true]);
+    t.free();
+}
+
 console.log("forge-commands: ok");
