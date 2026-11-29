@@ -28,6 +28,7 @@
 //     node test/browser.mjs --no-parameters         # no Parameters panel check
 //     node test/browser.mjs --no-param-history      # no parameter undo / load / duplicate / pattern check
 //     node test/browser.mjs --no-sketch-expressions # no sketch dimension expression check
+//     node test/browser.mjs --no-sketch-counts      # no live sketch pattern count check
 //     node test/browser.mjs --no-upgrade            # no old-file upgrade on load check
 //     node test/browser.mjs --no-references         # no Alt-click reference to a body check
 //     node test/browser.mjs --shots <dir>           # the references check also saves screenshots there
@@ -459,7 +460,7 @@ async function checkSketchCopies(cdp, base, { webgl2, out }) {
         if ((await circles()).length !== 1) throw new Error(`Esc leaves ${(await circles()).length} circles, not 1`);
         if (await evaluate("window.__forgeTest.headCount()") !== head0) throw new Error("Esc left a commit behind");
 
-        // Pattern, then OK: one commit, six circles; the step lines construction lines.
+        // Pattern, then OK: one commit, six circles; a live pattern's group holding the five copies.
         await evaluate(`window.__forgeTest.select([${C}])`);
         await press("sketch-pattern");
         if ((await circles()).length !== 6) throw new Error(`pattern previews ${(await circles()).length} circles, not 6`);
@@ -474,8 +475,8 @@ async function checkSketchCopies(cdp, base, { webgl2, out }) {
         if ((await circles()).length !== 6) throw new Error(`OK keeps ${(await circles()).length} circles, not 6`);
         const head1 = await evaluate("window.__forgeTest.headCount()");
         if (head1 !== head0 + 1) throw new Error(`the pattern is ${head1 - head0} commits, not 1`);
-        const steps = (await evaluate("window.__forgeTest.items()")).filter((c) => c.kind === "line" && c.plane === S && c.construction === true);
-        if (steps.length !== 2) throw new Error(`${steps.length} construction step lines, not 2`);
+        const groups = (await evaluate("window.__forgeTest.items()")).filter((c) => c.kind === "sketch_pattern" && c.plane === S);
+        if (groups.length !== 1 || groups[0].instances?.length !== 5) throw new Error(`the pattern's group: ${JSON.stringify(groups)}`);
         const log = await evaluate("window.__forgeTest.history()");
         if (!JSON.stringify(log[0]).includes("sketch_pattern")) throw new Error(`the last commit is not the pattern: ${JSON.stringify(log[0]).slice(0, 200)}`);
 
@@ -1863,6 +1864,86 @@ async function checkReferences(cdp, base, { webgl2, shots }) {
 // links it; `ring = 80` makes the parameter and links the hole's distance in one commit,
 // one undo takes both; `2,5` keeps the editor open, red, with the kernel's words; a driven
 // dimension drops its expression and takes no typing; `name = 3` with a tool open is refused.
+// ---- Sketch counts: a live pattern's count read from a parameter -----------------------------
+// holes = 6, then a circle (r 3, at (10, 0)) on an offset sketch (Top, 30). Sketch › pattern
+// with `=holes` typed into the count and OK: six circles are drawn on the sketch (the views'
+// Béziers, not the items' fields), 10 from the origin, 60 degrees apart. holes set to 4 in the
+// Parameters panel: four are drawn, 90 degrees apart, and that is one commit, a `params`
+// command.
+async function checkSketchCounts(cdp, base, { webgl2, out }) {
+    const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    const run = async (cmd) => { await evaluate(`window.__forgeTest.run(${JSON.stringify(cmd)})`); await sleep(50); await settled(); };
+    const press = async (id) => { await evaluate(`document.getElementById(${JSON.stringify(id)}).click()`); await sleep(100); await settled(); };
+    const head = () => evaluate("window.__forgeTest.headCount()");
+    const cell = (name, which) => `document.querySelector('#params-rows .param-row[data-name="${name}"] .param-${which}')`;
+    const typeCell = async (name, which, text) => {
+        const ok = await evaluate(`(() => { const el = ${cell(name, which)}; if (!el) return false; el.focus(); el.value = ${JSON.stringify(text)};
+            el.dispatchEvent(new Event("change", { bubbles: true })); el.blur(); return true; })()`);
+        if (!ok) throw new Error(`no ${which} cell for ${name}`);
+        await sleep(100);
+        await settled();
+    };
+    try {
+        await run({ op: "params", set: { holes: 6 } });
+        const S = await evaluate("window.__forgeTest.nextId()"), C = S + 1;
+        await run({ op: "sketch", id: S, mode: "offset", base: "top", offset: 30 });
+        await run({ op: "add", id: C, kind: "circle", plane: S, shape: { cx: 10, cy: 0, r: 3 } });
+        await evaluate(`document.querySelector('#viewbar [data-view="0"]').click()`);
+        // The circles drawn on the sketch, each at its Béziers' middle: n of them, round the
+        // origin at 10, at 360 / n degrees from the source.
+        const drawn = async () => (await evaluate(`window.__forgeTest.drawn(${S})`)).filter((c) => c.kind === "circle");
+        const round = async (n) => {
+            const got = await drawn();
+            if (got.length !== n) return false;
+            const at = got.map((c) => (((Math.atan2(c.mid[1], c.mid[0]) * 180) / Math.PI + 360) % 360));
+            const want = Array.from({ length: n }, (_, k) => (360 / n) * k);
+            return got.every((c) => Math.abs(Math.hypot(c.mid[0], c.mid[1]) - 10) < 1e-4)
+                && want.every((a) => at.some((b) => Math.abs(((b - a + 540) % 360) - 180) < 1e-3));
+        };
+        const reach = async (what, n) => {
+            try { await until(what, () => round(n), 20000); }
+            catch { throw new Error(`${what}: drawn ${JSON.stringify(await drawn())}`); }
+        };
+
+        // 1. Sketch › pattern over the circle, `=holes` typed into the count, OK.
+        await evaluate(`window.__forgeTest.select([${C}])`);
+        await press("sketch-pattern");
+        await evaluate(`(() => { const el = document.getElementById("pattern-count"); el.focus(); el.value = "=holes";
+            el.dispatchEvent(new Event("input", { bubbles: true })); el.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+        await sleep(100); await settled();
+        await press("dialog-ok");
+        const group = (await evaluate("window.__forgeTest.items()")).find((c) => c.kind === "sketch_pattern" && c.plane === S);
+        if (group?.exprs?.count !== "=holes") throw new Error(`the pattern's count is not =holes: ${JSON.stringify(group)}`);
+        // 2. Six circles drawn.
+        await reach("=holes at 6", 6);
+
+        // 3. holes 4 in the Parameters panel: four drawn.
+        await evaluate(`document.getElementById("params-open").click()`);
+        await sleep(100); await settled();
+        const head0 = await head();
+        await typeCell("holes", "expr", "4");
+        await reach("holes 4", 4);
+        // 4. One commit, a `params` command.
+        if (await head() !== head0 + 1) throw new Error(`holes 4 is ${(await head()) - head0} commits, not 1`);
+        const log = await evaluate("window.__forgeTest.history()");
+        if (!/^forge: params\b/.test(log[0]?.message ?? "")) throw new Error(`the last commit is not a params command: ${JSON.stringify(log[0]?.message)}`);
+
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - sketch counts: =holes typed into Sketch › pattern's count draws 6 circles round the origin; holes 4 in the Parameters panel draws 4, one params commit");
+    } catch (e) {
+        if (out) {
+            mkdirSync(out, { recursive: true });
+            const shot = await send("Page.captureScreenshot", { format: "png" }).catch(() => null);
+            if (shot) writeFileSync(join(out, `sketch-counts${webgl2 ? "-webgl2" : ""}-failed.png`), Buffer.from(shot.data, "base64"));
+        }
+        throw e;
+    } finally {
+        await close();
+    }
+}
+
 async function checkSketchExpressions(cdp, base, { webgl2, out }) {
     const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
     const settled = () => evaluate("window.__forgeTest.settled()");
@@ -2352,6 +2433,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - sketch expressions: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-sketch-counts")) {
+            try {
+                await checkSketchCounts(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2"), out });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - sketch counts: ${e.message}`);
             }
         }
         if (!failed && !flag("--no-upgrade")) {

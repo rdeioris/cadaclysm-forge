@@ -321,7 +321,7 @@ const RUNTIME_KEYS = new Set(["cache", "gpu", "job", "dirty", "waiting", "versio
 // Every id a command makes, taken now: a command queued behind an apply in flight has not
 // bumped `nextId` yet, and the next tool would read the same id.
 function reserve(cmd) {
-    const rows = Array.isArray(cmd.values) ? cmd.values.flatMap((r) => r?.instances ?? []) : [];   // `params`: a pattern's new instances
+    const rows = Array.isArray(cmd.values) ? cmd.values.flatMap((r) => [...(r?.instances ?? []), ...(r?.copies ?? [])]) : [];   // `params`: a pattern's new instances, a sketch pattern's copies
     for (const id of [cmd.id, cmd.arc, ...(cmd.ids ?? []), ...(cmd.copies ?? []), ...(cmd.instances ?? []), ...rows]) if (typeof id === "number") bump(id);
 }
 // A command run: applied in its turn. The result is what `apply` returned -- undefined, or
@@ -1066,7 +1066,7 @@ function applyImagesNow(cmd) {
 // An item the document gave, as the page holds it: the runtime fields a new one starts
 // with -- a body's from what the worker last answered for its id -- then the document's.
 function freshItem(it) {
-    const blank = isBody(it) ? blankBody() : isSketch(it) ? { beziers: new Float32Array(0), bounds: null, error: null, dirty: false } : isPattern(it) ? { error: null, bounds: null } : blankCurve();
+    const blank = isBody(it) ? blankBody() : isSketch(it) ? { beziers: new Float32Array(0), bounds: null, error: null, dirty: false } : isPattern(it) || isSketchPattern(it) ? { error: null, bounds: null } : blankCurve();
     // Only the runtime fields: a document field the item lacks is not the page's to add
     // (it would read as an edit to preview, `localEdits`).
     const c = Object.fromEntries(Object.entries(blank).filter(([k]) => RUNTIME_KEYS.has(k) && !(k in it)));
@@ -1130,6 +1130,8 @@ function readStatuses() {
             const error = st?.state === "error" ? st.error : null;
             if (error !== (c.docError ?? null)) { c.docError = error; if (isCurve(c)) c.dirty = true; }
             if (isSketch(c)) c.error = error;
+            // A live sketch pattern: its count refused by the document, in the forge's words.
+            if (isSketchPattern(c)) c.error = baseItems.get(c.id)?.error ?? null;
         }
     }
     if (out && progressTimer === null) progressTimer = setTimeout(() => { progressTimer = null; renderProgress(); }, PROGRESS_AFTER_MS + 5);
@@ -1350,8 +1352,8 @@ let selected = null;
 let selectedPoint = null;   // an index into the active NURBS's or polyline's points, or null
 const LABELS = { held: "Body", held_profile: "Profile", image: "Image", line: "Line", polyline: "Polyline", rect: "Rectangle", circle: "Circle", arc: "Arc", ellipse: "Ellipse", polygon: "Polygon", nurbs: "NURBS", polycurve: "Polycurve", surface: "Surface", extrusion: "Extrusion", revolution: "Revolution", solid: "Solid", sweep: "Sweep", loft: "Loft", join: "Join", cut: "Cut", intersect: "Intersect", chamfer: "Chamfer", shell: "Shell", thicken: "Thicken", trim: "Trim", prism: "Solid", press: "Press Pull", refillet: "Refillet", rechamfer: "Rechamfer", remove: "Remove", fillet: "Fillet", sketch: "Sketch", face: "Face",
                  box: "Box", cylinder: "Cylinder", sphere: "Sphere", cone: "Cone", pyramid: "Pyramid", torus: "Torus", coil: "Coil", pipe: "Pipe", split: "Split",
-                 pattern: "Pattern", instance: "Instance", pattern_feature: "Pattern", mirror: "Mirror", move: "Move", "sketch-move": "Move", airfoil: "Airfoil" };
-const GLYPHS = { image: "▧", line: "╱", polyline: "⌇", rect: "□", circle: "○", arc: "◜", ellipse: "⬭", polygon: "⬡", nurbs: "~", polycurve: "⌁", surface: "▣", extrusion: "⬢", revolution: "◍", solid: "◆", sweep: "↝", loft: "⌬", join: "◈", cut: "◩", intersect: "◪", shell: "◫", thicken: "▰", trim: "◧", prism: "◆", press: "⇕", refillet: "◡", rechamfer: "◺", remove: "⌫", fillet: "◠", sketch: "✎", face: "▱", box: "▣", cylinder: "▯", sphere: "●", cone: "▲", pyramid: "◭", torus: "◎", coil: "§", pipe: "⌒", split: "⫽", pattern: "⁂", instance: "◇", pattern_feature: "⁂", mirror: "⧎", move: "✥", airfoil: "◒" };
+                 pattern: "Pattern", sketch_pattern: "Pattern", instance: "Instance", pattern_feature: "Pattern", mirror: "Mirror", move: "Move", "sketch-move": "Move", airfoil: "Airfoil" };
+const GLYPHS = { image: "▧", line: "╱", polyline: "⌇", rect: "□", circle: "○", arc: "◜", ellipse: "⬭", polygon: "⬡", nurbs: "~", polycurve: "⌁", surface: "▣", extrusion: "⬢", revolution: "◍", solid: "◆", sweep: "↝", loft: "⌬", join: "◈", cut: "◩", intersect: "◪", shell: "◫", thicken: "▰", trim: "◧", prism: "◆", press: "⇕", refillet: "◡", rechamfer: "◺", remove: "⌫", fillet: "◠", sketch: "✎", face: "▱", box: "▣", cylinder: "▯", sphere: "●", cone: "▲", pyramid: "◭", torus: "◎", coil: "§", pipe: "⌒", split: "⫽", pattern: "⁂", sketch_pattern: "⁂", instance: "◇", pattern_feature: "⁂", mirror: "⧎", move: "✥", airfoil: "◒" };
 // A kind's icon (the sprite in forge.html), or its glyph as text where there is none.
 const ICONS = new Set(["image", "snip", "line", "polyline", "rect", "circle", "arc", "ellipse", "polygon", "nurbs", "polycurve", "surface", "extrusion", "revolution", "solid", "sweep", "loft", "join", "cut", "intersect", "shell", "thicken", "trim", "prism", "fillet", "sketch", "folder", "closed", "round", "merge", "explode", "box", "cylinder", "sphere", "cone", "pyramid", "torus", "coil", "pipe", "split", "pattern", "mirror", "pattern_feature", "copy-sketch", "move", "sketch-move", "airfoil"]);
 // A kind drawn with another's icon: a feature pattern is a pattern, a sketch's move a move.
@@ -1387,6 +1389,13 @@ const sheetSource = (c) => { const s = byId(c.kind === "instance" ? c.source : c
 // A body pattern's group item (kind `pattern`): no body (its head a list of bodies), no
 // curve; its instances are body items of their own (kind `instance`, `pattern` its id).
 const isPattern = (c) => c?.kind === "pattern";
+// A live sketch pattern's group item (kind `sketch_pattern`): no curve of its own, its copies
+// curve items (`pattern` its id, `index`, `source`) that read the solved sketch, each of its
+// source's kind. A copy is not dragged: the pattern places it, and its dialog edits the pattern.
+const isSketchPattern = (c) => c?.kind === "sketch_pattern";
+const isCopy = (c) => !!c && c.pattern !== undefined && c.kind !== "instance" && !isBody(c);
+// The live pattern a selected group or copy stands for, or null.
+const patternOf = (c) => (isSketchPattern(c) ? c : isCopy(c) ? byIdAs(c.pattern, isSketchPattern) ?? null : null);
 // A body meant to be solid whose B-rep the kernel says is not closed: the browser's amber
 // dot.
 const notClosed = (c) => isSolid(c) && c.error === null && !!c.closure && !c.closure.closed;
@@ -1426,7 +1435,7 @@ const isSketch = (c) => c?.kind === "sketch";
 // A reference image on a plane: drawn under the sketch to trace over, no geometry, and
 // not saved with the document (`documentJson` leaves it out).
 const isImage = (c) => c?.kind === "image";
-const isCurve = (c) => c !== null && c !== undefined && !isBody(c) && !isSketch(c) && !isImage(c) && !isHeldProfile(c) && !isPattern(c);
+const isCurve = (c) => c !== null && c !== undefined && !isBody(c) && !isSketch(c) && !isImage(c) && !isHeldProfile(c) && !isPattern(c) && !isSketchPattern(c);
 // Whether an item shows in the views: not hidden itself, and not on a hidden sketch (a
 // sketch hidden takes everything on it with it). A hidden item is still in the
 // document -- it builds, its loops still close -- it is just not drawn or clicked.
@@ -2925,6 +2934,15 @@ const curveSnapshot = (c) => ({ id: c.id, kind: c.kind, shape: structuredClone(c
 // A polycurve exploded: its pieces back as curves, selected. The records on its ends move
 // to the pieces' ends there.
 function explodeCurve(c = current()) {
+    // A live pattern (or a copy of it): its copies plain curves where they stand, the group
+    // gone; a circular one's two step lines new construction lines (`ids`).
+    const g = patternOf(c);
+    if (g) {
+        const ids = g.type === "circular" ? [nextId, nextId + 1] : [];
+        run({ op: "explode", id: g.id, ids });
+        setSelection((g.instances ?? []).filter((id) => byId(id)));
+        return;
+    }
     if (c?.kind !== "polycurve") return;
     const ids = c.shape.pieces.map((_, k) => nextId + k);
     const was = curveSnapshot(c);
@@ -2936,6 +2954,12 @@ function deleteCurve() {
     // A sketch takes what is on it along.
     const doomed = new Set(selection);
     for (const c of curves) if (isSketch(c) && doomed.has(c.id)) for (const k of curves) if (k.plane === c.id) doomed.add(k.id);
+    // A live pattern goes with a source, and takes its copies (the command's cascade): the
+    // records on them are pruned with the rest. A copy alone the command refuses, saying why.
+    for (const g of curves) if (isSketchPattern(g) && (doomed.has(g.id) || g.sources?.some((id) => doomed.has(id)))) {
+        doomed.add(g.id);
+        for (const k of curves) if (isCopy(k) && k.pattern === g.id) doomed.add(k.id);
+    }
     const gone = curves.filter((c) => doomed.has(c.id));
     if (!gone.length) return;
     const last = curves.indexOf(gone[gone.length - 1]);
@@ -3120,7 +3144,7 @@ function renderList() {
     };
     const rows = [];
     const bodies = curves.filter(isBody);
-    const curvesOn = (key) => curves.filter((c) => (isCurve(c) || isImage(c)) && c.plane === key);
+    const curvesOn = (key) => curves.filter((c) => (isCurve(c) || isImage(c) || isSketchPattern(c)) && c.plane === key);
     // A body consumed by a feature (a join's part, the surface a solid was extruded
     // from, the solid a shell hollowed) nests under it, folded unless opened -- the
     // chain of features that made the body, as a timeline tells it. A selected
@@ -3129,6 +3153,7 @@ function renderList() {
     // chain built on it starts at the face, not at the solid the face came from.
     const consumerOf = (id) => bodies.find((b) => b.kind !== "face" && (b.parts?.includes(id) || b.from === id || b.to?.from === id || b.via?.some((v) => v.from === id))) ?? null;
     const inputsOf = (b) => b.kind === "face" ? [] : [...(b.parts ?? []), ...(b.from !== undefined ? [b.from] : []), ...(b.to?.from !== undefined ? [b.to.from] : []), ...(b.via ?? []).filter((v) => v.from !== undefined).map((v) => v.from)].map(byId).filter((c) => c && isBody(c));
+    for (const c of curves) if (isSelected(c) && isCopy(c)) folded.delete(`sketch-pattern:${c.pattern}`);
     for (const c of curves) if (isSelected(c)) {
         if (isBody(c)) { folded.delete("bodies"); for (let up = consumerOf(c.id); up; up = consumerOf(up.id)) folded.delete(`chain:${up.id}`); }
         else { folded.delete("sketches"); folded.delete(`plane:${c.plane}`); }
@@ -3191,7 +3216,19 @@ function renderList() {
     if (!folded.has("sketches")) for (const { key, name, item } of planes) {
         const under = curvesOn(key);
         rows.push(item ? row(item, 1, `plane:${key}`, under.length) : folder(`plane:${key}`, name, 1, under));
-        if (!folded.has(`plane:${key}`)) rows.push(...under.map((c) => row(c, 2)));
+        if (folded.has(`plane:${key}`)) continue;
+        // A live pattern's row, "Pattern 1 · 6 × 1 curve", folds its copies (`sketch-pattern:<id>`).
+        for (const c of under) {
+            const g = isCopy(c) ? under.find((k) => k.id === c.pattern) : undefined;
+            if (g) { if (!folded.has(`sketch-pattern:${g.id}`)) rows.push(row(c, 3)); continue; }
+            if (!isSketchPattern(c)) { rows.push(row(c, 2)); continue; }
+            const copies = under.filter((k) => isCopy(k) && k.pattern === c.id), S = c.sources?.length ?? 0;
+            const li = row(c, 2, `sketch-pattern:${c.id}`, copies.length);
+            li.querySelector(".name").textContent = `${c.name} · ${c.type === "rectangular" ? `${c.count} × ${c.count2}` : c.count} × ${S} ${S === 1 ? "curve" : "curves"}`;
+            li.classList.toggle("selected", [c, ...copies].some(isSelected));
+            li.title = c.error ?? `${c.name}: ${copies.map((k) => k.name).join(", ")}`;
+            rows.push(li);
+        }
     }
     listEl.replaceChildren(...rows);
     const some = selected !== null;
@@ -3580,7 +3617,7 @@ function selectPoint(i) {
 // strip is rebuilt when what it shows changes and its values refreshed after every
 // build, the field being typed in left alone.
 function fieldsOf(c) {
-    if (!c) return [];
+    if (!c || isCopy(c) || isSketchPattern(c)) return [];   // a copy is placed by its pattern, whose dialog edits it
     const s = c.shape, n = (k) => ({ label: k, get: () => s[k], set: (v) => { s[k] = v; } });
     if (c.kind === "polycurve") return [];
     if (c.kind === "line" || c.kind === "rect") return [n("x0"), n("y0"), n("x1"), n("y1")];
@@ -3628,8 +3665,10 @@ function renderProps() {
             input.type = "text"; input.inputMode = "decimal"; input.dataset.field = i;
             input.value = round(f.get());
             input.addEventListener("input", () => {
-                // A body's rows take expressions (`typedRow`); a curve's numbers only.
+                // A body's rows take expressions (`typedRow`); a curve's numbers only, but for a
+                // polygon's sides, whose expression waits for Enter (`commitSides`).
                 if (isBody(current())) { typedRow(input, i); return; }
+                if (sidesField(current(), i) && (parseTyped(input.value).number === undefined || current().exprs?.sides !== undefined)) return;
                 const v = +input.value;
                 if (input.value === "" || !Number.isFinite(v)) return;
                 const sketch = sketchOf(current());
@@ -3646,6 +3685,7 @@ function renderProps() {
             });
             input.addEventListener("change", () => {
                 if (isBody(current())) return;   // `wireExpr`'s
+                if (sidesField(current(), i) && commitSides(current(), input)) return;
                 // An expression on a curve: its numbers are the solver's (a dimension holds one).
                 if (input.value.trim() !== "" && parseTyped(input.value).number === undefined) {
                     const g = fieldsOf(current())[i];
@@ -3664,6 +3704,11 @@ function renderProps() {
                 wireExpr(input, { target: () => { const k = current(), g = fieldsOf(k)[i]; return isBody(k) && g ? { c: k, key: g.key } : null; } });
                 showValue(input, f.get(), c.exprs?.[f.key]);
             }
+            if (sidesField(c, i)) {
+                showValue(input, f.get(), c.exprs?.sides);
+                input.addEventListener("focus", () => { const k = current(); if (sidesField(k, i) && k.exprs?.sides) input.value = editText(k.exprs.sides); });
+                input.addEventListener("blur", () => { const k = current(); if (sidesField(k, i) && input.getAttribute("aria-invalid") !== "true") showValue(input, k.shape.sides, k.exprs?.sides); });
+            }
             return label;
         }), ...(dim ? dimensionRows(dim.sketch, dim.k) : []));
         renderDialog();
@@ -3674,12 +3719,37 @@ function renderProps() {
         if (input.dataset.dim === "value") { if (input.getAttribute("aria-invalid") !== "true") showValue(input, shownValue(dim.k), dim.k.driving === false ? undefined : dim.k.expr); continue; }
         const f = fields[+input.dataset.field];
         if (isBody(c)) { if (input.getAttribute("aria-invalid") !== "true") showValue(input, f.get(), c.exprs?.[f.key]); continue; }
+        if (sidesField(c, +input.dataset.field)) { if (input.getAttribute("aria-invalid") !== "true") showValue(input, f.get(), c.exprs?.sides); continue; }
         const v = round(f.get());
         if (input.value !== String(v)) input.value = v;
     }
     renderDialog();
 }
 const round = (v) => Math.round(v * 1000) / 1000;
+// Whether row `i` of `c`'s fields is a polygon's sides: the one curve number that takes an
+// expression (its `exprs.sides`: the polygon then follows the parameters).
+const sidesField = (c, i) => c?.kind === "polygon" && fieldsOf(c)[i]?.label === "sides";
+// A polygon's sides typed (Enter or blur): an expression makes it live, its sides following
+// the parameters; `name = value` makes the parameter and links it in one commit; a number
+// over an expression makes it plain again. 3 to 64, a whole number. False: a plain number on
+// a plain polygon, which the keystrokes ran.
+function commitSides(c, input) {
+    const text = input.value.trim();
+    if (parseTyped(text).number !== undefined && c.exprs?.sides === undefined) return false;
+    const refuse = (why) => { input.setAttribute("aria-invalid", "true"); say(why, true); return true; };
+    if (c.local) return refuse("a polygon being drawn takes a number of sides: type the expression once it is done");
+    const t = typedText(text, { min: 3, max: 64 });
+    if (t.empty) return refuse(`${c.name}: a number of sides or an expression`);
+    if (t.error !== undefined) return refuse(`${c.name} sides: ${t.error}`);
+    if (t.pending) return refuse(`${c.name} sides: a polygon's sides cannot follow a body`);
+    if (!Number.isInteger(t.value)) return refuse(`${c.name}: \`sides\` must be a whole number, 3 or more`);
+    input.removeAttribute("aria-invalid");
+    if (t.define) run({ op: "params", set: { [t.define.name]: t.define.value }, values: [{ id: c.id, key: "sides", value: t.value, expr: t.expr }] });
+    else if (t.expr) run({ op: "set", id: c.id, exprs: { sides: t.expr } });
+    else run({ op: "set", id: c.id, shape: { ...structuredClone(c.shape), sides: t.value }, exprs: { sides: null } });
+    showValue(input, t.value, t.expr);
+    return true;
+}
 
 // ------------------------------------------------------------------ expression fields
 //
@@ -3989,13 +4059,15 @@ function renderParams(force = false) {
 function valueAt(c, key) {
     const row = isBody(c) ? fieldsOf(c).find((f) => f.key === key) : undefined;
     if (row) return row.get();
+    if (c.kind === "polygon" && key === "sides") return c.shape?.sides;
     const v = key.split(".").reduce((o, p) => o?.[p], c);
     return typeof v === "number" ? v : undefined;
 }
 // A sketch dimension's key among an item's expressions: `dim:<record id>` (a `params` row's key).
 const isDimKey = (key) => /^dim:\d+$/.test(key);
-// Every expression of item `c`, as [key, text]: its `exprs`, then a sketch's dimensions'
-// (`dim:<id>`, each record holding a text).
+// Every expression of item `c`, as [key, text]: its `exprs` -- a live sketch pattern's counts
+// (`count`, `count2`) and a polygon's `sides` among them, each a `params` row's key on its
+// item -- then a sketch's dimensions' (`dim:<id>`, each record holding a text).
 function exprEntries(c) {
     const out = Object.entries(c.exprs ?? {});
     if (isSketch(c)) for (const k of c.constraints ?? []) if (typeof k.expr === "string") out.push([`dim:${k.id}`, k.expr]);
@@ -4007,6 +4079,7 @@ function fieldName(c, key) {
         const id = Number(key.slice(4)), k = c.constraints?.find((x) => x.id === id);
         return `${c.name} › ${(k?.kind ?? "dimension").replace(/_/g, " ")} ${id}`;
     }
+    if (isSketchPattern(c) || (c.kind === "polygon" && key === "sides")) return `${c.name} · ${key}`;   // a sketch's count: "Pattern 2 · count"
     return `${c.name} ${(isBody(c) ? fieldsOf(c).find((f) => f.key === key)?.label : undefined) ?? key}`;
 }
 // Under parameters `next`: every item field whose expression's value changes, as `params`
@@ -4044,6 +4117,20 @@ function recomputeFor(next) {
         if (want <= have.length) continue;
         const instances = [...have, ...Array.from({ length: want - have.length }, () => fresh++)];
         for (const r of rows) r.instances = instances;
+    }
+    // The same for a live sketch pattern: its rows carry `copies`, the ids it has and new ones.
+    for (const c of curves) {
+        if (!isSketchPattern(c)) continue;
+        const rows = values.filter((r) => r.id === c.id);
+        if (!rows.length) continue;
+        const f = { ...c };
+        for (const r of rows) f[r.key] = r.value;
+        const placements = c.type === "rectangular" ? f.count * (f.count2 ?? 1) : f.count;
+        const want = Number.isInteger(placements) && placements > 0 ? (placements - 1) * (c.sources?.length ?? 0) : 0;
+        const have = c.instances ?? [];
+        if (want <= have.length) continue;
+        const copies = [...have, ...Array.from({ length: want - have.length }, () => fresh++)];
+        for (const r of rows) r.copies = copies;
     }
     return { values };
 }
@@ -4509,6 +4596,9 @@ function renderDialog() {
         if (s.kind === "pattern") kinds.add(`pattern-${s.type}`);
         renderCopies(s);
     }
+    // A live pattern selected, or one of its copies: the pattern's dialog, its numbers to edit.
+    const edited = !owned && !tool ? patternOf(c) : null;
+    if (edited) { kinds.add("sketch-pattern"); kinds.add(`pattern-${edited.type}`); showPattern(edited); }
     if (tool?.copy) { kinds.add("sketch-copy"); renderCopySketch(tool.copy); }
     if (tool?.solid) {
         const s = tool.solid;
@@ -4555,9 +4645,11 @@ function renderDialog() {
     dialogTitleEl.textContent = sketchPick ? SKETCH_PICKS[sketchPick.kind].title : sketchTrim ? "Trim" : tool ? tool.title : c ? c.name : drawing ? LABELS[drawing.kind] : "";
     // The subtitle: the tool's item, a point's index -- and a curve's or a body's plane.
     dialogSubEl.textContent = tool && c ? c.name : pointed(c) && selectedPoint !== null ? `point ${selectedPoint + 1} of ${c.shape.points.length} · on ${planeInfo(c.plane).name}` : c && !isSketch(c) ? `on ${planeInfo(c.plane).name}` : "";
-    const note = modeOn ? hintEl.textContent : c?.error ?? "";
+    // A copy says what its pattern's count says (a parameter that makes it bad, set elsewhere).
+    const why = c?.error ?? (isCopy(c) ? patternOf(c)?.error : null) ?? null;
+    const note = modeOn ? hintEl.textContent : why ?? "";
     dialogNoteEl.textContent = note;
-    dialogNoteEl.classList.toggle("error", !modeOn && !!c?.error);
+    dialogNoteEl.classList.toggle("error", !modeOn && !!why);
     dialogFootEl.hidden = !tool && !(shellMode || filletMode || trimMode || sketchTrim || sketchPick);
 }
 // The picks so far, in the dialog: the shell's open faces, the fillet's edges, the
@@ -5087,7 +5179,7 @@ const pxToSketch = (plane, p, size) => flatten2(plane, camOf(viewOf(plane)).pxTo
 // a polyline's or a NURBS's points.
 function handlesOf(c) {
     const s = c.shape;
-    if (isBody(c) || isSketch(c) || isImage(c) || c.kind === "polycurve") return [];
+    if (isBody(c) || isSketch(c) || isImage(c) || isSketchPattern(c) || c.kind === "polycurve") return [];   // a live pattern's group has no shape
     if (c.kind === "line") return [[s.x0, s.y0], [s.x1, s.y1]];
     if (c.kind === "arc") return [[s.x0, s.y0], [s.xm, s.ym], [s.x1, s.y1]];
     if (c.kind === "rect") return [[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y1], [s.x0, s.y1]];
@@ -5180,7 +5272,7 @@ function drawOverlay() {
         };
         const topToPx = (p, top) => sketchToPx(drawnPlane, p, top);
         let drawnPlane = "top";
-        for (const c of (sketchPick ? [] : [...selectedCurves().filter((c) => c !== active), ...(active ? [active] : [])]).filter((c) => !isSketch(c) && visible(c))) inView(c.plane, (top) => {
+        for (const c of (sketchPick ? [] : [...selectedCurves().filter((c) => c !== active), ...(active ? [active] : [])]).filter((c) => !isSketch(c) && !isSketchPattern(c) && visible(c))) inView(c.plane, (top) => {
             drawnPlane = c.plane;
             // A selected image: its frame, no handles (the dialog sizes and places it).
             if (isImage(c)) {
@@ -5199,7 +5291,7 @@ function drawOverlay() {
                 ctx.stroke();
                 ctx.setLineDash([]);
             }
-            handlesOf(c).forEach((p, i) => {
+            (isCopy(c) ? [] : handlesOf(c)).forEach((p, i) => {
                 const [sx, sy] = topToPx(p, top);
                 ctx.beginPath();
                 ctx.arc(sx, sy, 5, 0, Math.PI * 2);
@@ -5971,7 +6063,7 @@ function hit(p, size, view) {
             }
             continue;
         }
-        const handles = handlesOf(c);
+        const handles = isCopy(c) ? [] : handlesOf(c);   // a copy is placed by its pattern
         for (let i = handles.length - 1; i >= 0; i--) {
             const [sx, sy] = sketchToLocal(c.plane, handles[i], size);
             if (Math.hypot(sx - p[0], sy - p[1]) > 9) continue;
@@ -6277,7 +6369,7 @@ function snapTarget(c, h, w, skip = null) {
         if (d < bestD) { bestD = d; best = { at: [p[0], p[1]], curve: other.id, spot }; }
     };
     for (const other of curves) {
-        if (other.plane !== c.plane) continue;
+        if (other.plane !== c.plane || isCopy(other)) continue;   // a copy follows its source: no anchor for it
         const ends = endsOf(other);
         if (!ends) continue;
         if (other !== c) { consider(ends[0], other, "start"); consider(ends[1], other, "end"); continue; }
@@ -6984,11 +7076,11 @@ const SKETCH_PICKS = {
 // Whether `k` can join the pick `ids` of the tool `kind`.
 function pickAccepts(kind, ids, k) {
     if (!k || isSketch(k)) return false;
-    if (!isCurve(k) && kind !== "extrusion" && kind !== "sweep" && kind !== "revolution" && !SKETCH_PICKS[kind]?.bodies) return false;
+    if (!isCurve(k) && kind !== "extrusion" && kind !== "sweep" && kind !== "revolution" && !SKETCH_PICKS[kind]?.bodies && !(kind === "explode" && isSketchPattern(k))) return false;
     const picked = ids.map(byId).filter((c) => c);
     switch (kind) {
         case "close": return pointed(k) || k.kind === "polycurve";
-        case "explode": return k.kind === "polycurve";
+        case "explode": return k.kind === "polycurve" || patternOf(k) !== null;
         case "fillet": return drawn(k) && (k.kind === "line" ? picked.every((c) => c.kind === "line" && c.plane === k.plane) && picked.length < 2 : filletable([k]) && picked.length === 0);
         case "merge": return k.sketch.length > 0 && !closedByKind(k) && picked.every((c) => c.plane === k.plane);
         case "surface": return isClosed(k);
@@ -7442,20 +7534,35 @@ function newCopies(kind, ids, line = null) {
         renderDialog();
     });
 }
-// The command the session's dialog stands for, its copies' ids taken from `nextId`: one per
-// copy of each curve and, circular, the two step lines.
+// The command the session's dialog stands for, its ids taken from `nextId`. A pattern is live
+// (`live: true`): the group item, then one id per copy of each curve; a count typed as an
+// expression goes in its `exprs`, so the copies follow the parameters. Over a pattern that
+// stands (`s.edit`, its dialog opened by selecting it or a copy) the command is
+// `sketch_pattern_edit`: its copies' ids, and new ones past them for a count that grows.
 function copiesCommand(s) {
     const n = s.ids.length;
-    const ids = (k) => Array.from({ length: Number.isInteger(k) && k > 0 ? k : 0 }, (_, i) => nextId + i);
+    const ids = (k, from = nextId) => Array.from({ length: Number.isInteger(k) && k > 0 ? k : 0 }, (_, i) => from + i);
     if (s.kind === "mirror") return { op: "sketch_mirror", sketch: s.sketch, ids: s.ids.slice(), line: s.line, copies: ids(n) };
+    const exprs = {};
+    const take = (key, el) => { const f = fieldTyped(el); if (f.expr) exprs[key] = f.expr; return f.value; };
+    let fields, made;
     if (s.type === "circular") {
-        const count = fieldNumber(patternCountEl), angle = fieldNumber(patternAngleEl);
-        return { op: "sketch_pattern", sketch: s.sketch, ids: s.ids.slice(), type: "circular", centre: s.centre === null ? null : { curve: s.centre.curve, at: s.centre.at }, count, angle, copies: ids((count - 1) * n + 2) };
+        const count = take("count", patternCountEl);
+        fields = { centre: s.centre === null ? null : { curve: s.centre.curve, at: s.centre.at }, count, angle: fieldNumber(patternAngleEl) };
+        made = (count - 1) * n;
+    } else {
+        const dir = (k) => document.querySelector(`[data-pattern-dir="${k}"][aria-pressed="true"]`)?.dataset.axis === "y" ? [0, 1] : [1, 0];
+        const count1 = take("count", patternCount1El), count2 = take("count2", patternCount2El);
+        fields = { d1: dir(1), count1, spacing1: fieldNumber(patternSpacing1El), d2: dir(2), count2, spacing2: fieldNumber(patternSpacing2El) };
+        made = (count1 * count2 - 1) * n;
     }
-    const dir = (k) => document.querySelector(`[data-pattern-dir="${k}"][aria-pressed="true"]`)?.dataset.axis === "y" ? [0, 1] : [1, 0];
-    const count1 = fieldNumber(patternCount1El), count2 = fieldNumber(patternCount2El);
-    return { op: "sketch_pattern", sketch: s.sketch, ids: s.ids.slice(), type: "rectangular", d1: dir(1), count1, spacing1: fieldNumber(patternSpacing1El),
-             d2: dir(2), count2, spacing2: fieldNumber(patternSpacing2El), copies: ids(count1 * count2 - 1 > 0 ? (count1 * count2 - 1) * n : 0) };
+    const more = Object.keys(exprs).length ? { exprs } : {};
+    if (s.edit !== undefined) {
+        // A count given as a number takes its expression off (the command's rule).
+        const extra = Number.isInteger(made) && made > s.have.length ? made - s.have.length : 0;
+        return { op: "sketch_pattern_edit", id: s.edit, ...fields, ...more, copies: [...s.have, ...ids(extra)] };
+    }
+    return { op: "sketch_pattern", live: true, id: nextId, sketch: s.sketch, ids: s.ids.slice(), type: s.type, ...fields, ...more, copies: ids(made, nextId + 1) };
 }
 // One run of the session's command: what it made selected beside the sources. A refusal (a
 // count of 1, an angle of 0) says why and leaves the sources as they were.
@@ -7463,7 +7570,9 @@ async function runCopies(session) {
     const s = session.copies;
     const cmd = copiesCommand(s);
     const ok = await run(cmd);
-    s.made = ok ? cmd.copies.filter((id) => byId(id)) : [];
+    // A pattern: its group and the copies it has now; a mirror: the copies it made.
+    const group = cmd.op === "sketch_mirror" ? undefined : byIdAs(cmd.id, isSketchPattern);
+    s.made = !ok ? [] : group ? [group.id, ...(group.instances ?? [])].filter((id) => byId(id)) : cmd.copies.filter((id) => byId(id));
     s.doneAt = head;
     session.ids = [...s.made, ...(s.line !== null ? [s.line] : []), ...s.ids];   // a source the active one
     keepView = true;
@@ -7499,11 +7608,13 @@ function rerunSession(key, runner) {
 // The dialog's readouts.
 function renderCopies(s) {
     const names = s.ids.map((id) => byId(id)?.name ?? `#${id}`);
-    const copies = s.made.filter((id) => byId(id)?.construction !== true).length;
+    const copies = s.made.map(byId).filter((c) => c && !isSketchPattern(c) && c.construction !== true).length;
     copiesPicksEl.textContent = `${names.join(", ")}${copies ? ` · ${copies} cop${copies === 1 ? "y" : "ies"}` : ""}`;
     mirrorLineEl.textContent = s.line !== null ? byId(s.line)?.name ?? "" : "";
     patternCircularEl.setAttribute("aria-pressed", String(s.type === "circular"));
     patternRectangularEl.setAttribute("aria-pressed", String(s.type === "rectangular"));
+    // A pattern that stands keeps its type: its edit changes the numbers and the centre.
+    patternCircularEl.disabled = patternRectangularEl.disabled = s.edit !== undefined;
     // The two buttons say which: the origin pressed, or pick (and what was picked beside it).
     patternCentreEl.textContent = s.centre === null ? "" : s.centre.label;
     patternCentreOriginEl.setAttribute("aria-pressed", String(s.centre === null && !s.picking));
@@ -7511,24 +7622,56 @@ function renderCopies(s) {
 }
 for (const [el, type] of [[patternCircularEl, "circular"], [patternRectangularEl, "rectangular"]]) {
     el.addEventListener("click", () => {
-        if (!tool?.copies || tool.copies.type === type) return;
+        if (!tool?.copies || tool.copies.edit !== undefined || tool.copies.type === type) return;
         tool.copies.type = type;
         renderDialog();
         rerunCopies();
     });
 }
+// The counts keep what is typed, an expression too (the pattern's `exprs`); the angle and the
+// spacings take their values.
 for (const el of [patternCountEl, patternAngleEl, patternCount1El, patternSpacing1El, patternCount2El, patternSpacing2El]) {
-    el.addEventListener("input", () => { if (liveTyped(el)) rerunCopies(); });
-    wireExpr(el, { calc: true });
+    el.addEventListener("input", () => { if (liveTyped(el) && editCopies()) rerunCopies(); });
+    wireExpr(el, { calc: el !== patternCountEl && el !== patternCount1El && el !== patternCount2El });
 }
 for (const b of document.querySelectorAll("[data-pattern-dir]")) {
     b.addEventListener("click", () => {
         for (const o of document.querySelectorAll(`[data-pattern-dir="${b.dataset.patternDir}"]`)) o.setAttribute("aria-pressed", String(o === b));
-        rerunCopies();
+        if (editCopies()) rerunCopies();
     });
 }
+// The session the dialog's change runs in: the one open, or -- the dialog over a live pattern,
+// its group or a copy selected -- one opened over that pattern now, whose command is its
+// `sketch_pattern_edit` (OK keeps it, Esc rolls it back). Null where neither.
+function editCopies() {
+    if (tool?.copies) return tool.copies;
+    const g = !tool && !sketchPick ? patternOf(current()) : null;
+    if (!g) return null;
+    const have = (g.instances ?? []).filter((id) => byId(id));
+    const session = openTool(headNow(), [g.id, ...have, ...g.sources], "Pattern", "pattern");
+    const centre = g.centre && byId(g.centre.curve) ? { curve: g.centre.curve, at: g.centre.at, label: spotLabel(byId(g.centre.curve), g.centre.at) } : null;
+    session.copies = { kind: "pattern", edit: g.id, have: (g.instances ?? []).slice(), sketch: g.plane, ids: g.sources.slice(), line: null, type: g.type,
+                       centre, picking: false, made: [g.id, ...have], doneAt: head };
+    return session.copies;
+}
+// The dialog over a live pattern selected (or a copy of it), no session open: its numbers, an
+// expression marked ƒx, and what it copies.
+function showPattern(g) {
+    const put = (el, v, expr) => { if (el !== document.activeElement && el.getAttribute("aria-invalid") !== "true" && typeof v === "number") showValue(el, v, expr); };
+    if (g.type === "circular") { put(patternCountEl, g.count, g.exprs?.count); put(patternAngleEl, g.angle); }
+    else {
+        put(patternCount1El, g.count, g.exprs?.count); put(patternSpacing1El, g.spacing1);
+        put(patternCount2El, g.count2, g.exprs?.count2); put(patternSpacing2El, g.spacing2);
+        for (const k of [1, 2]) {
+            const d = g[`d${k}`], axis = Array.isArray(d) && Math.abs(d[1]) > Math.abs(d[0]) ? "y" : "x";
+            for (const o of document.querySelectorAll(`[data-pattern-dir="${k}"]`)) o.setAttribute("aria-pressed", String(o.dataset.axis === axis));
+        }
+    }
+    const centre = g.centre && byId(g.centre.curve) ? { label: spotLabel(byId(g.centre.curve), g.centre.at) } : null;
+    renderCopies({ kind: "pattern", edit: g.id, ids: g.sources ?? [], line: null, type: g.type, centre, picking: false, made: [g.id, ...(g.instances ?? [])].filter((id) => byId(id)) });
+}
 patternCentreOriginEl.addEventListener("click", () => {
-    const s = tool?.copies;
+    const s = editCopies();
     if (!s) return;
     s.picking = false;
     if (s.centre === null) { renderDialog(); return; }
@@ -7536,7 +7679,7 @@ patternCentreOriginEl.addEventListener("click", () => {
     rerunCopies();
 });
 patternCentrePickEl.addEventListener("click", () => {
-    const s = tool?.copies;
+    const s = editCopies();
     if (!s) return;
     s.picking = !s.picking;
     overlay.style.cursor = s.picking ? "crosshair" : "default";
@@ -10423,6 +10566,8 @@ function tagOf(c) {
     return tagText(c);
 }
 function tagText(c) {
+    // A live sketch pattern: its counts, each "count = holes" where an expression gives it.
+    if (isSketchPattern(c)) return (c.type === "rectangular" ? ["count", "count2"] : ["count"]).filter((k) => c.exprs?.[k]).map((k) => `${k} = ${editText(c.exprs[k])}`).join(" · ");
     if (isBody(c)) {
         const bits = [];
         if (c.kind === "extrusion" || c.kind === "solid" || c.kind === "prism" || c.kind === "press") bits.push(`h ${c.height}${c.taper ? ` · ${c.taper}°` : ""}`);
@@ -10918,6 +11063,14 @@ function installTestHook() {
         },
         // Every item as the document holds it: the runtime fields (cache, gpu, job, dirty, ...) dropped.
         items: () => JSON.parse(JSON.stringify(curves, (key, v) => RUNTIME_KEYS.has(key) ? undefined : v)),
+        // The curves drawn on plane `plane` (shown, with Béziers): each id, kind and the middle of the box of
+        // its Béziers' start points in the world -- what the views draw, not what the items say.
+        drawn: (plane) => curves.filter((c) => isCurve(c) && c.plane === plane && visible(c) && c.beziers?.length).map((c) => {
+            const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+            // each Bézier sixteen floats, four homogeneous points: its start point, on the curve
+            for (let k = 0; k + 15 < c.beziers.length; k += 16) { const w = c.beziers[k + 3] || 1; for (let j = 0; j < 3; j++) { lo[j] = Math.min(lo[j], c.beziers[k + j] / w); hi[j] = Math.max(hi[j], c.beziers[k + j] / w); } }
+            return { id: c.id, kind: c.kind, mid: lo.map((v, j) => (v + hi[j]) / 2) };
+        }),
         // The export's bytes, base64, and its counts.
         async exportBase64(format) {
             const out = await exportFile(format, { text: false });
