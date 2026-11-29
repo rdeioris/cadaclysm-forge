@@ -59,7 +59,11 @@ Each OK is one command, one timeline chip and one undo. **M** opens move on what
 Solid › move on bodies, Sketch › move on curves. Selecting a body or curves shows no
 manipulator; it shows only inside a move. The browser's **duplicate** on a sketch
 copies the whole sketch on its own plane: its curves, their constraints and construction
-flags. `examples/pattern-mirror.json` (written by
+flags. Duplicating curves, or Copy in Sketch › move, takes their construction flags and
+the constraints among the copied curves: dimensions (a `=param` still drives the copy),
+horizontal, vertical, tangent, coincident and equal. A constraint that names a curve
+left behind, or an axis, is not copied, and neither is a fix.
+`examples/pattern-mirror.json` (written by
 `scripts/pattern-example.mjs`) holds a sketch pattern cut through a plate, a body pattern
 and a body mirror.
 
@@ -85,6 +89,20 @@ expression the same way, from 3 to 64. The `params` command reaches them with th
 `count:<item>`, `count2:<item>` and `sides:<item>`; the saved file keeps them in the sketch
 node's `features`. A count changed outside the forge, by another program on the
 saved file, is synced when the file loads.
+
+**A sketch's constraints are listed.** While a sketch or one of its curves is selected, the
+Constraints section under the dialog lists the sketch's constraints, one row each: the kind,
+with the glyph its mark has in the view (tangent, radius, coincident, horizontal, distance,
+fix, ...), and the curves and points it holds, by name. A dimension's row shows its value,
+with the expression that drives it (`arm = 40`); a driven one reads `(6) driven`. The summary
+at the top counts them and gives the solver's state: fully constrained, the degrees of
+freedom left, or over-constrained, naming the conflicting constraints; redundant ones and
+ones the sketch could not apply are counted and marked on their rows. The pointer over a row
+lights the constraint and its curves in the view; a click selects it, as a click on its mark
+does. A dimension's value is typed in place (a number or `=expression`, Enter sets it), and
+the row's ✕ deletes the constraint: each is one commit and one undo. The list reads the
+sketch's session: the kernel's `sketch_constraint_kind`, `_refs`, `_value` and `_driving`,
+and `sketch_diagnose` for the state. The section folds from its head.
 
 ## Parameters
 
@@ -299,6 +317,8 @@ be a tap comes back as `view.tapped` with the press's sequence number, and the p
 runs the click where the press landed. A click on a body asks the View for a pick
 (`view.pick`). The worker maps the hit to the body and its B-rep face (`view.picked`).
 
+In a sketch a click selects only curves. "In a sketch" means the Sketch tab shows and a sketch, or a curve on a sketch or an origin plane, was the last thing selected (`sketching()`). A click that misses every curve clears the selection and stays in the sketch, so it never selects the solid behind. Bodies stay selectable from the browser. The Solid tab, selecting a body, or Esc with nothing armed leaves the sketch. Tools that take a face or an edge, the snaps, Alt-click references and Measure still see bodies.
+
 ### Snapping and Measure
 
 A sketch point snaps onto what is under the pointer. While a curve is drawn or any of its
@@ -384,7 +404,8 @@ npm test
 - `forge-model.mjs`, `forge-commands.mjs` and `forge-picks.mjs` test the node layout, each
   command's nodes and the picks. `golden.mjs` replays the recorded sequences in
   `test/fixtures/golden/` and checks every step's items and bodies.
-- `forge-constraints.mjs` tests the sketch solver layer on a real wasm sketch session.
+- `forge-constraints.mjs` tests the sketch solver layer on a real wasm sketch session, and
+  the constraint list's data (kinds, spots, values, expressions, the freedoms left).
 - `private-models.mjs` runs the sketch checks of `sketch-checks.mjs` (every sketch upgraded,
   evaluated and drawn as its plain curves; one large parameter change against ten small
   steps) over the documents in the folder `FORGE_PRIVATE_MODELS` names, and prints counts
@@ -425,6 +446,8 @@ snap check in box-fillet's Top view with real pointer events:
 - A rectangle corner dragged in 2 px steps lets go exactly on a third line's middle.
 
 The checks after it each have a `--no-...` flag (the list is at the top of `test/browser.mjs`).
+The constraint list check selects a constrained sketch and reads its list, then hovers, selects,
+types into and deletes rows with real pointer events, and checks the commits and undo.
 The references check Alt-clicks the plates of a standoff with real pointer events and follows
 them through a move, a rename, a parameter and a delete; `--shots <dir>` saves its
 screenshots. Chrome is found in the usual places. Pass

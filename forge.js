@@ -3502,6 +3502,7 @@ function renderList() {
     const some = selected !== null;
     duplicateEl.disabled = !some; renameEl.disabled = !some; deleteEl.disabled = !some;
     syncDeleteButton();
+    renderCons();
 }
 // With a constraint or a dimension selected, the panel's delete takes it -- never its sketch.
 function syncDeleteButton() {
@@ -3595,8 +3596,18 @@ for (const b of document.querySelectorAll("[data-plane-mode]")) b.addEventListen
 // bodies. The tab follows the selection (`syncToolbar`) unless one was chosen by hand
 // since -- a click on a tab holds it until the next selection.
 let tab = "sketch";
+// The sketch being worked in, while the Sketch tab shows: a sketch, or a curve on one or on an
+// origin plane (which the browser lists as a sketch of its own), becoming the current item
+// enters it; selecting nothing (a click on empty space) stays in it; another
+// tab (a body selected included: its tab is Solid) or Esc with nothing armed leaves it. While
+// in a sketch a plain click selects only curves, never the body behind them (`selectAt`); the
+// tools that take a face or an edge, the snaps, Alt-click references and Measure still see
+// bodies, and the browser still selects them.
+let sketchingId = null;   // the sketch's id, or the origin plane's key ("top", "front", "right")
+const sketching = () => tab === "sketch" && sketchingId !== null && (sketchingId in PLANES || isSketch(byId(sketchingId)));
 function showTab(which) {
     tab = which;
+    if (which !== "sketch") sketchingId = null;
     tabSketchEl.setAttribute("aria-selected", String(which === "sketch"));
     tabSolidEl.setAttribute("aria-selected", String(which === "solid"));
     tabConstructEl.setAttribute("aria-selected", String(which === "construct"));
@@ -3799,6 +3810,7 @@ const sliderOfWeight = (w) => Math.log(w / 0.1) / Math.log(100);
 function syncToolbar() {
     renderProps();
     const c = current();
+    if (c) sketchingId = isSketch(c) ? c.id : isCurve(c) && (c.plane in PLANES || isSketch(byId(c.plane))) ? c.plane : null;
     // A sketch made on the Construct tab keeps it open while its plane is placed.
     if (c) showTab(isBody(c) || isPattern(c) ? "solid" : isSketch(c) && tab === "construct" ? "construct" : "sketch");
     const nurbs = c?.kind === "nurbs", points = pointed(c);
@@ -9244,6 +9256,7 @@ function selectDimension(hit) {
     dofSaid = dofLine();   // the constraint's name stays: the sketch's line is not said over it
     say(constraintStatus(byId(hit.sketch), hit.id));
     renderProps();
+    renderCons();
     schedule();
 }
 // The glyphs: each sketch's stored geometric constraints drawn as small marks by the spots
@@ -9425,7 +9438,7 @@ function hoverConstraintAt(px) {
 // do, the sketch is solved at once and the delete is one `edit` of its constraints and every
 // curve the solve moved -- one undo step; a solve that does not converge (or withholds, or
 // collapses a curve) leaves the delete alone, nothing moved, and says so.
-function deleteConstraint(sketchId, id) {
+function deleteConstraint(sketchId, id, { keepSelection = false } = {}) {
     const sketch = byId(sketchId);
     if (!isSketch(sketch) || !sketch.constraints?.some((x) => x.id === id)) return;
     const name = constraintName(sketch, id);
@@ -9461,13 +9474,140 @@ function deleteConstraint(sketchId, id) {
     }
     if (hoverConstraint?.sketch === sketch.id && hoverConstraint.id === id) hoverConstraint = null;
     // Nothing is left selected: a second Delete (or the button again) never takes the sketch.
+    // The constraint list's delete keeps what is selected: its sketch stays listed.
     selectedDim = null;
-    setSelection([]);
+    if (keepSelection) { syncDeleteButton(); renderList(); } else setSelection([]);
     renderProps();
     if (curves.some((c) => c.dirty)) rebuild();
     say(!unblocked.length ? `deleted ${name}` : failure ? `deleted ${name} — ${names} now ${unblocked.length > 1 ? "apply" : "applies"} but the sketch does not solve` : `deleted ${name} — ${names} now ${unblocked.length > 1 ? "apply" : "applies"}`, !!(unblocked.length && failure));
     dofSaid = dofLine();   // the deletion's line stays until the next build
     schedule();
+}
+
+// The constraint list: while a sketch is active (selected, or a curve of it), the
+// Constraints section under the dialog lists its stored constraints (forge-constraints'
+// `constraintRows`, read from the sketch's session): a summary -- how many, and fully
+// constrained, the freedoms left, or over-constrained naming the conflicting ones -- then
+// one row each: its glyph and kind, the curves and points it holds, a dimension's value
+// (`bore = 16` where an expression drives it; a driven one marked so) and a delete. The
+// pointer over a row lights the constraint as over its mark; a click selects it as a mark's
+// click does; the value is typed in place (a number or `=expression`, `typedDimension`);
+// the delete is `deleteConstraint`'s one commit, the sketch staying selected. The section
+// folds from its head. A rectangle's and a polygon's own constraints are not stored: they
+// have no rows.
+const consEl = document.getElementById("cons");
+const consSummaryEl = document.getElementById("cons-summary");
+const consRowsEl = document.getElementById("cons-rows");
+const consFoldEl = document.getElementById("cons-fold");
+const CONS_GLYPHS = {
+    coincident: "●", point_on_line: "∘", point_on_circle: "∘", horizontal: "—", vertical: "|", parallel: "∥",
+    perpendicular: "⊥", collinear: "⋯", tangent: "T", tangent_at_end: "Ṭ", concentric: "◎", equal_length: "=",
+    equal_radius: "=", midpoint: "⊣", symmetric: "⇆", fix: "⚲", distance: "↔", point_line_distance: "↔",
+    line_distance: "↔", circle_line_distance: "↔", circle_distance: "↔", horizontal_distance: "↔",
+    vertical_distance: "↕", length: "↔", angle: "∠", radius: "R", diameter: "⌀", smooth: "S", translated: "→", rotated: "↻",
+};
+// A dimension's value as its row writes it, an angle with °.
+const consNumber = (row) => `${roundedOrStored(row.value)}${row.kind === "angle" ? "°" : ""}`;
+let consFolded = false;
+let consShown = null;    // what the rows show: sketch, revision, selection
+let consCache = null;    // { sketch, rev, list }: the last list read
+document.getElementById("cons-head").addEventListener("click", () => { consFolded = !consFolded; renderCons(true); });
+consEl.addEventListener("keydown", (e) => e.stopPropagation());   // typing here is not the page's keys
+consEl.addEventListener("focusout", () => queueMicrotask(() => { if (!consEl.contains(document.activeElement)) renderCons(); }));
+consRowsEl.addEventListener("pointerleave", () => hoverConstraintRow(null));
+// The pointer over a row: its constraint lit in the view, as the pointer over its mark lights it.
+function hoverConstraintRow(next) {
+    if (next ? hoverConstraint?.sketch === next.sketch && hoverConstraint?.id === next.id : !hoverConstraint) return;
+    hoverConstraint = next;
+    schedule();
+}
+// The active sketch's list, read again only when its revision moved (never during a handle's
+// drag, whose session the drag holds: the last list stays).
+function consListOf(sketch) {
+    if (consCache?.sketch === sketch.id && (consCache.rev === revOf(sketch.id) || drag?.kind === "handle")) return consCache.list;
+    let list;
+    try {
+        const model = modelFor(sketch);
+        list = sk.constraintRows(wasm, model, sketch.constraints ?? [], curvesMap(sketchCurves(sketch)));
+    } catch (error) {
+        list = { error: String(error?.message ?? error) };
+    }
+    // Read after the build, which touches the sketch (as `refreshDiagnoses` does).
+    consCache = { sketch: sketch.id, rev: revOf(sketch.id), list };
+    return list;
+}
+// The summary line: "5 constraints · fully constrained", "· 3 degrees of freedom left",
+// "· over-constrained — length 6 = 12 conflicts", with any redundant or not applied counted.
+function consSummary(sketch, list) {
+    const n = list.count;
+    const plural = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+    const state = list.state === "over" ? `over-constrained — ${list.conflicting.map((id) => constraintName(sketch, id)).join(", ") || "it conflicts"} ${list.conflicting.length > 1 ? "conflict" : "conflicts"}`
+        : list.state === "full" ? "fully constrained" : `${plural(list.free, "degree", "degrees")} of freedom left`;
+    const more = [list.redundant.length ? `${list.redundant.length} redundant` : "", list.notApplied.length ? `${list.notApplied.length} not applied` : ""].filter(Boolean);
+    return [plural(n, "constraint", "constraints"), state, ...more].join(" · ");
+}
+function renderCons(force = false) {
+    const sketch = activeSketch();
+    if (!sketch) { consEl.hidden = true; consShown = null; return; }
+    consEl.hidden = false;
+    consEl.classList.toggle("folded", consFolded);
+    consFoldEl.textContent = consFolded ? "▶" : "▼";
+    const list = constrained(sketch) ? consListOf(sketch) : { count: 0, rows: [] };
+    const chosen = selectedDim?.sketch === sketch.id ? selectedDim.id : null;
+    const key = `${sketch.id}|${constrained(sketch) ? consCache?.rev : 0}|${chosen}|${consFolded}|${JSON.stringify(sketch.constraints ?? [])}`;
+    if (!force && key === consShown) return;
+    if (!force && consEl.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;   // a value being typed: the focusout shows it
+    consShown = key;
+    if (list.error) { consSummaryEl.className = "over"; consSummaryEl.textContent = list.error; consRowsEl.replaceChildren(); return; }
+    consSummaryEl.className = list.count ? list.state : "";
+    consSummaryEl.textContent = list.count ? consSummary(sketch, list) : "no constraints";
+    consRowsEl.replaceChildren(...list.rows.map((row) => consRow(sketch, row, chosen)));
+    consRowsEl.querySelector(".cons-row.selected")?.scrollIntoView({ block: "nearest" });
+}
+function consRow(sketch, row, chosen) {
+    const name = `${row.kind.replace(/_/g, " ")} ${row.id}`;
+    const li = document.createElement("li");
+    li.className = `cons-row ${row.state.replace(/ /g, "-")}`;
+    li.classList.toggle("selected", chosen === row.id);
+    li.dataset.id = row.id;
+    const glyph = document.createElement("span"); glyph.className = "cons-glyph"; glyph.textContent = CONS_GLYPHS[row.kind] ?? "•";
+    const text = document.createElement("span"); text.className = "cons-text";
+    const kind = document.createElement("div"); kind.className = "cons-kind"; kind.textContent = name;
+    const refs = document.createElement("div"); refs.className = "cons-refs"; refs.textContent = row.names.join(", ");
+    text.append(kind, refs);
+    const why = row.state === "ok" ? "" : row.state === "redundant" ? "redundant: the sketch's other constraints already hold it" : `${row.state}: ${row.why ?? "it conflicts with the sketch's other constraints"}`;
+    li.title = [`${name}: ${row.names.join(", ")}`, why].filter(Boolean).join("\n");
+    const value = row.value === undefined ? document.createElement("span") : consValue(sketch, row);
+    const del = document.createElement("button");
+    del.textContent = "✕"; del.title = `delete ${name}`;
+    del.addEventListener("click", (e) => { e.stopPropagation(); hoverConstraintRow(null); deleteConstraint(sketch.id, row.id, { keepSelection: true }); });
+    li.append(glyph, text, value, del);
+    li.addEventListener("pointerenter", () => hoverConstraintRow({ sketch: sketch.id, id: row.id }));
+    li.addEventListener("click", (e) => { if (e.target.tagName !== "INPUT") selectDimension({ sketch: sketch.id, id: row.id }); });
+    return li;
+}
+// A dimension's value: `bore = 16` where an expression drives it, `16` where a number does,
+// `(16) driven` where it only reports. Focused, it shows what to type over (the expression's
+// text, else the number); Enter sets it (`typedDimension`), Esc leaves it as it was.
+function consValue(sketch, row) {
+    const input = document.createElement("input");
+    input.type = "text"; input.inputMode = "decimal"; input.spellcheck = false;
+    const shown = () => (row.driving === false ? `(${consNumber(row)}) driven` : row.expr ? `${editText(row.expr)} = ${consNumber(row)}` : consNumber(row));
+    const typed = () => (row.expr ? editText(row.expr) : String(roundedOrStored(row.value)));
+    input.value = shown();
+    input.disabled = row.driving === false;
+    input.title = row.driving === false ? "driven: it reports the geometry -- make it driving in the dialog to set it" : "a number or =expression; Enter sets it";
+    input.addEventListener("focus", () => { input.value = typed(); input.select(); });
+    input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") { e.preventDefault(); input.removeAttribute("aria-invalid"); input.value = typed(); input.blur(); return; }
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        if (input.value.trim() === typed()) { input.blur(); return; }
+        if (typedDimension(sketch.id, row.id, input.value)) { input.removeAttribute("aria-invalid"); input.blur(); }
+        else input.setAttribute("aria-invalid", "true");
+    });
+    input.addEventListener("blur", () => { if (input.getAttribute("aria-invalid") !== "true") input.value = shown(); });
+    return input;
 }
 
 // Each constrained sketch's degrees of freedom (forge-constraints' `diagnoseModel`): how
@@ -9846,13 +9986,15 @@ function bezierDistance(b, p, cam, size, limit) {
     return bestD;
 }
 // A click that selects: the curve under it first, else the body whose face is under
-// it (with ctrl, toggled); empty space clears the selection when `clear` says so.
+// it (with ctrl, toggled) -- unless in a sketch (`sketching`), where only curves are
+// picked; empty space clears the selection when `clear` says so.
 function selectAt(i, px, e, clear) {
     // Selected where it was clicked, the view stays: only the browser's and the
     // timeline's selections look at a curve's plane.
     const pick = (id) => { keepView = true; try { if (e.ctrlKey || e.metaKey) toggleSelected(id); else select(id); } finally { keepView = false; } };
     const hitCurve = pickCurve(i, px);
     if (hitCurve) { pick(hitCurve.id); return; }
+    if (sketching()) { if (!(e.ctrlKey || e.metaKey) && clear) setSelection([]); return; }
     pickThen(i, px, e, (hitBody) => {
         if (!hitBody) { if (!(e.ctrlKey || e.metaKey) && clear) setSelection([]); return; }
         pick(hitBody.body.id);
@@ -10051,7 +10193,7 @@ const endDrag = (e) => {
         // A click on the gizmo, not a drag: whatever body lies under it is selected
         // (the gizmo's own body stays selected when it is that body, or nothing is).
         const own = drag.curve;
-        drag.under.then((hit) => { if (hit && hit.body !== own) { keepView = true; try { select(hit.body.id); } finally { keepView = false; } } });
+        drag.under.then((hit) => { if (hit && hit.body !== own && !sketching()) { keepView = true; try { select(hit.body.id); } finally { keepView = false; } } });
     } else if (drag?.kind === "handle" && drag.handle.gizmo) endManipulator(drag.handle);
     else if (drag?.kind === "handle" && drag.curve && drag.held) {
         // On a sketch: one edit of every curve the drag moved, and the constraints a
@@ -10115,7 +10257,7 @@ const MOVE_CODES = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Shi
 addEventListener("keydown", (e) => { entry(() => onKeydown(e)); overlayDirty(); });
 function onKeydown(e) {
     if (e.key === "Alt") e.preventDefault();   // held for an orbit; on its own it would take the browser's menu
-    if (e.key === "Escape") { if (measure) { setMeasure(false); return; } if (drawing) { cancelDrawing(); return; } if (sketchPick) { disarmSketchPick(true); return; } if (tool?.move?.picking || tool?.sketchMove?.picking) { const s = tool.move ?? tool.sketchMove; s.from = null; armMovePick(s, null); renderDialog(); return; } if (tool) { cancelTool(); return; } if (axisMode) setAxisMode(null); if (picking) setPicking(null); if (sweepMode) setSweepMode(null); if (shellMode) setShellMode(null); if (trimMode) setTrimMode(null); if (sketchTrim) { cancelPicks(); return; } if (filletMode) setFilletMode(null); if (annotateMode) setAnnotateMode(null); return; }
+    if (e.key === "Escape") { if (measure) { setMeasure(false); return; } if (drawing) { cancelDrawing(); return; } if (sketchPick) { disarmSketchPick(true); return; } if (tool?.move?.picking || tool?.sketchMove?.picking) { const s = tool.move ?? tool.sketchMove; s.from = null; armMovePick(s, null); renderDialog(); return; } if (tool) { cancelTool(); return; } if (sketching() && !axisMode && !picking && !sweepMode && !shellMode && !trimMode && !sketchTrim && !filletMode && !annotateMode) { setSelection([]); sketchingId = null; say("left the sketch: a click selects bodies again"); return; } if (axisMode) setAxisMode(null); if (picking) setPicking(null); if (sweepMode) setSweepMode(null); if (shellMode) setShellMode(null); if (trimMode) setTrimMode(null); if (sketchTrim) { cancelPicks(); return; } if (filletMode) setFilletMode(null); if (annotateMode) setAnnotateMode(null); return; }
     const inDialog = e.target instanceof HTMLElement && e.target.closest("#dialog");
     if (e.key === "Enter" && drawing && !inDialog) { e.preventDefault(); finishDrawing(); return; }
     if (e.key === "Enter" && tool?.airfoil?.bad) { e.preventDefault(); return; }
@@ -11031,6 +11173,7 @@ function show() {
     detect(sketch);
     refreshDiagnoses();
     if (tags() !== before) renderList();
+    renderCons();
     syncSurfaceButton();
     // Bodies, their ghosts, the sketch's curves, the trim preview and the reference images are
     // what the page wants shown, by key and dependencies (forge-items.js, in the worker): only a
@@ -11539,6 +11682,8 @@ function installTestHook() {
         selectHeldDimension: (curve, key) => { const hit = dimensionRects.find((d) => d.held?.curve === curve && d.held.key === key); if (!hit) return false; selectDimension(hit); return true; },
         // Dimension `id` of sketch `sketch` selected as a click on its label selects it, or
         // its label's editor opened as a double-click opens it: false where no label is drawn.
+        // The constraint under the pointer (a mark, a label or a row of the constraint list) and the curves it lights.
+        constraintHover: () => ({ hover: liveHover() ? { ...hoverConstraint } : null, lit: [...hoverConstraintCurves()] }),
         selectDimension: (sketch, id) => { const hit = dimensionRects.find((d) => d.sketch === sketch && d.id === id); if (!hit) return false; selectDimension(hit); return true; },
         openDimensionEditor: (sketch, id) => { const hit = dimensionRects.find((d) => d.sketch === sketch && d.id === id); if (!hit) return false; openDimensionEditor(hit); return true; },
         // The last commands applied, in the order they were applied.

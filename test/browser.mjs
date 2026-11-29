@@ -33,6 +33,7 @@
 //     node test/browser.mjs --no-param-history      # no parameter undo / load / duplicate / pattern check
 //     node test/browser.mjs --no-sketch-expressions # no sketch dimension expression check
 //     node test/browser.mjs --no-sketch-counts      # no live sketch pattern count check
+//     node test/browser.mjs --no-constraint-list    # no sketch constraint list check
 //     node test/browser.mjs --no-upgrade            # no old-file upgrade on load check
 //     node test/browser.mjs --no-references         # no Alt-click reference to a body check
 //     node test/browser.mjs --shots <dir>           # the references check also saves screenshots there
@@ -1134,7 +1135,8 @@ async function checkMove(cdp, base, { webgl2, out }) {
 // the circle's centre 10 over, one commit, and no chip of its own (its sketch's chip covers
 // it). Esc in a fresh session changes nothing. On a constrained sketch -- a line coincident
 // with the end of a fixed line -- a move keeps the coincidence or says why not and keeps
-// nothing, as a drag of the block does.
+// nothing, as a drag of the block does. Copy of a dimensioned circle and a line tangent to it:
+// the copies take their records along and stay tangent where they land.
 async function checkSketchMove(cdp, base, { webgl2, out }) {
     const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
     const settled = () => evaluate("window.__forgeTest.settled()");
@@ -1205,9 +1207,37 @@ async function checkSketchMove(cdp, base, { webgl2, out }) {
         const said = status.error && (await T("headCount()")) === head1;
         if (!kept && !said) throw new Error(`the held line is ${JSON.stringify(l2)}, off the fixed line's end, and nothing was said (${status.text})`);
         const how = kept ? `keeps its start on the fixed line's end (its end at (${+l2.x1.toFixed(3)}, ${+l2.y1.toFixed(3)}))` : `is refused: ${status.text}`;
+
+        // Copy: a circle held by a radius and a line tangent to it on top, copied 40 along x.
+        // The sources stay; the copies stand 40 over with records of their own (the radius,
+        // the tangency), and the line is still tangent.
+        const C = S + 4, L = S + 5;
+        const records = (await item(S)).constraints;
+        for (const c of [{ op: "add", id: C, kind: "circle", plane: S, shape: { cx: 0, cy: -20, r: 3 } },
+            { op: "add", id: L, kind: "line", plane: S, shape: { x0: -5, y0: -17, x1: 5, y1: -17 } },
+            { op: "edit", items: [{ id: S, constraints: [...records, { id: 10, kind: "radius", refs: [{ curve: C, at: "curve" }], value: 3, driving: true },
+                { id: 11, kind: "tangent", refs: [{ curve: C, at: "curve" }, { curve: L, at: "curve" }], driving: true }] }] }]) await T(`run(${JSON.stringify(c)})`);
+        await settled();
+        const before = new Set((await T("items()")).map((c) => c.id));
+        await T(`select([${C}, ${L}])`);
+        await key("m", "KeyM", 77);
+        await evaluate(`(() => { const el = document.getElementById("sketch-move-copy"); el.checked = true; el.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+        await sleep(100); await settled();
+        await field("sketch-move-x", 40);
+        await press("dialog-ok");
+        // the copies: the new circle and line (the session's preview runs take ids of their own)
+        const made = (await T("items()")).filter((c) => !before.has(c.id));
+        const C2 = made.find((c) => c.kind === "circle")?.id, Lc = made.find((c) => c.kind === "line")?.id;
+        const [c0, cc, lc] = [(await item(C))?.shape, (await item(C2))?.shape, (await item(Lc))?.shape];
+        if (!c0 || !near(c0.cx, 0) || !near(c0.cy, -20)) throw new Error(`Copy moved the source circle: ${JSON.stringify(c0)}`);
+        if (!cc || !lc || !near(cc.cx, 40, 1e-6) || !near(cc.cy, -20, 1e-6) || !near(cc.r, 3, 1e-6)) throw new Error(`the copies: ${JSON.stringify(made.map((c) => [c.id, c.kind, c.shape]))}`);
+        const theirs = (await item(S)).constraints.filter((k) => k.refs.some((r) => r.curve === C2 || r.curve === Lc)).map((k) => k.kind).sort();
+        if (JSON.stringify(theirs) !== JSON.stringify(["radius", "tangent"])) throw new Error(`the copies' records: ${JSON.stringify(theirs)}`);
+        const gap = Math.abs((lc.x1 - lc.x0) * (lc.y0 - cc.cy) - (lc.x0 - cc.cx) * (lc.y1 - lc.y0)) / Math.hypot(lc.x1 - lc.x0, lc.y1 - lc.y0);
+        if (!near(gap, 3, 1e-6)) throw new Error(`the copied line is ${gap} from the copied circle's centre, not tangent`);
         await sleep(300);
         if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
-        console.log(`ok - sketch move: no manipulator on a selection; M, X 10, OK moves the circle to (10, 0) in one sketch_move commit, no chip of its own; Esc restores; a line held to a fixed line ${how}`);
+        console.log(`ok - sketch move: no manipulator on a selection; M, X 10, OK moves the circle to (10, 0) in one sketch_move commit, no chip of its own; Esc restores; a line held to a fixed line ${how}; Copy X 40 of a dimensioned circle and its tangent line leaves them and gives copies 40 over with their own radius and tangency`);
     } catch (e) {
         if (out) {
             mkdirSync(out, { recursive: true });
@@ -2038,6 +2068,23 @@ async function checkSketchExpressions(cdp, base, { webgl2, out }) {
         if (!row.expr || row.value !== "22") throw new Error(`the row shows ${JSON.stringify(row)}`);
         await until("the label ƒx ⌀22", async () => (await label(S, 3))?.text === "ƒx ⌀22");
 
+        // The hole duplicated (the toolbar's button): one commit, the copy's diameter a record
+        // of its own that keeps `=hole_d`, drawn ƒx ⌀22; the polygon's distance to the hole
+        // (it names the polygon, not copied) stays the source's. One undo takes it back.
+        {
+            const H2 = await T("nextId()"), headD = await head();
+            await T(`select([${H}])`);
+            await evaluate(`document.getElementById("duplicate").click()`);
+            await sleep(100); await settled();
+            if (await head() !== headD + 1) throw new Error(`the duplicate is ${(await head()) - headD} commits`);
+            const copied = (await T("items()")).find((c) => c.id === S).constraints.filter((k) => k.refs.some((r) => r.curve === H2));
+            if (copied.length !== 1 || copied[0].kind !== "diameter" || copied[0].expr !== "=hole_d") throw new Error(`the duplicate's records: ${JSON.stringify(copied)}`);
+            await until("the duplicate's label ƒx ⌀22", async () => (await label(S, copied[0].id))?.text === "ƒx ⌀22");
+            await T("undo()"); await sleep(100); await settled();
+            if ((await T("items()")).some((c) => c.id === H2) || (await T("items()")).find((c) => c.id === S).constraints.length !== 4) throw new Error("one undo leaves the duplicate");
+            await T(`select([])`);
+        }
+
         // A real double-click on the distance's label: the canvas editor, 104; `plate_r`, Enter.
         const origin = await evaluate(`(() => { const r = document.getElementById("overlay").getBoundingClientRect(); return [r.left, r.top]; })()`);
         const l2 = await label(S, 2);
@@ -2275,6 +2322,128 @@ async function checkSketchExpressions(cdp, base, { webgl2, out }) {
 // node lists) opened as it is (`upgrade: false`) and framed, then opened as the page opens it:
 // one commit more, the timeline's last chip "Upgrade sketches", and the views draw the same (at
 // most 0.1% of the pixels off by more than 8 in a channel); one undo gives the items back.
+async function checkConstraintList(cdp, base, { webgl2, out }) {
+    const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    const T = (expr) => evaluate(`window.__forgeTest.${expr}`);
+    const run = async (cmd) => { await T(`run(${JSON.stringify(cmd)})`); await sleep(50); await settled(); };
+    const head = () => T("headCount()");
+    // The list as the page shows it: hidden or not, the summary, each row's classes, kind,
+    // refs and value field.
+    const list = () => evaluate(`(() => ({ hidden: document.getElementById("cons").hidden, summary: document.getElementById("cons-summary").textContent,
+        rows: [...document.querySelectorAll("#cons-rows .cons-row")].map((r) => ({ id: +r.dataset.id, cls: r.className, kind: r.querySelector(".cons-kind").textContent,
+            refs: r.querySelector(".cons-refs").textContent, value: r.querySelector("input")?.value ?? null, disabled: r.querySelector("input")?.disabled ?? null })) }))()`);
+    // Real pointer events at the middle of row `id`'s part `sel`.
+    const at = async (id, sel = ".cons-kind") => {
+        const p = await evaluate(`(() => { const el = document.querySelector('#cons-rows .cons-row[data-id="${id}"] ${sel}'); if (!el) return null; const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`);
+        if (!p) throw new Error(`no ${sel} on row ${id}`);
+        return p;
+    };
+    const move = (p) => send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p[0], y: p[1], button: "none", pointerType: "mouse" });
+    const click = async (p) => {
+        await move(p);
+        await send("Input.dispatchMouseEvent", { type: "mousePressed", x: p[0], y: p[1], button: "left", buttons: 1, clickCount: 1, pointerType: "mouse" });
+        await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: p[0], y: p[1], button: "left", buttons: 0, clickCount: 1, pointerType: "mouse" });
+        await sleep(150); await settled();
+    };
+    try {
+        await settled();
+        await run({ op: "params", set: { arm: 40 } });
+        const S = await T("nextId()");
+        const L = S + 1, C = S + 2;
+        await run({ op: "sketch", id: S, mode: "offset", base: "top", offset: 0 });
+        await run({ op: "add", id: L, kind: "line", plane: S, shape: { x0: 0, y0: 0, x1: 40, y1: 0 } });
+        await run({ op: "add", id: C, kind: "circle", plane: S, shape: { cx: 40, cy: 0, r: 6 } });
+        await run({ op: "edit", items: [{ id: S, constraints: [
+            { id: 1, kind: "horizontal", refs: [{ curve: L, at: "start" }, { curve: L, at: "end" }] },
+            { id: 2, kind: "fix", refs: [{ curve: L, at: "start" }] },
+            { id: 3, kind: "length", refs: [{ curve: L, at: "curve" }], value: 40, expr: "=arm", driving: true },
+            { id: 4, kind: "coincident", refs: [{ curve: L, at: "end" }, { curve: C, at: "centre" }] },
+            { id: 5, kind: "radius", refs: [{ curve: C, at: "curve" }], value: 6, driving: false }] }] });
+        const names = await T("items()");
+        const line = names.find((c) => c.id === L).name, circle = names.find((c) => c.id === C).name;
+
+        // 1. Nothing selected: no list. The sketch selected: five rows, one freedom left.
+        await T("select([])"); await sleep(100);
+        if (!(await list()).hidden) throw new Error("the constraint list shows with nothing selected");
+        await T(`select([${S}])`); await sleep(100); await settled();
+        let l = await list();
+        if (l.hidden) throw new Error("no constraint list with the sketch selected");
+        if (l.summary !== "5 constraints · 1 degree of freedom left") throw new Error(`the summary reads ${JSON.stringify(l.summary)}`);
+        const want = [["horizontal 1", `${line} start, ${line} end`, null], ["fix 2", `${line} start`, null], ["length 3", line, "arm = 40"],
+            ["coincident 4", `${line} end, ${circle} centre`, null], ["radius 5", circle, "(6) driven"]];
+        if (JSON.stringify(l.rows.map((r) => [r.kind, r.refs, r.value])) !== JSON.stringify(want)) throw new Error(`the rows read ${JSON.stringify(l.rows)}`);
+        if (!l.rows[4].disabled) throw new Error("a driven radius's value can be typed in");
+        // A curve of the sketch selected: the same list.
+        await T(`select([${C}])`); await sleep(100);
+        if ((await list()).rows.length !== 5) throw new Error("no list with a curve of the sketch selected");
+
+        // 2. The pointer over coincident 4's row lights it and its two curves; off the list, nothing.
+        await move(await at(4)); await sleep(100);
+        let h = await T("constraintHover()");
+        if (h.hover?.sketch !== S || h.hover?.id !== 4 || JSON.stringify(h.lit.sort()) !== JSON.stringify([L, C].sort())) throw new Error(`hovering coincident 4's row: ${JSON.stringify(h)}`);
+        await move([700, 500]); await sleep(100);
+        if ((await T("constraintHover()")).hover !== null) throw new Error("the row stays lit with the pointer off the list");
+
+        // 3. A click on length 3's row selects it: the row marked, the panel's delete takes the constraint.
+        await click(await at(3));
+        l = await list();
+        if (l.rows.find((r) => r.cls.includes("selected"))?.id !== 3) throw new Error(`clicking length 3's row selects ${JSON.stringify(l.rows.filter((r) => r.cls.includes("selected")))}`);
+        if (await evaluate(`document.getElementById("delete").textContent`) !== "delete constraint") throw new Error("the panel's delete would not take the selected constraint");
+
+        // 4. arm * 1.5 typed into length 3's value: one commit, the line 60 long, the row following it.
+        let head0 = await head();
+        const typed = await evaluate(`(() => { const el = document.querySelector('#cons-rows .cons-row[data-id="3"] input'); if (!el) return false; el.focus(); el.value = "=arm * 1.5";
+            el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); return true; })()`);
+        if (!typed) throw new Error("no value field on length 3's row");
+        await sleep(150); await settled();
+        let items = await T("items()");
+        const k3 = items.find((c) => c.id === S).constraints.find((k) => k.id === 3), ln = items.find((c) => c.id === L).shape;
+        if (k3.expr !== "=arm * 1.5" || Math.abs(k3.value - 60) > 1e-9 || Math.abs(Math.hypot(ln.x1 - ln.x0, ln.y1 - ln.y0) - 60) > 1e-6) throw new Error(`=arm * 1.5 leaves ${JSON.stringify({ k3, ln })}`);
+        if (await head() !== head0 + 1) throw new Error(`the typed value is ${(await head()) - head0} commits`);
+        await until("length 3's row reading arm * 1.5 = 60", async () => (await list()).rows.find((r) => r.id === 3)?.value === "arm * 1.5 = 60", 5000);
+
+        // 5. fix 2 deleted from its row: one commit, four rows, three freedoms, the sketch still
+        // listed; one undo brings it back.
+        head0 = await head();
+        await click(await at(2, "button"));
+        l = await list();
+        if (l.hidden || JSON.stringify(l.rows.map((r) => r.id)) !== "[1,3,4,5]") throw new Error(`after deleting fix 2: ${JSON.stringify(l)}`);
+        if (l.summary !== "4 constraints · 3 degrees of freedom left") throw new Error(`after deleting fix 2 the summary reads ${JSON.stringify(l.summary)}`);
+        if (await head() !== head0 + 1) throw new Error(`deleting fix 2 is ${(await head()) - head0} commits`);
+        await T("undo()"); await sleep(100); await settled();
+        await T(`select([${S}])`); await sleep(100);
+        l = await list();
+        if (JSON.stringify(l.rows.map((r) => r.id)) !== "[1,2,3,4,5]") throw new Error(`undo leaves ${JSON.stringify(l.rows.map((r) => r.id))}`);
+
+        // 6. Radius driving: fully constrained. A second length of 50 conflicts: over-constrained, its row red.
+        await run({ op: "edit", items: [{ id: S, constraints: [...(await T("items()")).find((c) => c.id === S).constraints.map((k) => (k.id === 5 ? { ...k, driving: true } : k))] }] });
+        await until("fully constrained", async () => (await list()).summary === "5 constraints · fully constrained", 5000);
+        const now = (await T("items()")).find((c) => c.id === S).constraints;
+        await run({ op: "edit", items: [{ id: S, constraints: [...now, { id: 6, kind: "length", refs: [{ curve: L, at: "curve" }], value: 50, driving: true }] }] });
+        await until("over-constrained", async () => /^6 constraints · over-constrained — length 6 = 50 conflicts$/.test((await list()).summary), 5000);
+        if (!(await list()).rows.find((r) => r.id === 6).cls.includes("conflicting")) throw new Error("the conflicting length's row is not marked");
+
+        if (out) {
+            mkdirSync(out, { recursive: true });
+            const shot = await send("Page.captureScreenshot", { format: "png" }).catch(() => null);
+            if (shot) writeFileSync(join(out, `constraint-list${webgl2 ? "-webgl2" : ""}.png`), Buffer.from(shot.data, "base64"));
+        }
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - constraint list: a sketch's constraints listed with their spots, values and expressions, one freedom left; a row lights its curves, selects its constraint, takes =arm * 1.5 in one commit and deletes fix 2 in one undoable commit; fully constrained, then over-constrained naming the conflicting length");
+    } catch (e) {
+        if (out) {
+            mkdirSync(out, { recursive: true });
+            const shot = await send("Page.captureScreenshot", { format: "png" }).catch(() => null);
+            if (shot) writeFileSync(join(out, `constraint-list${webgl2 ? "-webgl2" : ""}-failed.png`), Buffer.from(shot.data, "base64"));
+        }
+        throw e;
+    } finally {
+        await close();
+    }
+}
+
 async function checkUpgrade(cdp, base, { webgl2, out }) {
     const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
     const settled = () => evaluate("window.__forgeTest.settled()");
@@ -2407,6 +2576,103 @@ async function checkLinks(cdp, base, { webgl2, out }) {
     }
 }
 
+// ---- a click in a sketch selects curves only -------------------------------------------
+// box-fillet in Top: a line drawn over the box is selected, so the page is in its sketch.
+// A click on empty sketch space over the box (plain, then Ctrl) leaves the selection as it
+// was; nothing selected but still in the sketch, the same click selects nothing. A click on
+// the line selects it. On the Solid tab the same click selects the box, and so it does after
+// Esc out of the sketch.
+async function checkSketchSelect(cdp, base, { webgl2 }) {
+    const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const frame = () => evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+    const origin = await evaluate(`(() => { const r = document.getElementById("overlay").getBoundingClientRect(); return [r.left, r.top]; })()`);
+    const local = async (p) => {
+        const q = await evaluate(`window.__forgeTest.screenOf(0, ${JSON.stringify(p)})`);
+        if (!q) throw new Error(`no pixel for ${JSON.stringify(p)} in Top`);
+        return q;
+    };
+    const page = (q) => [origin[0] + q[0], origin[1] + q[1]];
+    const mouse = (type, [x, y], modifiers = 0) => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left",
+        buttons: type === "mousePressed" ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1, modifiers, pointerType: "mouse" });
+    async function click(px, modifiers = 0) {
+        await mouse("mouseMoved", [px[0] - 6, px[1] - 6], modifiers);
+        await mouse("mouseMoved", px, modifiers);
+        await sleep(250);
+        await mouse("mousePressed", px, modifiers);
+        await mouse("mouseReleased", px, modifiers);
+        await sleep(400);
+        await evaluate("window.__forgeTest.settled()");
+    }
+    const key = async (k, code, vk) => {
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+        await frame();
+    };
+    const selection = () => evaluate("window.__forgeTest.selection()");
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    try {
+        await evaluate(`document.querySelector('#viewbar [data-view="0"]').click()`);
+        await frame(); await sleep(300);
+        await key("f", "KeyF", 70);
+        await frame(); await sleep(500); await frame();
+        await evaluate(`window.__forgeTest.snap({ on: false })`);
+        // Empty sketch space over the box, and the box under it.
+        const emptyAt = await local([4, 6, 10]);
+        const box = await evaluate(`window.__forgeTest.pick(0, ${emptyAt[0]}, ${emptyAt[1]})`);
+        if (!box) throw new Error("no body under the empty spot");
+        // A line across the box, drawn with the tool's button: selected when done.
+        await evaluate(`document.querySelector("#ribbon-sketch [data-kind=line]").click()`);
+        await frame(); await sleep(300); await frame();
+        await click(page(await local([-6, -4, 0])));
+        await click(page(await local([6, -4, 0])));
+        await key("Escape", "Escape", 27);   // the line tool put down, if it is still in hand
+        const line = (await evaluate("window.__forgeTest.items()")).filter((c) => c.kind === "line").pop();
+        if (!line) throw new Error("no line drawn");
+        await evaluate(`window.__forgeTest.select([${line.id}])`);
+        await frame();
+        if (!same(await selection(), [line.id])) throw new Error(`the line is not selected: ${JSON.stringify(await selection())}`);
+
+        // 1. Empty space over the box, plain and with Ctrl: the box stays unselected.
+        await click(page(emptyAt));
+        let s = await selection();
+        if (s.includes(box.body)) throw new Error(`a click on empty sketch space selected the box: ${JSON.stringify(s)}`);
+        await click(page(emptyAt), 2);
+        s = await selection();
+        if (s.includes(box.body)) throw new Error(`a Ctrl-click on empty sketch space selected the box: ${JSON.stringify(s)}`);
+        // 2. Nothing selected, still in the sketch: the same click selects nothing.
+        await evaluate("window.__forgeTest.select([])");
+        await click(page(emptyAt));
+        s = await selection();
+        if (s.length) throw new Error(`in the sketch with nothing selected, the click selected ${JSON.stringify(s)}`);
+        // 3. A click on the line selects it.
+        await click(page(await local([0, -4, 10])));
+        s = await selection();
+        if (!same(s, [line.id])) throw new Error(`a click on the line selected ${JSON.stringify(s)}, not the line`);
+        // 4. The Solid tab: the same click selects the box.
+        await evaluate(`document.getElementById("tab-solid").click()`);
+        await frame();
+        await click(page(emptyAt));
+        s = await selection();
+        if (!same(s, [box.body])) throw new Error(`on the Solid tab the click selected ${JSON.stringify(s)}, not the box`);
+        // 5. Back in the sketch (the line selected), Esc leaves it: the click selects the box.
+        await evaluate(`window.__forgeTest.select([${line.id}])`);
+        await frame();
+        if (await evaluate(`document.getElementById("tab-sketch").getAttribute("aria-selected")`) !== "true") throw new Error("the line selected does not show the Sketch tab");
+        await click(page(emptyAt));
+        if ((await selection()).includes(box.body)) throw new Error("back in the sketch, the click selected the box");
+        await key("Escape", "Escape", 27);
+        await click(page(emptyAt));
+        s = await selection();
+        if (!same(s, [box.body])) throw new Error(`after Esc the click selected ${JSON.stringify(s)}, not the box`);
+
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - sketch select: empty sketch space over a body selects no body (plain, Ctrl, nothing selected), a curve is selected, the Solid tab and Esc bring body clicks back");
+    } finally {
+        await close();
+    }
+}
+
 async function main() {
     if (!existsSync(join(root, "pkg", "cadaclysm_bg.wasm"))) throw new Error("no pkg/: run `npm run setup` first");
     const all = readdirSync(join(root, "examples")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
@@ -2448,6 +2714,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - snap: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-sketch-select")) {
+            try {
+                await checkSketchSelect(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2") });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - sketch select: ${e.message}`);
             }
         }
         if (!failed && !flag("--no-sketch-tools")) {
@@ -2536,6 +2810,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - sketch counts: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-constraint-list")) {
+            try {
+                await checkConstraintList(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2"), out });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - constraint list: ${e.message}`);
             }
         }
         if (!failed && !flag("--no-upgrade")) {

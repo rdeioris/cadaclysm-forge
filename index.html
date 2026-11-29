@@ -115,6 +115,34 @@
     #params-note:empty { display: none; }
     #params-foot { display: flex; gap: 6px; padding: 0 10px 8px; }
     #params-filter[hidden] { display: none; }
+    /* The constraints of the active sketch: a summary (how many, the solver's state), then one
+       row each -- glyph, kind and what it holds, a dimension's value, delete. */
+    #cons { background: var(--raised); border: 1px solid var(--edge); box-shadow: 0 6px 24px rgba(0, 0, 0, .45); font-size: 12px; color: var(--muted); }
+    #cons[hidden] { display: none; }
+    #cons-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--edge); color: var(--fg); font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; }
+    #cons-head > span:first-child { flex: 1; }
+    #cons-fold { color: var(--muted); font-size: 10px; }
+    #cons-summary { padding: 6px 10px 4px; line-height: 1.4; }
+    #cons-summary.full { color: var(--fg); }
+    #cons-summary.over { color: var(--error); }
+    #cons-rows { list-style: none; margin: 0; padding: 0 4px 6px; max-height: 40vh; overflow-y: auto; }
+    #cons.folded #cons-rows, #cons.folded #cons-summary { display: none; }
+    #cons.folded #cons-head { border-bottom: none; }
+    .cons-row { display: grid; grid-template-columns: 18px minmax(0, 1fr) auto 18px; align-items: center; gap: 4px; min-height: 24px; padding: 1px 4px; cursor: pointer; border: 1px solid transparent; }
+    .cons-row:hover { background: var(--hover); }
+    .cons-row.selected { border-color: var(--blue); background: var(--lit); }
+    .cons-glyph { text-align: center; color: var(--fg); font-size: 12px; }
+    .cons-text { overflow: hidden; }
+    .cons-kind { color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cons-refs { font-size: 11px; color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cons-row input { width: 7.5em; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 1px 4px; font: inherit; text-align: right; }
+    .cons-row input:disabled { color: var(--dim); background: none; border-color: transparent; }
+    .cons-row input[aria-invalid="true"] { border-color: var(--error); outline: 1px solid var(--error); }
+    .cons-row button { background: none; color: var(--dim); border: none; padding: 0; font: inherit; cursor: pointer; }
+    .cons-row button:hover { color: var(--fg); }
+    .cons-row.conflicting .cons-kind, .cons-row.conflicting .cons-glyph { color: var(--error); }
+    .cons-row.redundant .cons-kind, .cons-row.redundant .cons-glyph { color: var(--amber); }
+    .cons-row.not-applied .cons-kind { color: var(--dim); text-decoration: line-through; }
     #dialog { position: relative; background: var(--raised); border: 1px solid var(--edge); border-radius: 0; box-shadow: 0 6px 24px rgba(0, 0, 0, .45); font-size: 12px; color: var(--muted); }
     #dialog[hidden] { display: none; }
     #dialog-head { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--edge); color: var(--fg); font-size: 13px; font-weight: 600; }
@@ -726,6 +754,11 @@
             </div>
             <div id="dialog-foot" hidden><button id="dialog-cancel">Cancel</button><button id="dialog-ok" title="Enter does the same">OK</button></div>
         </div>
+        <section id="cons" hidden>
+            <div id="cons-head" title="fold"><span>Constraints</span><span id="cons-fold">&#x25BC;</span></div>
+            <div id="cons-summary"></div>
+            <ul id="cons-rows"></ul>
+        </section>
         </div>
     </div>
 </div>

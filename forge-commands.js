@@ -3623,7 +3623,8 @@ function editItems(d, list) {
 
 /// `duplicate`'s copies: `copies` one id per picked item, in the order picked -- a curve on
 /// a picked sketch is not one: it is copied with its sketch -- then each copied sketch's
-/// curves (`copySketch`), sketch after sketch.
+/// curves (`copySketch`), sketch after sketch. A picked curve takes along its construction
+/// flag and the records of its sketch that lie wholly among the picked curves (`copyRecords`).
 function duplicateItems(d, op, picked, copies) {
     const sketches = new Set(picked.filter((n) => isSketch(d.item(n))));
     const own = picked.filter((n) => {
@@ -3632,6 +3633,7 @@ function duplicateItems(d, op, picked, copies) {
     });
     let tail = own.length;
     d.skipped = 0;
+    const curveCopies = new Map();   // sketch -> (source curve -> copy), for `copyRecords`
     own.forEach((n, k) => {
         const copy = copies[k];
         if (copy === undefined) return;
@@ -3652,15 +3654,43 @@ function duplicateItems(d, op, picked, copies) {
         if (cls === "curve" && d.node(headId(n)).kind !== "value.unresolved") {
             const c = readItem(d, n);
             const out = { id: copy, name };
-            for (const key of ["kind", "plane", "shape", "node"]) if (c[key] !== undefined) out[key] = clone(c[key]);
+            for (const key of ["kind", "plane", "shape", "node", "construction"]) if (c[key] !== undefined) out[key] = clone(c[key]);
             out.hidden = c.hidden;
             writeItem(d, copy, out, d.index(headId(n)) + 1);
+            if (typeof c.plane === "number") {
+                if (!curveCopies.has(c.plane)) curveCopies.set(c.plane, new Map());
+                curveCopies.get(c.plane).set(n, copy);
+            }
         } else if (cls === "sketch") {
             const count = curvesOnSketch(d, n).length;
             d.skipped += copySketch(d, op, n, copy, copies.slice(tail, tail + count)).skipped;
             tail += count;
         } else copyNodes(d, n, copy, name);
     });
+    for (const [s, map] of curveCopies) copyRecords(d, s, map);
+}
+
+/// The records of sketch `s` that lie wholly among the curves `map` copies (source curve ->
+/// copy), appended to it for the copies: each ref's curve remapped, a fresh record id, every
+/// other field kept (a dimension's `expr` too, so `=bore` drives the copy as it does the
+/// source). A record naming a curve not copied goes (a coincidence with another curve, a
+/// point on an axis), and so does `fix`: it pins the source where it stands, and the copy is
+/// made to be moved. The copies stand on their sources, so the records hold as written.
+function copyRecords(d, s, map) {
+    if (!d.item(s) || !isSketch(d.item(s))) return;
+    const sk = readItem(d, s);
+    if (!Array.isArray(sk.constraints)) return;
+    const moved = [];
+    let next = nextRecordId(sk);
+    for (const k of sk.constraints) {
+        const refs = isMap(k) && Array.isArray(k.refs) ? k.refs : [];
+        if (!refs.length || k.kind === "fix" || !refs.every((r) => map.has(get(r, "curve")))) continue;
+        moved.push({ ...clone(k), id: next++, refs: refs.map((r) => ({ ...clone(r), curve: map.get(r.curve) })) });
+    }
+    const copies = new Map([...map.values()].map((n) => [n, readItem(d, n)]));
+    const kept = pruneConstraints(moved, copies).kept;
+    if (!kept.length) return;
+    writeAny(d, s, { ...sk, constraints: [...sk.constraints, ...kept] });
 }
 
 /// The world axes of the origin frames: their x and y (`ORIGIN_NORMALS` their z).

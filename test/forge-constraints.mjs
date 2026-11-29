@@ -11,7 +11,7 @@ import { placeSpot } from "../forge-constraints.js";
 import { stackMarks } from "../forge-constraints.js";
 import { retryRefused, revertRetried, isConflictRefusal } from "../forge-constraints.js";
 import { mergedEnds, remapMerged, remapExploded } from "../forge-constraints.js";
-import { dimensionValue } from "../forge-constraints.js";
+import { dimensionValue, constraintRows, spotName } from "../forge-constraints.js";
 import { geometryOf } from "../forge-constraints.js";
 import { curveEntities, recordConstraint, sketchLists } from "../forge-constraints.js";
 import { Model, openDocument, UNITS } from "../forge-model.js";
@@ -1253,5 +1253,52 @@ const nearXY = ([x, y], t, what) => assert.ok(Math.abs(x - 10 * Math.cos(t)) < 1
     } finally {
         freeModel(w, m);
     }
+}
+// the constraint list's data: kinds, spots, values, expressions and the DOF state, read
+// from the kernel session
+{
+    const cs = [curve(2, "line", { x0: 0, y0: 0, x1: 10, y1: 0 }), curve(3, "circle", { cx: 10, cy: 0, r: 4 })];
+    cs[0].name = "Line 1"; cs[1].name = "Circle 1";
+    const base = [
+        { id: 1, kind: "horizontal", refs: [{ curve: 2, at: "start" }, { curve: 2, at: "end" }] },
+        { id: 2, kind: "fix", refs: [{ curve: 2, at: "start" }] },
+        { id: 3, kind: "length", refs: [{ curve: 2, at: "curve" }], value: 10, expr: "=len", driving: true },
+        { id: 4, kind: "coincident", refs: [{ curve: 2, at: "end" }, { curve: 3, at: "centre" }] },
+        { id: 5, kind: "radius", refs: [{ curve: 3, at: "curve" }], value: 1, driving: false },
+    ];
+    const listOf = (records) => {
+        const m = buildModel(w, sketch(records), cs);
+        try { return constraintRows(w, m, records, byId(cs)); } finally { freeModel(w, m); }
+    };
+    assert.equal(spotName(cs[0], "start"), "Line 1 start");
+    assert.equal(spotName(curve(5, "rect", {}), "corner:0"), "a rect corner 1");
+    // a driven radius: one freedom left, it shows what it measures
+    let l = listOf(base);
+    assert.deepEqual(l.rows.map((r) => r.kind), ["horizontal", "fix", "length", "coincident", "radius"]);
+    assert.deepEqual(l.rows[3].names, ["Line 1 end", "Circle 1 centre"]);
+    assert.deepEqual(l.rows[3].refs, [{ curve: 2, at: "end" }, { curve: 3, at: "centre" }]);
+    assert.deepEqual([l.rows[2].value, l.rows[2].driving, l.rows[2].expr], [10, true, "=len"]);
+    assert.deepEqual([l.rows[4].value, l.rows[4].driving, l.rows[4].expr], [4, false, undefined], "a driven dimension measures, and follows nothing");
+    assert.equal(l.rows[0].value, undefined);
+    assert.deepEqual([l.count, l.free, l.state], [5, 1, "under"]);
+    assert.ok(l.rows.every((r) => r.applied && r.state === "ok"));
+    // driving, it holds the last freedom
+    l = listOf(base.map((k) => (k.id === 5 ? { ...k, value: 4, driving: true } : k)));
+    assert.deepEqual([l.free, l.state, l.rows[4].driving, l.rows[4].value], [0, "full", true, 4]);
+    // a second length conflicts: refused, named, the sketch over-constrained
+    l = listOf([...base, { id: 6, kind: "length", refs: [{ curve: 2, at: "curve" }], value: 12 }]);
+    assert.deepEqual([l.state, l.conflicting, l.rows[5].applied, l.rows[5].state, l.rows[5].value], ["over", [6], false, "conflicting", 12]);
+    assert.match(l.rows[5].why, /over-constrained/);
+    // a second horizontal is held but redundant
+    l = listOf([...base, { id: 6, kind: "horizontal", refs: [{ curve: 2, at: "start" }, { curve: 2, at: "end" }] }]);
+    assert.deepEqual([l.state, l.redundant, l.rows[5].state], ["under", [6], "redundant"]);
+    // a record on a curve that is gone is not applied
+    l = listOf([...base, { id: 7, kind: "fix", refs: [{ curve: 9, at: "start" }] }]);
+    assert.deepEqual([l.notApplied, l.rows[5].state, l.rows[5].names, l.rows[5].why], [[7], "not applied", ["a curve that is gone"], "a spot it binds is gone"]);
+    // an angle reads in degrees
+    const lines = [curve(2, "line", { x0: 0, y0: 0, x1: 10, y1: 0 }), curve(3, "line", { x0: 0, y0: 0, x1: 0, y1: 10 })];
+    const ang = [{ id: 1, kind: "angle", refs: [{ curve: 2, at: "curve" }, { curve: 3, at: "curve" }], value: Math.PI / 2, driving: true }];
+    const m = buildModel(w, sketch(ang), lines);
+    try { assert.ok(Math.abs(constraintRows(w, m, ang, byId(lines)).rows[0].value - 90) < 1e-9); } finally { freeModel(w, m); }
 }
 console.log("forge-constraints.mjs: ok");

@@ -1085,6 +1085,79 @@ export function measure(w, model, docId) {
     return w.cadaclysm_blacksmith_sketch_measure(model.h, kid);
 }
 
+// ---- the constraint list ----
+
+// A spot in words: "Line 2" for a whole curve, "Line 2 start", "Rectangle 1 corner 1" (a
+// corner, side or vertex counted from 1).
+export function spotName(curve, at) {
+    const name = curveName(curve);
+    if (at === "curve") return name;
+    const m = /^(corner|side|vertex):(\d+)$/.exec(at);
+    return `${name} ${m ? `${m[1]} ${+m[2] + 1}` : at}`;
+}
+
+// What a sketch's constraint list shows, from built session `model` of the sketch's stored
+// records (`records`, document order: the sketch node's own) and its curves (`curvesById`).
+// Each applied row reads the kernel: its kind (`sketch_constraint_kind`), the entities it
+// holds (`sketch_constraint_refs`, named back as spots), and a dimension's value
+// (`sketch_constraint_value`; a driven one's what it measures now, `sketch_measure`) and
+// whether it drives. A record's expression is the document's (the session holds numbers).
+// A record the session did not apply keeps its stored kind and spots. `diagnosis` is
+// `diagnoseModel`'s (diagnosed here when not given).
+//   -> { rows: [{ id, kind, refs: [{ curve, at }], names: [text], applied,
+//                 value?, driving?, expr?,       // a dimension: an angle's value in degrees
+//                 state: "ok" | "redundant" | "conflicting" | "not applied", why? }],
+//        count, free, state: "under" | "full" | "over", conflicting: [id], redundant: [id],
+//        notApplied: [id] }
+// `state` is "over" wherever a row conflicts (a record refused as a conflict included).
+export function constraintRows(w, model, records, curvesById, diagnosis = diagnoseModel(w, model)) {
+    const conflicting = new Set(diagnosis.conflicting), redundant = new Set(diagnosis.redundant);
+    const refused = new Map(model.refused.filter((r) => r.id !== null).map((r) => [r.id, r]));
+    const stale = new Set(model.stale);
+    const rows = records.map((k) => {
+        const kid = model.kernelOf.get(k.id);
+        const row = { id: k.id, kind: k.kind, refs: (k.refs ?? []).map((r) => ({ curve: r.curve, at: r.at })), names: [], applied: kid !== undefined, state: "ok" };
+        if (kid !== undefined) {
+            row.kind = KINDS[w.cadaclysm_blacksmith_sketch_constraint_kind(model.h, kid)] ?? k.kind;
+            row.refs = Array.from(w.cadaclysm_blacksmith_sketch_constraint_refs(model.h, kid), (eid, i) => {
+                const r = k.refs?.[i];   // the record's own spot where it is this entity (a polyline's end is a vertex too)
+                if (r && model.entity.get(`${r.curve}:${r.at}`) === eid) return { curve: r.curve, at: r.at };
+                const o = model.owner.get(eid);
+                return o ? { curve: o.curve, at: o.at } : { curve: model.curveOf.get(eid) ?? null, at: "curve" };
+            });
+            if (DIMENSIONS.has(row.kind)) {
+                row.driving = w.cadaclysm_blacksmith_sketch_constraint_driving(model.h, kid);
+                const v = row.driving ? w.cadaclysm_blacksmith_sketch_constraint_value(model.h, kid) : w.cadaclysm_blacksmith_sketch_measure(model.h, kid);
+                row.value = row.kind === "angle" ? v * 180 / Math.PI : v;
+            }
+        } else if (DIMENSIONS.has(k.kind)) {
+            row.driving = k.driving !== false;
+            row.value = k.kind === "angle" ? (k.value ?? 0) * 180 / Math.PI : (k.value ?? 0);
+        }
+        if (DIMENSIONS.has(row.kind) && row.driving && typeof k.expr === "string") row.expr = k.expr;
+        row.names = row.refs.map((r) => {
+            const c = curvesById.get(r.curve);
+            return c ? spotName(c, r.at) : "a curve that is gone";
+        });
+        const r = refused.get(k.id);
+        if (r) {
+            row.state = !r.collapse && isConflictRefusal(r) ? "conflicting" : "not applied";
+            row.why = refusalOf(model, records, String(r.error).replace(/^constraint \d+: /, ""));
+        } else if (stale.has(k.id)) {
+            row.state = "not applied";
+            row.why = "a spot it binds is gone";
+        } else if (conflicting.has(k.id)) row.state = "conflicting";
+        else if (redundant.has(k.id)) row.state = "redundant";
+        return row;
+    });
+    const ids = (state) => rows.filter((r) => r.state === state).map((r) => r.id);
+    const conflicts = ids("conflicting");
+    return {
+        rows, count: rows.length, free: diagnosis.free,
+        state: conflicts.length ? "over" : diagnosis.state,
+        conflicting: conflicts, redundant: ids("redundant"), notApplied: ids("not applied"),
+    };
+}
 
 // ---- dimensions set from values ----
 
