@@ -86,6 +86,20 @@ expression the same way, from 3 to 64. The `params` command reaches them with th
 node's `features`. A count changed outside the forge, by another program on the
 saved file, is synced when the file loads.
 
+**A sketch's constraints are listed.** While a sketch or one of its curves is selected, the
+Constraints section under the dialog lists the sketch's constraints, one row each: the kind,
+with the glyph its mark has in the view (tangent, radius, coincident, horizontal, distance,
+fix, ...), and the curves and points it holds, by name. A dimension's row shows its value,
+with the expression that drives it (`arm = 40`); a driven one reads `(6) driven`. The summary
+at the top counts them and gives the solver's state: fully constrained, the degrees of
+freedom left, or over-constrained, naming the conflicting constraints; redundant ones and
+ones the sketch could not apply are counted and marked on their rows. The pointer over a row
+lights the constraint and its curves in the view; a click selects it, as a click on its mark
+does. A dimension's value is typed in place (a number or `=expression`, Enter sets it), and
+the row's ✕ deletes the constraint: each is one commit and one undo. The list reads the
+sketch's session: the kernel's `sketch_constraint_kind`, `_refs`, `_value` and `_driving`,
+and `sketch_diagnose` for the state. The section folds from its head.
+
 ## Parameters
 
 **parameters** in the top bar opens the Parameters panel: the document's named parameters,
@@ -375,7 +389,8 @@ npm test
 - `forge-model.mjs`, `forge-commands.mjs` and `forge-picks.mjs` test the node layout, each
   command's nodes and the picks. `golden.mjs` replays the recorded sequences in
   `test/fixtures/golden/` and checks every step's items and bodies.
-- `forge-constraints.mjs` tests the sketch solver layer on a real wasm sketch session.
+- `forge-constraints.mjs` tests the sketch solver layer on a real wasm sketch session, and
+  the constraint list's data (kinds, spots, values, expressions, the freedoms left).
 - `private-models.mjs` runs the sketch checks of `sketch-checks.mjs` (every sketch upgraded,
   evaluated and drawn as its plain curves; one large parameter change against ten small
   steps) over the documents in the folder `FORGE_PRIVATE_MODELS` names, and prints counts
@@ -416,6 +431,8 @@ snap check in box-fillet's Top view with real pointer events:
 - A rectangle corner dragged in 2 px steps lets go exactly on a third line's middle.
 
 The checks after it each have a `--no-...` flag (the list is at the top of `test/browser.mjs`).
+The constraint list check selects a constrained sketch and reads its list, then hovers, selects,
+types into and deletes rows with real pointer events, and checks the commits and undo.
 The references check Alt-clicks the plates of a standoff with real pointer events and follows
 them through a move, a rename, a parameter and a delete; `--shots <dir>` saves its
 screenshots. Chrome is found in the usual places. Pass
