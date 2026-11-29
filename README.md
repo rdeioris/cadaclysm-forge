@@ -62,7 +62,8 @@ count (and the second direction's count) takes a number or `=expression`, for ex
 `=holes`, and the copies follow every change of the parameter, in one commit and one undo.
 Reopen the pattern to change its counts, angle, spacings or centre. **Explode** returns plain
 curves and drops the pattern. Deleting a single copy is refused; deleting the group takes its
-copies, and deleting a source curve takes the pattern with it. A polygon's `sides` takes an
+copies, and deleting, trimming or merging a source curve, or the curve the centre is on, takes
+the pattern with it. A polygon's `sides` takes an
 expression the same way, from 3 to 64. The `params` command reaches them with the keys
 `count:<item>`, `count2:<item>` and `sides:<item>`; the saved file keeps them in the sketch
 node's `features`. A count changed outside the forge, by another program on the

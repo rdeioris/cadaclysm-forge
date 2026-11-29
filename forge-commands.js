@@ -217,8 +217,12 @@
 //   entity>#<index>`, `copySwitch`) and keeps its last solved shape in its meta; read back it
 //   is a curve of its source's kind with `pattern`, `index` and `source`. The node gets the
 //   pattern as a kernel feature (`features`). Without `live`, `sketch_pattern` is the one-shot
-//   (`sketchCopies`). A record on a copy (`{ curve: <copy>, at }`) is written naming the
-//   copy's place name.
+//   (`sketchCopies`). A record on a copy (`{ curve: <copy>, at }`) binds the copy's spot in
+//   the session (`addFeatures` puts each copy's spots under its item's keys) and is written
+//   naming the copy's session entity, `k<id>` (`featureLists`): the node's constraints see
+//   the file's entity ids, not the place names, which exist on the evaluated output only. A
+//   source of a live pattern reads the node as a constrained curve does (`switchOf`), and
+//   keeps the shape the session solves for it.
 // - `{ op: "sketch_pattern_edit", id, centre?, count?, angle? | d1?, count?, spacing1?, d2?,
 //   count2?, spacing2?, exprs?, copies? }`: live sketch pattern `id` changed (`editPattern`),
 //   the fields left out kept, `exprs` merged (a key null goes; a count given as a number takes
