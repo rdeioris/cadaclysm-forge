@@ -3595,8 +3595,18 @@ for (const b of document.querySelectorAll("[data-plane-mode]")) b.addEventListen
 // bodies. The tab follows the selection (`syncToolbar`) unless one was chosen by hand
 // since -- a click on a tab holds it until the next selection.
 let tab = "sketch";
+// The sketch being worked in, while the Sketch tab shows: a sketch, or a curve on one or on an
+// origin plane (which the browser lists as a sketch of its own), becoming the current item
+// enters it; selecting nothing (a click on empty space) stays in it; another
+// tab (a body selected included: its tab is Solid) or Esc with nothing armed leaves it. While
+// in a sketch a plain click selects only curves, never the body behind them (`selectAt`); the
+// tools that take a face or an edge, the snaps, Alt-click references and Measure still see
+// bodies, and the browser still selects them.
+let sketchingId = null;   // the sketch's id, or the origin plane's key ("top", "front", "right")
+const sketching = () => tab === "sketch" && sketchingId !== null && (sketchingId in PLANES || isSketch(byId(sketchingId)));
 function showTab(which) {
     tab = which;
+    if (which !== "sketch") sketchingId = null;
     tabSketchEl.setAttribute("aria-selected", String(which === "sketch"));
     tabSolidEl.setAttribute("aria-selected", String(which === "solid"));
     tabConstructEl.setAttribute("aria-selected", String(which === "construct"));
@@ -3799,6 +3809,7 @@ const sliderOfWeight = (w) => Math.log(w / 0.1) / Math.log(100);
 function syncToolbar() {
     renderProps();
     const c = current();
+    if (c) sketchingId = isSketch(c) ? c.id : isCurve(c) && (c.plane in PLANES || isSketch(byId(c.plane))) ? c.plane : null;
     // A sketch made on the Construct tab keeps it open while its plane is placed.
     if (c) showTab(isBody(c) || isPattern(c) ? "solid" : isSketch(c) && tab === "construct" ? "construct" : "sketch");
     const nurbs = c?.kind === "nurbs", points = pointed(c);
@@ -9748,13 +9759,15 @@ function bezierDistance(b, p, cam, size, limit) {
     return bestD;
 }
 // A click that selects: the curve under it first, else the body whose face is under
-// it (with ctrl, toggled); empty space clears the selection when `clear` says so.
+// it (with ctrl, toggled) -- unless in a sketch (`sketching`), where only curves are
+// picked; empty space clears the selection when `clear` says so.
 function selectAt(i, px, e, clear) {
     // Selected where it was clicked, the view stays: only the browser's and the
     // timeline's selections look at a curve's plane.
     const pick = (id) => { keepView = true; try { if (e.ctrlKey || e.metaKey) toggleSelected(id); else select(id); } finally { keepView = false; } };
     const hitCurve = pickCurve(i, px);
     if (hitCurve) { pick(hitCurve.id); return; }
+    if (sketching()) { if (!(e.ctrlKey || e.metaKey) && clear) setSelection([]); return; }
     pickThen(i, px, e, (hitBody) => {
         if (!hitBody) { if (!(e.ctrlKey || e.metaKey) && clear) setSelection([]); return; }
         pick(hitBody.body.id);
@@ -9953,7 +9966,7 @@ const endDrag = (e) => {
         // A click on the gizmo, not a drag: whatever body lies under it is selected
         // (the gizmo's own body stays selected when it is that body, or nothing is).
         const own = drag.curve;
-        drag.under.then((hit) => { if (hit && hit.body !== own) { keepView = true; try { select(hit.body.id); } finally { keepView = false; } } });
+        drag.under.then((hit) => { if (hit && hit.body !== own && !sketching()) { keepView = true; try { select(hit.body.id); } finally { keepView = false; } } });
     } else if (drag?.kind === "handle" && drag.handle.gizmo) endManipulator(drag.handle);
     else if (drag?.kind === "handle" && drag.curve && drag.held) {
         // On a sketch: one edit of every curve the drag moved, and the constraints a
@@ -10017,7 +10030,7 @@ const MOVE_CODES = new Set(["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Shi
 addEventListener("keydown", (e) => { entry(() => onKeydown(e)); overlayDirty(); });
 function onKeydown(e) {
     if (e.key === "Alt") e.preventDefault();   // held for an orbit; on its own it would take the browser's menu
-    if (e.key === "Escape") { if (measure) { setMeasure(false); return; } if (drawing) { cancelDrawing(); return; } if (sketchPick) { disarmSketchPick(true); return; } if (tool?.move?.picking || tool?.sketchMove?.picking) { const s = tool.move ?? tool.sketchMove; s.from = null; armMovePick(s, null); renderDialog(); return; } if (tool) { cancelTool(); return; } if (axisMode) setAxisMode(null); if (picking) setPicking(null); if (sweepMode) setSweepMode(null); if (shellMode) setShellMode(null); if (trimMode) setTrimMode(null); if (sketchTrim) { cancelPicks(); return; } if (filletMode) setFilletMode(null); if (annotateMode) setAnnotateMode(null); return; }
+    if (e.key === "Escape") { if (measure) { setMeasure(false); return; } if (drawing) { cancelDrawing(); return; } if (sketchPick) { disarmSketchPick(true); return; } if (tool?.move?.picking || tool?.sketchMove?.picking) { const s = tool.move ?? tool.sketchMove; s.from = null; armMovePick(s, null); renderDialog(); return; } if (tool) { cancelTool(); return; } if (sketching() && !axisMode && !picking && !sweepMode && !shellMode && !trimMode && !sketchTrim && !filletMode && !annotateMode) { setSelection([]); sketchingId = null; say("left the sketch: a click selects bodies again"); return; } if (axisMode) setAxisMode(null); if (picking) setPicking(null); if (sweepMode) setSweepMode(null); if (shellMode) setShellMode(null); if (trimMode) setTrimMode(null); if (sketchTrim) { cancelPicks(); return; } if (filletMode) setFilletMode(null); if (annotateMode) setAnnotateMode(null); return; }
     const inDialog = e.target instanceof HTMLElement && e.target.closest("#dialog");
     if (e.key === "Enter" && drawing && !inDialog) { e.preventDefault(); finishDrawing(); return; }
     if (e.key === "Enter" && tool?.airfoil?.bad) { e.preventDefault(); return; }

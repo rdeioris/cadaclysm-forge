@@ -2386,6 +2386,103 @@ async function checkLinks(cdp, base, { webgl2, out }) {
     }
 }
 
+// ---- a click in a sketch selects curves only -------------------------------------------
+// box-fillet in Top: a line drawn over the box is selected, so the page is in its sketch.
+// A click on empty sketch space over the box (plain, then Ctrl) leaves the selection as it
+// was; nothing selected but still in the sketch, the same click selects nothing. A click on
+// the line selects it. On the Solid tab the same click selects the box, and so it does after
+// Esc out of the sketch.
+async function checkSketchSelect(cdp, base, { webgl2 }) {
+    const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const frame = () => evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+    const origin = await evaluate(`(() => { const r = document.getElementById("overlay").getBoundingClientRect(); return [r.left, r.top]; })()`);
+    const local = async (p) => {
+        const q = await evaluate(`window.__forgeTest.screenOf(0, ${JSON.stringify(p)})`);
+        if (!q) throw new Error(`no pixel for ${JSON.stringify(p)} in Top`);
+        return q;
+    };
+    const page = (q) => [origin[0] + q[0], origin[1] + q[1]];
+    const mouse = (type, [x, y], modifiers = 0) => send("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left",
+        buttons: type === "mousePressed" ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1, modifiers, pointerType: "mouse" });
+    async function click(px, modifiers = 0) {
+        await mouse("mouseMoved", [px[0] - 6, px[1] - 6], modifiers);
+        await mouse("mouseMoved", px, modifiers);
+        await sleep(250);
+        await mouse("mousePressed", px, modifiers);
+        await mouse("mouseReleased", px, modifiers);
+        await sleep(400);
+        await evaluate("window.__forgeTest.settled()");
+    }
+    const key = async (k, code, vk) => {
+        await send("Input.dispatchKeyEvent", { type: "keyDown", key: k, code, windowsVirtualKeyCode: vk });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", key: k, code, windowsVirtualKeyCode: vk });
+        await frame();
+    };
+    const selection = () => evaluate("window.__forgeTest.selection()");
+    const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+    try {
+        await evaluate(`document.querySelector('#viewbar [data-view="0"]').click()`);
+        await frame(); await sleep(300);
+        await key("f", "KeyF", 70);
+        await frame(); await sleep(500); await frame();
+        await evaluate(`window.__forgeTest.snap({ on: false })`);
+        // Empty sketch space over the box, and the box under it.
+        const emptyAt = await local([4, 6, 10]);
+        const box = await evaluate(`window.__forgeTest.pick(0, ${emptyAt[0]}, ${emptyAt[1]})`);
+        if (!box) throw new Error("no body under the empty spot");
+        // A line across the box, drawn with the tool's button: selected when done.
+        await evaluate(`document.querySelector("#ribbon-sketch [data-kind=line]").click()`);
+        await frame(); await sleep(300); await frame();
+        await click(page(await local([-6, -4, 0])));
+        await click(page(await local([6, -4, 0])));
+        await key("Escape", "Escape", 27);   // the line tool put down, if it is still in hand
+        const line = (await evaluate("window.__forgeTest.items()")).filter((c) => c.kind === "line").pop();
+        if (!line) throw new Error("no line drawn");
+        await evaluate(`window.__forgeTest.select([${line.id}])`);
+        await frame();
+        if (!same(await selection(), [line.id])) throw new Error(`the line is not selected: ${JSON.stringify(await selection())}`);
+
+        // 1. Empty space over the box, plain and with Ctrl: the box stays unselected.
+        await click(page(emptyAt));
+        let s = await selection();
+        if (s.includes(box.body)) throw new Error(`a click on empty sketch space selected the box: ${JSON.stringify(s)}`);
+        await click(page(emptyAt), 2);
+        s = await selection();
+        if (s.includes(box.body)) throw new Error(`a Ctrl-click on empty sketch space selected the box: ${JSON.stringify(s)}`);
+        // 2. Nothing selected, still in the sketch: the same click selects nothing.
+        await evaluate("window.__forgeTest.select([])");
+        await click(page(emptyAt));
+        s = await selection();
+        if (s.length) throw new Error(`in the sketch with nothing selected, the click selected ${JSON.stringify(s)}`);
+        // 3. A click on the line selects it.
+        await click(page(await local([0, -4, 10])));
+        s = await selection();
+        if (!same(s, [line.id])) throw new Error(`a click on the line selected ${JSON.stringify(s)}, not the line`);
+        // 4. The Solid tab: the same click selects the box.
+        await evaluate(`document.getElementById("tab-solid").click()`);
+        await frame();
+        await click(page(emptyAt));
+        s = await selection();
+        if (!same(s, [box.body])) throw new Error(`on the Solid tab the click selected ${JSON.stringify(s)}, not the box`);
+        // 5. Back in the sketch (the line selected), Esc leaves it: the click selects the box.
+        await evaluate(`window.__forgeTest.select([${line.id}])`);
+        await frame();
+        if (await evaluate(`document.getElementById("tab-sketch").getAttribute("aria-selected")`) !== "true") throw new Error("the line selected does not show the Sketch tab");
+        await click(page(emptyAt));
+        if ((await selection()).includes(box.body)) throw new Error("back in the sketch, the click selected the box");
+        await key("Escape", "Escape", 27);
+        await click(page(emptyAt));
+        s = await selection();
+        if (!same(s, [box.body])) throw new Error(`after Esc the click selected ${JSON.stringify(s)}, not the box`);
+
+        await sleep(300);
+        if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
+        console.log("ok - sketch select: empty sketch space over a body selects no body (plain, Ctrl, nothing selected), a curve is selected, the Solid tab and Esc bring body clicks back");
+    } finally {
+        await close();
+    }
+}
+
 async function main() {
     if (!existsSync(join(root, "pkg", "cadaclysm_bg.wasm"))) throw new Error("no pkg/: run `npm run setup` first");
     const all = readdirSync(join(root, "examples")).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
@@ -2427,6 +2524,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - snap: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-sketch-select")) {
+            try {
+                await checkSketchSelect(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2") });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - sketch select: ${e.message}`);
             }
         }
         if (!failed && !flag("--no-sketch-tools")) {

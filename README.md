@@ -290,6 +290,8 @@ be a tap comes back as `view.tapped` with the press's sequence number, and the p
 runs the click where the press landed. A click on a body asks the View for a pick
 (`view.pick`). The worker maps the hit to the body and its B-rep face (`view.picked`).
 
+In a sketch a click selects only curves. "In a sketch" means the Sketch tab shows and a sketch, or a curve on a sketch or an origin plane, was the last thing selected (`sketching()`). A click that misses every curve clears the selection and stays in the sketch, so it never selects the solid behind. Bodies stay selectable from the browser. The Solid tab, selecting a body, or Esc with nothing armed leaves the sketch. Tools that take a face or an edge, the snaps, Alt-click references and Measure still see bodies.
+
 ### Snapping and Measure
 
 A sketch point snaps onto what is under the pointer. While a curve is drawn or any of its
