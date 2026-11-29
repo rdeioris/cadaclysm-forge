@@ -1929,9 +1929,21 @@ async function checkSketchCounts(cdp, base, { webgl2, out }) {
         const log = await evaluate("window.__forgeTest.history()");
         if (!/^forge: params\b/.test(log[0]?.message ?? "")) throw new Error(`the last commit is not a params command: ${JSON.stringify(log[0]?.message)}`);
 
+        // 5. The group selected (its dialog shows =holes), then a second circle patterned: the
+        // new pattern starts from the dialog's plain fields -- no expression, the default count.
+        const C2 = await evaluate("window.__forgeTest.nextId()");
+        await run({ op: "add", id: C2, kind: "circle", plane: S, shape: { cx: 0, cy: -30, r: 2 } });
+        await evaluate(`window.__forgeTest.select([${group.id}])`);
+        await sleep(100); await settled();
+        await evaluate(`window.__forgeTest.select([${C2}])`);
+        await press("sketch-pattern");
+        await press("dialog-ok");
+        const second = (await evaluate("window.__forgeTest.items()")).find((c) => c.kind === "sketch_pattern" && c.plane === S && c.id !== group.id);
+        if (!second || second.exprs !== undefined || second.count !== 6 || second.type !== "circular") throw new Error(`a new pattern after selecting the =holes one: ${JSON.stringify(second)}`);
+
         await sleep(300);
         if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
-        console.log("ok - sketch counts: =holes typed into Sketch › pattern's count draws 6 circles round the origin; holes 4 in the Parameters panel draws 4, one params commit");
+        console.log("ok - sketch counts: =holes typed into Sketch › pattern's count draws 6 circles round the origin; holes 4 in the Parameters panel draws 4, one params commit; a new pattern after selecting it starts plain (count 6, no expression)");
     } catch (e) {
         if (out) {
             mkdirSync(out, { recursive: true });

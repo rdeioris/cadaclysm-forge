@@ -7523,13 +7523,24 @@ function pressCopies(kind) {
     if (tool?.copies?.kind === kind) { commitTool(); return; }
     armSketchPick(kind);
 }
+// A new pattern starts from the dialog's plain fields, never from what a selected pattern's
+// dialog showed there (`showPattern`): each count, the angle and the spacings at the page's
+// defaults with no expression, the directions as the page loads them, and the type the last
+// new pattern took.
+const PATTERN_DIRS = [...document.querySelectorAll("[data-pattern-dir]")].map((b) => [b, b.getAttribute("aria-pressed")]);
+let copiesType = "circular";
+function plainCopiesFields() {
+    for (const el of [patternCountEl, patternAngleEl, patternCount1El, patternSpacing1El, patternCount2El, patternSpacing2El]) { el.removeAttribute("aria-invalid"); showValue(el, +el.defaultValue); }
+    for (const [b, pressed] of PATTERN_DIRS) b.setAttribute("aria-pressed", pressed);
+}
 // The session opened over the curves `ids` (and a mirror's `line`), its first run made.
 function newCopies(kind, ids, line = null) {
     return act(async () => {
         if (tool) commitTool();
         const at = headNow();
         const session = openTool(at, ids, kind === "pattern" ? "Pattern" : "Mirror", kind);
-        session.copies = { kind, sketch: byId(ids[0]).plane, ids: ids.slice(), line, type: patternRectangularEl.getAttribute("aria-pressed") === "true" ? "rectangular" : "circular", centre: null, picking: false, made: [] };
+        if (kind === "pattern") plainCopiesFields();
+        session.copies = { kind, sketch: byId(ids[0]).plane, ids: ids.slice(), line, type: copiesType, centre: null, picking: false, made: [] };
         await runCopies(session);
         renderDialog();
     });
@@ -7623,7 +7634,7 @@ function renderCopies(s) {
 for (const [el, type] of [[patternCircularEl, "circular"], [patternRectangularEl, "rectangular"]]) {
     el.addEventListener("click", () => {
         if (!tool?.copies || tool.copies.edit !== undefined || tool.copies.type === type) return;
-        tool.copies.type = type;
+        tool.copies.type = copiesType = type;
         renderDialog();
         rerunCopies();
     });
