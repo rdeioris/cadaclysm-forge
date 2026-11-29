@@ -9,6 +9,7 @@ import assert from "node:assert";
 import { loadWasm } from "./package.mjs";
 import { Model, UNITS } from "../forge-model.js";
 import { command, readItem, Draft } from "../forge-commands.js";
+import { buildModel, writeBack, freeModel } from "../forge-constraints.js";
 
 const wasm = await loadWasm();
 const K = "cadaclysm_blacksmith_";
@@ -262,6 +263,52 @@ for (const k of KINDS) {
         nearVolume(volume(t, "i3"), 20 * 30 * 3, "square volume");
         allOk(t);
         t.free();
+    }
+}
+
+// Round on a rectangle the records bind to a circle: a record on a side still names the side
+// corner to corner (a length, a midpoint, a tangent), so nothing moves -- not in the
+// document's solve, not in the page's -- counter-clockwise and clockwise.
+{
+    const R = (at) => ({ curve: 2, at }), C = (at) => ({ curve: 3, at });
+    const bounds = (t, id) => {
+        t.states();
+        const s = wasm[K + "document_result_solid"](t.doc, id);
+        try { const b = Array.from(wasm[K + "bounds64"](s, 0.01)); return [b[0], b[1], b[3], b[4]].map((v) => +v.toFixed(6)); } finally { wasm[K + "solid_free"](s); }
+    };
+    const pageMoves = (t) => {
+        const curves = [t.item(2), t.item(3)];
+        const m = buildModel(wasm, readItem(new Draft(t.model), 1, { raw: true }), curves, {});
+        try {
+            assert.deepStrictEqual(m.refused, [], "refused records");
+            return writeBack(wasm, m, new Map(curves.map((c) => [c.id, c]))).filter((x) => JSON.stringify(x.shape) !== JSON.stringify(curves.find((c) => c.id === x.id).shape));
+        } finally { freeModel(wasm, m); }
+    };
+    for (const [x0, x1] of [[0, 40], [40, 0]]) {
+        const cases = {
+            length: [{ cx: 10, cy: 10 }, [{ id: 1, kind: "length", refs: [R("side:0")], value: 40, driving: true }]],
+            midpoint: [{ cx: 20, cy: 0 }, [{ id: 1, kind: "midpoint", refs: [C("centre"), R("side:0")], driving: true }]],
+            mixed: [{ cx: x1 - 5 * Math.sign(x1 - x0), cy: 15 }, [
+                { id: 1, kind: "tangent", refs: [R("side:2"), C("curve")], driving: true },
+                { id: 2, kind: "tangent", refs: [R("side:1"), C("curve")], driving: true },
+                { id: 3, kind: "radius", refs: [C("curve")], value: 5, driving: true },
+                { id: 4, kind: "length", refs: [R("side:0")], value: 40, driving: true },
+                { id: 5, kind: "length", refs: [R("side:1")], value: 20, driving: true },
+                { id: 6, kind: "fix", refs: [R("corner:0")], driving: true }]],
+        };
+        for (const [name, [at, records]] of Object.entries(cases)) {
+            const t = withCurve({}, "rect", { x0, y0: 0, x1, y1: 20 });
+            t.run({ op: "add", id: 3, kind: "circle", plane: 1, shape: { cx: at.cx, cy: at.cy, r: 5 } });
+            t.run({ op: "set", id: 1, constraints: records });
+            t.run({ op: "sweep", id: 4, source: 2, kind: "solid", height: 1 });
+            t.run({ op: "sweep", id: 5, source: 3, kind: "solid", height: 1 });
+            const want = [[Math.min(x0, x1), 0, Math.max(x0, x1), 20], [at.cx - 5, at.cy - 5, at.cx + 5, at.cy + 5]];
+            t.run({ op: "round", ids: [2], radius: 2 });
+            allOk(t);
+            assert.deepStrictEqual([bounds(t, "i4"), bounds(t, "i5")], want, `${name} ${x0}->${x1}: the document's solve`);
+            assert.deepStrictEqual(pageMoves(t), [], `${name} ${x0}->${x1}: the page's solve`);
+            t.free();
+        }
     }
 }
 

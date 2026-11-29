@@ -169,7 +169,9 @@ export function curveEntities(w, c) {
             const xy = [[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y1], [s.x0, s.y1]];
             const k = xy.map(([x, y], i) => point(`corner:${i}`, x, y));
             const r = cornerRadius(c);
-            if (!r) k.forEach((_, i) => line(`side:${i}`, k[i], k[(i + 1) % 4]));
+            // its sides corner to corner: what a record on a side names, rounded or not (a
+            // rounded one's outline runs on the shorter lines between its arcs)
+            k.forEach((_, i) => line(`side:${i}`, k[i], k[(i + 1) % 4]));
             inner("horizontal", [k[0], k[1]]);
             inner("vertical", [k[1], k[2]]);
             inner("horizontal", [k[2], k[3]]);
@@ -186,7 +188,7 @@ export function curveEntities(w, c) {
                 centres[st.corner] = own(`round:${st.corner}:centre`, { point: st.centre });
             }
             const sides = {}, arcs = {}, chain = [];
-            for (const st of steps) sides[st.side] = line(`side:${st.side}`, outs[st.from], ins[st.corner]);
+            for (const st of steps) sides[st.side] = own(`round:${st.side}:side`, { line: [outs[st.from], ins[st.corner]] });
             for (const st of steps) arcs[st.corner] = own(`round:${st.corner}`, { arc: [centres[st.corner], ins[st.corner], outs[st.corner]] });
             // Linear, so no solve lands on a crossed corner: the end on the level side at a
             // signed level distance r from the corner, the end on the upright side at a signed
