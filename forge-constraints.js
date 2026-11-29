@@ -1066,7 +1066,7 @@ function addPolygonFeature(w, model, f) {
     const c = model.curvesById.get(f.curve);
     if (!c || c.kind !== "polygon") throw `#${f.curve} is not a polygon on the sketch`;
     const s = c.shape, t = (s.angle ?? 0) * (Math.PI / 180);
-    const list = Array.from(w.cadaclysm_blacksmith_sketch_add_polygon_expr(model.h, s.cx, s.cy, s.cx + s.r * Math.cos(t), s.cy + s.r * Math.sin(t), f.sides, null));
+    const list = Array.from(w.cadaclysm_blacksmith_sketch_add_polygon_at_expr(model.h, s.cx, s.cy, s.cx + s.r * Math.cos(t), s.cy + s.r * Math.sin(t), f.sides, null));
     const n = (list.length - 4) / 2;
     const spots = { centre: list[1], ring: list[2] };
     for (let i = 0; i < n; i++) {
