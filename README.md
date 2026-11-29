@@ -118,12 +118,16 @@ that names it; a delete is refused while anything uses it, with *replace with it
 The expressions are the document's own (`=...` in the node fields, `pi` among its words),
 so the file stays parametric for every reader. A sketch's driving dimension takes an
 expression the same way, in the dialog or over its label (`ƒx ⌀22`), and so does every
-number of a sketch curve: a line's ends, a rectangle's corners, a circle's centre and radius,
+number of a sketch curve: a line's ends, a rectangle's corners and corner radius, a circle's centre and radius,
 an arc's ends and middle, a polygon's centre, radius, sides and angle, an ellipse's centre
 and semi-axes, a polyline's and an open spline's points. The node holds the text where the
 number is (`"point": ["=top_z - plate_t", 0]`), the canvas draws it as a dimension from the
 sketch's origin marked ƒx, and Delete on that dimension, or a number typed over the field,
-makes it a number again. A held number that fights a dimension is refused, naming it. A
+makes it a number again. A held number that fights a dimension is refused, naming it.
+Fillet on one rectangle on a sketch rounds its corners and leaves it a rectangle: its fields
+keep their expressions, its `r` field (0 for square corners) takes one too, and the node holds
+an arc at each corner, tangent to both sides; a radius that leaves a side no length is refused.
+Off a sketch, and on other curves, fillet makes a polycurve. A
 sketch's dimensions
 live in the document: its node holds the sketch's points and constraints, and the document
 solves it. A parameter changed anywhere -- in the panel, or by another program on the saved

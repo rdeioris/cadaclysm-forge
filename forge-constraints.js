@@ -55,6 +55,55 @@ export function spotsOf(curve) {
     }
 }
 
+// ---- rounded rectangles ----
+//
+// A rectangle with a corner radius `shape.r` (> 0, a sketch's: the round command sets it, its
+// field takes an expression) is the sketch fillet's figure at each corner: the corner stays a
+// point, the sides end r from it where an arc round the corner starts and ends, tangent to
+// both. Its outline runs counter-clockwise (the kernel's arcs do): sides and arcs in turn.
+
+// Curve `c`'s corner radius: `shape.r` of a rectangle where it is > 0, else 0.
+export function cornerRadius(c) {
+    const r = c?.kind === "rect" ? Number(c.shape?.r) : 0;
+    return Number.isFinite(r) && r > 0 ? r : 0;
+}
+// Why rectangle shape `s` cannot have corner radius `r`, or "": each side longer than 2r.
+export function roundMisfit(s, r) {
+    const side = Math.min(Math.abs(s.x1 - s.x0), Math.abs(s.y1 - s.y0));
+    return r > 0 && !(2 * r < side) ? `a corner radius of ${r} needs sides longer than ${2 * r}` : "";
+}
+// Rectangle shape `s` rounded by `r`: its corners (spot order) and, in counter-clockwise order,
+// `{ corner, side, from, inAt, outAt, centre }` per step -- the side from corner `from`'s out
+// point to corner `corner`'s in point, then the arc round `corner` from its in to its out.
+export function roundedRect(s, r) {
+    const k = [[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y1], [s.x0, s.y1]];
+    const order = (s.x1 - s.x0) * (s.y1 - s.y0) > 0 ? [0, 1, 2, 3] : [0, 3, 2, 1];
+    const unit = (a, b) => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]); return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+    const at = order.map((i, t) => {
+        const p = k[order[(t + 3) % 4]], q = k[order[(t + 1) % 4]], o = k[i];
+        const ui = unit(o, p), uo = unit(o, q);
+        return { inAt: [o[0] + ui[0] * r, o[1] + ui[1] * r], outAt: [o[0] + uo[0] * r, o[1] + uo[1] * r], centre: [o[0] + (ui[0] + uo[0]) * r, o[1] + (ui[1] + uo[1]) * r] };
+    });
+    // side j joins corners j and j + 1
+    const sideOf = (a, b) => ((b - a + 4) % 4 === 1 ? a : b);
+    const steps = order.map((_, t) => {
+        const from = order[t], corner = order[(t + 1) % 4];
+        return { corner, from, side: sideOf(from, corner), ...at[(t + 1) % 4] };
+    });
+    return { corners: k, steps, outOf: Object.fromEntries(order.map((i, t) => [i, at[t].outAt])) };
+}
+// Rectangle shape `s` rounded by `r` as page pieces (`{ kind, shape }`), counter-clockwise.
+export function roundedRectPieces(s, r) {
+    const { steps, outOf } = roundedRect(s, r), out = [];
+    for (const st of steps) {
+        const a = outOf[st.from], m = [(st.inAt[0] + st.outAt[0]) / 2 - st.centre[0], (st.inAt[1] + st.outAt[1]) / 2 - st.centre[1]];
+        const l = Math.hypot(m[0], m[1]);
+        out.push({ kind: "line", shape: { x0: a[0], y0: a[1], x1: st.inAt[0], y1: st.inAt[1] } });
+        out.push({ kind: "arc", shape: { x0: st.inAt[0], y0: st.inAt[1], xm: st.centre[0] + m[0] * r / l, ym: st.centre[1] + m[1] * r / l, x1: st.outAt[0], y1: st.outAt[1] } });
+    }
+    return out;
+}
+
 // The circumcentre of three points, or null when they are in a line.
 function circumcentre([ax, ay], [bx, by], [cx, cy]) {
     const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
@@ -76,7 +125,8 @@ function clampedKnots(n, degree) {
 //                | { id, nurbs: [p, ...], degree, knots, weights? }],
 //     internal: [{ kind, refs: [id, ...] }],   // the curve's own constraints, refs in C order
 //     spots: { [at]: id },                     // every spot of spotsOf(c)
-//     reversed?: boolean }                     // an arc added clockwise
+//     reversed?: boolean,                      // an arc added clockwise
+//     chain?: [id, ...] }                      // a rounded rectangle's outline, in order
 // A polygon's ring says `construction: true`. Throws addCurve's message for a shape the
 // kernel cannot hold.
 export function curveEntities(w, c) {
@@ -89,7 +139,7 @@ export function curveEntities(w, c) {
     // an entity no record binds (no spot): a polygon's ring, a held ellipse's axis points and curve
     const extra = {};
     const own = (at, e) => { const id = key(at); entities.push({ id, ...e }); extra[at] = id; return id; };
-    let reversed;
+    let reversed, chainOut;
     switch (c.kind) {
         case "line": {
             const a = point("start", s.x0, s.y0), b = point("end", s.x1, s.y1);
@@ -118,11 +168,42 @@ export function curveEntities(w, c) {
         case "rect": {
             const xy = [[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y1], [s.x0, s.y1]];
             const k = xy.map(([x, y], i) => point(`corner:${i}`, x, y));
-            k.forEach((_, i) => line(`side:${i}`, k[i], k[(i + 1) % 4]));
+            const r = cornerRadius(c);
+            if (!r) k.forEach((_, i) => line(`side:${i}`, k[i], k[(i + 1) % 4]));
             inner("horizontal", [k[0], k[1]]);
             inner("vertical", [k[1], k[2]]);
             inner("horizontal", [k[2], k[3]]);
             inner("vertical", [k[3], k[0]]);
+            if (!r) break;
+            // rounded: an arc at each corner, the sides between them
+            const misfit = roundMisfit(s, r);
+            if (misfit) throw `rectangle ${c.id}: ${misfit}`;
+            const { steps } = roundedRect(s, r);
+            const ins = {}, outs = {}, centres = {};
+            for (const st of steps) {
+                ins[st.corner] = own(`round:${st.corner}:in`, { point: st.inAt });
+                outs[st.corner] = own(`round:${st.corner}:out`, { point: st.outAt });
+                centres[st.corner] = own(`round:${st.corner}:centre`, { point: st.centre });
+            }
+            const sides = {}, arcs = {}, chain = [];
+            for (const st of steps) sides[st.side] = line(`side:${st.side}`, outs[st.from], ins[st.corner]);
+            for (const st of steps) arcs[st.corner] = own(`round:${st.corner}`, { arc: [centres[st.corner], ins[st.corner], outs[st.corner]] });
+            // Linear, so no solve lands on a crossed corner: the end on the level side at a
+            // signed level distance r from the corner, the end on the upright side at a signed
+            // upright one, the centre plumb with the level end; the arc's own row (its ends as
+            // far from its centre) puts the centre's height (one root).
+            for (const st of steps) {
+                const o = xy[st.corner], level = Math.abs(st.inAt[1] - o[1]) < Math.abs(st.inAt[0] - o[0]);
+                const [h, v] = level ? [ins[st.corner], outs[st.corner]] : [outs[st.corner], ins[st.corner]];
+                const sx = Math.sign(st.centre[0] - o[0]), sy = Math.sign(st.centre[1] - o[1]);
+                inner("horizontal", [k[st.corner], h]);
+                inner("horizontal_distance", [k[st.corner], h], { value: sx * r, hold: "shape.r", negate: sx < 0 });
+                inner("vertical", [k[st.corner], v]);
+                inner("vertical_distance", [k[st.corner], v], { value: sy * r, hold: "shape.r", negate: sy < 0 });
+                inner("vertical", [h, centres[st.corner]]);
+                chain.push(sides[st.side], arcs[st.corner]);
+            }
+            chainOut = chain;
             break;
         }
         case "polyline": {
@@ -195,6 +276,7 @@ export function curveEntities(w, c) {
     const out = { entities, internal, spots };
     if (Object.keys(extra).length) out.extra = extra;
     if (reversed !== undefined) out.reversed = reversed;
+    if (chainOut) out.chain = chainOut;
     return out;
 }
 
@@ -290,7 +372,7 @@ export function heldSlots(c) {
     const xy = (k0, k1, spot) => ({ [`shape.${k0}`]: [spot, 0], [`shape.${k1}`]: [spot, 1] });
     switch (c.kind) {
         case "line": return { ...xy("x0", "y0", "start"), ...xy("x1", "y1", "end") };
-        case "rect": return { ...xy("x0", "y0", "corner:0"), ...xy("x1", "y1", "corner:2") };
+        case "rect": return { ...xy("x0", "y0", "corner:0"), ...xy("x1", "y1", "corner:2"), "shape.r": ["round", "round"] };
         case "circle": return { ...xy("cx", "cy", "centre"), "shape.r": ["curve", "r"] };
         case "arc": return { ...xy("x0", "y0", "start"), ...xy("xm", "ym", "mid"), ...xy("x1", "y1", "end") };
         case "polygon": return { ...xy("cx", "cy", "centre"), "shape.r": ["ring", "r"], "shape.angle": ["spoke", "ang"] };
@@ -301,10 +383,11 @@ export function heldSlots(c) {
     }
 }
 // A curve's own dimension `k` (`curveEntities`' internal, with a `value`) as the node writes
-// it: the expression of the field it holds (`k.hold`) where that field has one, else the number.
+// it: the expression of the field it holds (`k.hold`) where that field has one (`k.negate`: its
+// negative), else the number.
 const heldValue = (c, k) => {
     const t = k.hold === undefined ? undefined : c.exprs?.[k.hold];
-    if (typeof t === "string" && t.startsWith("=")) return t;
+    if (typeof t === "string" && t.startsWith("=")) return k.negate ? `=-(${t.slice(1)})` : t;
     return k.kind === "angle" ? k.value * 180 / Math.PI : k.value;
 };
 // Curve `c`'s held fields: `[{ key, spot, which, text }]`, each an `exprs` key `heldSlots`
@@ -359,7 +442,7 @@ function pinHeld(w, model, curves) {
         if (!model.parts.has(c.id)) continue;
         const bySpot = new Map();
         for (const x of heldFields(c)) {
-            if (x.which === "len" || x.which === "ang") continue;   // the curve's own dimension holds it
+            if (x.which === "len" || x.which === "ang" || x.which === "round") continue;   // the curve's own dimension holds it
             if (!bySpot.has(x.spot)) bySpot.set(x.spot, []);
             bySpot.get(x.spot).push(x);
         }
@@ -1227,6 +1310,7 @@ export function copyCurve(m, c, copyOf, n, { turned, mirror }) {
     const spots = {};
     let kind = c.kind, shape = c.shape;
     const spotOf = (at) => m.entity.get(`${c.id}:${at}`);
+    if (c.kind === "rect" && turned && cornerRadius(c)) throw `rectangle ${c.id}: a rounded rectangle cannot be turned or mirrored`;
     if (c.kind === "rect" && turned) {
         kind = "polyline";
         shape = { points: [[0, 0], [0, 0], [0, 0], [0, 0]], closed: true };

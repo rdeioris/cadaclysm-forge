@@ -205,4 +205,64 @@ for (const k of KINDS) {
     t.free();
 }
 
+// Round on a rectangle on a sketch: it stays a rectangle, its fields keep their expressions,
+// its corners the sketch fillet's (an arc tangent to both sides, the corner kept as a point),
+// the radius `shape.r` a field that takes an expression too. The extrusion's volume is the
+// rounded outline's: (w h - (4 - pi) r^2) * height.
+{
+    const volume = (t, id) => {
+        t.states();
+        const s = wasm[K + "document_result_solid"](t.doc, id);
+        try { return wasm[K + "mass_properties"](s, 1e-9)[6]; } finally { wasm[K + "solid_free"](s); }
+    };
+    const rounded = (w, h, r) => (w * h - (4 - Math.PI) * r * r) * 3;
+    const nearVolume = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6 * b, `${what}: ${a} vs ${b}`);
+    for (const [x0, x1] of [[0, 20], [20, 0]]) {   // counter-clockwise and clockwise corners
+        const t = withCurve({ h: 10 }, "rect", { x0, y0: 0, x1, y1: 10 });
+        t.run({ op: "set", id: 2, exprs: { "shape.y0": "=-h * 2", "shape.y1": "=h" } });
+        t.run({ op: "sweep", id: 3, source: 2, kind: "solid", height: 3 });
+        t.run({ op: "round", ids: [2], radius: 2 });
+        const c = t.item(2);
+        assert.strictEqual(c.kind, "rect");
+        assert.deepStrictEqual(c.exprs, { "shape.y0": "=-h * 2", "shape.y1": "=h" });
+        near(c.shape.r, 2, "r");
+        assert.strictEqual(t.node("i2").kind, "curve.from_sketch_chain");
+        assert.strictEqual(t.node("i2").entities.length, 8);
+        assert.deepStrictEqual(entity(t, "2:corner:0").point, [x0, "=-h * 2"]);
+        assert.ok(entity(t, "2:round:0").arc, JSON.stringify(t.node("i1").entities));
+        const radii = (t.node("i1").constraints ?? []).filter((k) => /_distance$/.test(k.kind)).map((k) => Math.abs(k.value));
+        assert.deepStrictEqual(radii, Array(8).fill(2));
+        allOk(t);
+        nearVolume(volume(t, "i3"), rounded(20, 30, 2), "volume");
+        // the radius as an expression, then a parameter change: one commit, one undo
+        t.run({ op: "set", id: 2, exprs: { "shape.r": "=h / 4" } });
+        near(t.item(2).shape.r, 2.5, "r = h / 4");
+        assert.deepStrictEqual(new Set((t.node("i1").constraints ?? []).filter((k) => /_distance$/.test(k.kind)).map((k) => k.value)), new Set(["=h / 4", "=-(h / 4)"]));
+        nearVolume(volume(t, "i3"), rounded(20, 30, 2.5), "volume at r = h / 4");
+        const before = JSON.stringify(t.nodes()), rev = t.revision();
+        t.run({ op: "params", set: { h: 6 } });
+        assert.strictEqual(t.revision(), rev + 1);
+        near(t.item(2).shape.r, 1.5, "r after the change");
+        near(t.item(2).shape.y0, -12, "y0 after the change");
+        allOk(t);
+        nearVolume(volume(t, "i3"), rounded(20, 18, 1.5), "volume after the change");
+        t.undo();
+        assert.strictEqual(JSON.stringify(t.nodes()), before, "one undo");
+        // a radius that does not fit is refused, typed or by a parameter
+        refused(t, { op: "round", ids: [2], radius: 10 }, /^round: Rectangle 1: a corner radius of 10 needs sides longer than 20$/);
+        refused(t, { op: "params", set: { h: 40 } }, /^Rectangle 1: a corner radius of 10 needs sides longer than 20$/);
+        refused(t, { op: "set", id: 2, exprs: { "shape.r": "=-h" } }, /a corner radius cannot be negative/);
+        // round again: the new radius, its expression gone
+        t.run({ op: "round", ids: [2], radius: 1 });
+        assert.deepStrictEqual(t.item(2).exprs, { "shape.y0": "=-h * 2", "shape.y1": "=h" });
+        nearVolume(volume(t, "i3"), rounded(20, 30, 1), "volume at r = 1");
+        // r 0: square corners again
+        t.run({ op: "set", id: 2, shape: { ...t.item(2).shape, r: 0 } });
+        assert.strictEqual(t.node("i2").entities.length, 4);
+        nearVolume(volume(t, "i3"), 20 * 30 * 3, "square volume");
+        allOk(t);
+        t.free();
+    }
+}
+
 console.log("forge-sketch-fields: ok");

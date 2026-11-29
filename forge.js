@@ -2335,7 +2335,8 @@ function newFillet(style = "round") {
         if (style === "round" && filletable(picked)) {
             const radius = radiusOf();
             if (radius === null) { say("the radius must be a positive number", true); return; }
-            const rounded = sketchFillet(picked, radius, true);
+            // a rectangle on a sketch stays one (its corner radius): the command checks the fit
+            const rounded = picked.length === 1 && picked[0].kind === "rect" && sketchOf(picked[0]) ? {} : sketchFillet(picked, radius, true);
             if (!rounded) return;
             const arc = picked.length === 2 ? nextId : null;
             // Two lines trimmed back to the arc: what held their corner ends together no
@@ -3904,7 +3905,10 @@ function fieldsOf(c) {
     const s = c.shape, n = (k) => ({ label: k, key: `shape.${k}`, get: () => s[k], set: (v) => { s[k] = v; } });
     const size = (k) => ({ label: k, key: `shape.${k}`, get: () => s[k], set: (v) => { s[k] = Math.max(0.5, v); } });
     if (c.kind === "polycurve") return [];
-    if (c.kind === "line" || c.kind === "rect") return [n("x0"), n("y0"), n("x1"), n("y1")];
+    if (c.kind === "line") return [n("x0"), n("y0"), n("x1"), n("y1")];
+    // a rectangle on a sketch: its corner radius too (0: square corners; the round command sets it)
+    if (c.kind === "rect") return [n("x0"), n("y0"), n("x1"), n("y1"),
+                                   ...(sketchOf(c) ? [{ label: "r", key: "shape.r", get: () => s.r ?? 0, set: (v) => { s.r = Math.max(0, v); } }] : [])];
     if (c.kind === "circle") return [n("cx"), n("cy"), size("r")];
     if (c.kind === "arc") return [n("x0"), n("y0"), n("xm"), n("ym"), n("x1"), n("y1")];
     if (c.kind === "ellipse") return [n("cx"), n("cy"), size("rx"), size("ry")];
@@ -6279,7 +6283,7 @@ function blockHeld(h, map, turn, scale) {
         let out = mappedShape(was.kind, was.shape, map, turn, scale);
         // A rectangle turned once stays the polyline it became for the rest of the drag
         // (turned back square, it would build the session again).
-        if (out.kind === "rect" && c.kind === "polyline") { const s = out.shape; out = { kind: "polyline", shape: { points: [[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y1], [s.x0, s.y1]], closed: true } }; }
+        if (out.kind === "rect" && (c.kind === "polyline" || c.kind === "polycurve")) out = turnedRect(out.shape, (p) => p);
         block.push({ c, wasKind: was.kind, out });
     }
     const mapped = new Map(block.map(({ c, out }) => [c.id, { ...c, kind: out.kind, shape: out.shape }]));
@@ -6354,6 +6358,14 @@ function spotPositions(c) {
     }
     return out;
 }
+// Rectangle shape `s` turned off the axes, its points through `map`: a closed polyline of its
+// corners, or where its corners are rounded a closed polycurve of its sides and arcs.
+function turnedRect(s, map) {
+    const r = sk.cornerRadius({ kind: "rect", shape: s });
+    if (!r || sk.roundMisfit(s, r)) return { kind: "polyline", shape: { points: [[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y1], [s.x0, s.y1]].map(map), closed: true } };
+    const pieces = sk.roundedRectPieces(s, r).map((piece) => mappedShape(piece.kind, piece.shape, map, 0, 1));
+    return { kind: "polycurve", shape: { pieces, closed: true, ends: [[0, 0], [0, 0]] } };
+}
 // A shape under the map `map` of its plane (a turn by `turn`, a scale by `scale`, a
 // slide): its points mapped; a circle's centre with its radius scaled; an ellipse's
 // centre, its semi-axes scaled (it stays with the axes -- it cannot turn); a polygon's
@@ -6368,13 +6380,14 @@ function mappedShape(kind, shape, map, turn, scale) {
     if (kind === "polygon") { [s.cx, s.cy] = map([s.cx, s.cy]); s.r = Math.max(0.5, s.r * scale); s.angle = Math.round((s.angle + turn * 180 / Math.PI) * 10) / 10; return { kind, shape: s }; }
     if (kind === "rect") {
         const corners = [[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y1], [s.x0, s.y1]].map(map);
-        if (Math.abs(Math.sin(turn)) < 1e-9) return { kind, shape: { x0: corners[0][0], y0: corners[0][1], x1: corners[2][0], y1: corners[2][1] } };
-        return { kind: "polyline", shape: { points: corners, closed: true } };
+        if (Math.abs(Math.sin(turn)) >= 1e-9) return turnedRect(s, map);
+        if (sk.cornerRadius({ kind, shape: s })) s.r *= scale;
+        return { kind, shape: { ...s, x0: corners[0][0], y0: corners[0][1], x1: corners[2][0], y1: corners[2][1] } };
     }
     if (kind === "polyline" || kind === "nurbs") { s.points = s.points.map(map); return { kind, shape: s }; }
     if (kind === "polycurve") {
         s.pieces = s.pieces.map((piece) => mappedShape(piece.kind, piece.shape, map, turn, scale));
-        s.ends = s.ends.map(map);
+        if (Array.isArray(s.ends)) s.ends = s.ends.map(map);
         return { kind, shape: s };
     }
     return { kind, shape: s };

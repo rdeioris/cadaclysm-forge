@@ -261,7 +261,7 @@ import { composeMove, turnOf } from "./forge-move.js";
 import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, dimensionValue, sketchLists, curveEntities, writeBack, refusalOf } from "./forge-constraints.js";
 import { copyCurve, patternArgs, featureCopies, patternCentre, eachCopy, stepLines } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
-import { heldFields, heldSlots, fieldLabel } from "./forge-constraints.js";
+import { heldFields, heldSlots, fieldLabel, cornerRadius, roundMisfit, roundedRectPieces } from "./forge-constraints.js";
 import { UNITS } from "./forge-model.js";
 import { partOps } from "./forge-links.js";
 
@@ -451,6 +451,9 @@ function piecesOfCurve(c) {
         return { pieces: p.map(pieceToNode), closed: get(shape, "closed") === true };
     }
     if (!isCurveKind(kind)) fail(`no curve kind \`${kind}\``);
+    // a rounded rectangle: its sides and corner arcs (forge-constraints.js's `roundedRect`)
+    const r = cornerRadius(c);
+    if (r && !roundMisfit(shape, r)) return { pieces: roundedRectPieces(shape, r).map(pieceToNode), closed: true };
     const piece = { kind: kind === "nurbs" ? "spline" : kind };
     for (const k of SHAPE_KEYS[kind]) if (get(shape, k) !== undefined) piece[k] = clone(shape[k]);
     return { pieces: [piece], closed: false };
@@ -919,7 +922,7 @@ function switchOf(d, n, c) {
     }
     const records = readItem(d, s, { raw: true }).constraints;
     const named = Array.isArray(records) && records.some((k) => isMap(k) && Array.isArray(k.refs) && k.refs.some((r) => get(r, "curve") === n));
-    if (!named && !isPatternSource(d, s, n) && !heldFields(c).length) return undefined;
+    if (!named && !isPatternSource(d, s, n) && !heldFields(c).length && !cornerRadius(c)) return undefined;
     let got;
     try {
         got = curveEntities(d.kernel, { ...c, id: n });
@@ -928,7 +931,7 @@ function switchOf(d, n, c) {
     }
     const sketch = headId(s);
     if (chain) {
-        const entities = got.entities.filter((e) => e.line && /:side:\d+$/.test(e.id)).map((e) => e.id);
+        const entities = got.chain ?? got.entities.filter((e) => e.line && /:side:\d+$/.test(e.id)).map((e) => e.id);
         return { sketch, kind: "curve.from_sketch_chain", entities, closed: c.kind !== "polyline" || c.shape.closed === true };
     }
     return got.reversed ? { sketch, kind: "curve.from_sketch", entity: `${n}:curve`, reversed: true } : { sketch, kind: "curve.from_sketch", entity: `${n}:curve` };
@@ -994,12 +997,15 @@ function followHeld(d, c, params = undefined) {
         if (g?.error !== undefined || typeof g?.value !== "number" || !Number.isFinite(g.value)) fail(`${what}: ${g?.error ?? "not a number"}`);
         if (h.which === "r" && !(g.value > 0)) fail(`${what} = ${g.value}: a radius must be positive`);
         if (h.which === "len" && !(g.value > 0)) fail(`${what} = ${g.value}: a semi-axis must be positive`);
+        if (h.which === "round" && !(g.value >= 0)) fail(`${what} = ${g.value}: a corner radius cannot be negative`);
         const path = h.key.split(".").slice(1), last = path.pop();
         const holder = path.reduce((v, p) => v?.[Array.isArray(v) ? Number(p) : p], shape);
         if (!holder) return;
         const at = Array.isArray(holder) ? Number(last) : last;
         if (holder[at] !== g.value) { holder[at] = g.value; changed = true; }
     });
+    const misfit = c.kind === "rect" ? roundMisfit(shape, cornerRadius({ kind: "rect", shape })) : "";
+    if (misfit) fail(`${nameText(c.name)}: ${misfit}`);
     if (changed) c.shape = shape;
     return changed;
 }
@@ -1102,7 +1108,7 @@ function copySwitch(d, c) {
     }
     const sketch = headId(s);
     if (chain) {
-        const entities = got.entities.filter((e) => e.line && /:side:\d+$/.test(e.id)).map((e) => `${e.id}#${k}`);
+        const entities = (got.chain ?? got.entities.filter((e) => e.line && /:side:\d+$/.test(e.id)).map((e) => e.id)).map((id) => `${id}#${k}`);
         return { sketch, kind: "curve.from_sketch_chain", entities, closed: c.kind !== "polyline" || c.shape.closed === true };
     }
     return got.reversed ? { sketch, kind: "curve.from_sketch", entity: `${src}:curve#${k}`, reversed: true } : { sketch, kind: "curve.from_sketch", entity: `${src}:curve#${k}` };
@@ -2898,6 +2904,9 @@ function checkSketches(d, before, next) {
         d.sketchLists ??= new Map();
         d.sketchesWritten.add(headId(s));
         d.sketchLists.set(s, { lists: is.lists, curves: is.curves, records: is.records });
+        // A rounded rectangle's corner points move with its radius: the node's positions at the
+        // new values, else the kernel's solve, started where they were, slides its free corners.
+        if (is.curves.some((x) => cornerRadius(x)) && !same(head.entities, is.lists.entities)) d.set(headId(s), { entities: is.lists.entities });
     }
 }
 
@@ -4435,6 +4444,19 @@ function build(model, cmd, env, broken) {
             const radius = num(get(cmd, "radius")) ?? NaN;
             const picked = ids.map((n) => (d.item(n) ? readItem(d, n) : undefined));
             if (picked.some((c) => c === undefined || classOf(c.kind) !== "curve")) fail("round: pick one curve or two");
+            // A rectangle on a sketch stays one, its corners rounded (`shape.r`): its fields keep
+            // their expressions, and the radius takes one too.
+            const one = picked.length === 1 ? picked[0] : undefined;
+            if (one?.kind === "rect" && typeof one.plane === "number" && isSketch(d.item(one.plane))) {
+                if (!(radius > 0)) fail("round: the radius must be positive");
+                const misfit = roundMisfit(one.shape, radius);
+                if (misfit) fail(`round: ${nameText(one.name)}: ${misfit}`);
+                const c = { ...one, shape: { ...one.shape, r: radius } };
+                c.exprs = mergeExprs(one.exprs, { "shape.r": null });
+                if (c.exprs === undefined) delete c.exprs;
+                writeItem(d, ids[0], c);
+                break;
+            }
             const done = sketchFillet(d.kernel, picked, radius);
             if (done.two) {
                 const [ia, ib] = ids;
@@ -4980,7 +5002,7 @@ function writeSketchNodes(d) {
         const live = liveFeatures(d, s, params);
         let moved = new Map();
         const onSketch = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c));
-        if (records.length || live.features.length || onSketch.some((c) => heldFields(c).length)) {
+        if (records.length || live.features.length || onSketch.some((c) => heldFields(c).length || cornerRadius(c))) {
             const curves = sidedCurves(heldCurves(d, onSketch, params), live.features);
             heldRefusal(d, s, { ...sketch, constraints: records }, curves, live.features);
             let m;
