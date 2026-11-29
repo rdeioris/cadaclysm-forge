@@ -886,9 +886,11 @@ const isSwitched = (nd) => isMap(nd) && SWITCHED_KINDS.includes(nd.kind);
 /// Whether curve item `n` (fields `c`) reads its sketch's solved node, and how: it lies on a
 /// sketch; its kind is a line, an arc, a circle, an open NURBS (one entity: `curve.from_sketch`)
 /// or a rectangle, a polygon, a polyline (their sides: `curve.from_sketch_chain`); a record of
-/// the sketch names it, applied or red; and the sketch's session holds it (`curveEntities`
-/// describes it, as `buildModel` adds it). `{ sketch, kind, entity, reversed }` or `{ sketch,
-/// kind, entities, closed }`; undefined where it stays a plain `curve.*`.
+/// the sketch names it, applied or red, or it is a source of a live pattern on the sketch (a
+/// record on a copy moves the source in the node: `isPatternSource`); and the sketch's
+/// session holds it (`curveEntities` describes it, as `buildModel` adds it). `{ sketch, kind,
+/// entity, reversed }` or `{ sketch, kind, entities, closed }`; undefined where it stays a
+/// plain `curve.*`.
 function switchOf(d, n, c) {
     const s = typeof c.plane === "number" && isSketch(d.item(c.plane)) ? c.plane : undefined;
     if (s === undefined || !isMap(c.shape)) return undefined;
@@ -902,7 +904,8 @@ function switchOf(d, n, c) {
         return { sketch: headId(s), kind: "curve.from_sketch_chain", entities: Array.from({ length: sides }, (_, k) => `${n}:ring#side${k}`), closed: true };
     }
     const records = readItem(d, s, { raw: true }).constraints;
-    if (!Array.isArray(records) || !records.some((k) => isMap(k) && Array.isArray(k.refs) && k.refs.some((r) => get(r, "curve") === n))) return undefined;
+    const named = Array.isArray(records) && records.some((k) => isMap(k) && Array.isArray(k.refs) && k.refs.some((r) => get(r, "curve") === n));
+    if (!named && !isPatternSource(d, s, n)) return undefined;
     let got;
     try {
         got = curveEntities(d.kernel, { ...c, id: n });
@@ -915,6 +918,18 @@ function switchOf(d, n, c) {
         return { sketch, kind: "curve.from_sketch_chain", entities, closed: c.kind !== "polyline" || c.shape.closed === true };
     }
     return got.reversed ? { sketch, kind: "curve.from_sketch", entity: `${n}:curve`, reversed: true } : { sketch, kind: "curve.from_sketch", entity: `${n}:curve` };
+}
+
+/// Whether curve `n` is among the `sources` of a live pattern on sketch `s` (a `sketch_pattern`
+/// group with its `value` head, as `liveFeatures` reads them).
+function isPatternSource(d, s, n) {
+    for (const id of d.order) {
+        const g = ownerOf(id);
+        if (g === undefined || id !== headId(g) || !isSketchPattern(d.item(g)) || d.node(id)?.kind !== "value") continue;
+        const f = readItem(d, g, { raw: true });
+        if (f.plane === s && idsOf(f.sources).includes(n)) return true;
+    }
+    return false;
 }
 
 /// Whether curve fields `c` are a polygon whose `sides` follows an expression (`exprs.sides`):
@@ -4728,6 +4743,7 @@ function writeSketchNodes(d) {
             .map((k) => (Object.hasOwn(k, "expr") && !known(k.expr) ? (({ expr: _, ...rest }) => rest)(k) : k));
         let want = { entities: undefined, constraints: undefined, features: undefined };
         const live = liveFeatures(d, s, params);
+        let moved = new Map();
         if (records.length || live.features.length) {
             const curves = sidedCurves(curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c)), live.features);
             let m;
@@ -4743,6 +4759,9 @@ function writeSketchNodes(d) {
                 if (lists.entities.length || lists.constraints.length) want = { entities: lists.entities, constraints: lists.constraints, features: lists.features };
                 d.liveCopies ??= new Map();
                 for (const g of live.groups) d.liveCopies.set(g, featureCopies(d.kernel, m, g));
+                // a live feature can move curves the page's session did not (a record on a
+                // copy moves its source): their items keep the session's solved shapes
+                if (live.features.length) moved = new Map(writeBack(d.kernel, m, new Map(curves.map((c) => [c.id, c]))).map((x) => [x.id, x.shape]));
             } finally {
                 freeModel(d.kernel, m);
             }
@@ -4753,10 +4772,15 @@ function writeSketchNodes(d) {
         if (want.entities !== undefined) d.sketchesWritten.add(headId(s));
         else d.sketchesWritten.delete(headId(s));
         for (const g of live.groups) syncCopies(d, g, readItem(d, g, { raw: true }));
-        // its curves whose switch (`switchOf`) is not their head's: written again
+        // its curves whose switch (`switchOf`) is not their head's, or that its live features
+        // moved (at their solved shapes): written again
         for (const c of curvesOnSketch(d, s, true)) {
             const h = d.node(headId(c.id));
             if (!isCurveKind(c.kind) || isCopyFields(c) || !h || h.kind === "value.unresolved") continue;
+            if (moved.has(c.id) && !isLivePolygon(c)) {
+                writeItem(d, c.id, { ...c, shape: { ...c.shape, ...moved.get(c.id) } });
+                continue;
+            }
             const sw = switchOf(d, c.id, c);
             // a live polygon's sides named again where its count moved
             if (isSwitched(h) !== (sw !== undefined) || (isLivePolygon(c) && sw && !same(h.entities, sw.entities))) writeItem(d, c.id, c);

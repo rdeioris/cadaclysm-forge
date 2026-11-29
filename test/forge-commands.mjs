@@ -3456,6 +3456,44 @@ const COPIES = [4, 5, 6, 7, 8, 9, 10];
     t.free();
 }
 
+// 5. A record on a copy that moves the source, no record holding the source: line #9's start
+//    fixed at (0, 20) and coincident with copy 1's centre (#4), the node moves the source to
+//    (20, 0). The source's evaluated circle and its read-back shape are where the node put
+//    it, and each copy sits a quarter turn on from the last, round it. 6. A driving radius on
+//    a copy (#5), `=rr`, sizes the source and every copy, and still does when another client
+//    sets rr: the source reads the node.
+{
+    const t = fresh();
+    t.run({ op: "params", set: { rr: 4 } });
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
+    t.run({ op: "add", id: 9, kind: "line", plane: 1, shape: { x0: 0, y0: 20, x1: 5, y1: 30 } });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 4, angle: 360, copies: [4, 5, 6] });
+    const records = [
+        { id: 1, kind: "fix", refs: [{ curve: 9, at: "start" }] },
+        { id: 2, kind: "coincident", refs: [{ curve: 9, at: "start" }, { curve: 4, at: "centre" }] },
+    ];
+    const agree = (r) => {
+        assert.deepStrictEqual(notOk(t), []);
+        const src = circleOf(t, "i2");
+        assert.ok(near(src.cx, 20, 1e-6) && near(src.cy, 0, 1e-6) && near(src.r, r, 1e-6), `source ${JSON.stringify(src)}`);
+        const s = t.item(2).shape;
+        assert.ok(near(s.cx, src.cx, 1e-6) && near(s.cy, src.cy, 1e-6) && near(s.r, src.r, 1e-6), `source item ${JSON.stringify(s)}`);
+        for (const m of [4, 5, 6]) {
+            const k = t.item(m).index, a = Math.PI / 2 * k, got = circleOf(t, `i${m}`);
+            const want = [src.cx * Math.cos(a) - src.cy * Math.sin(a), src.cx * Math.sin(a) + src.cy * Math.cos(a)];
+            assert.ok(near(got.cx, want[0], 1e-6) && near(got.cy, want[1], 1e-6) && near(got.r, r, 1e-6), `#${m} (index ${k}): ${JSON.stringify(got)}`);
+        }
+    };
+    t.run({ op: "edit", items: [{ id: 1, constraints: records }] });
+    agree(3);
+    t.run({ op: "edit", items: [{ id: 1, constraints: [...records, { id: 3, kind: "radius", refs: [{ curve: 5, at: "curve" }], value: 4, expr: "=rr", driving: true }] }] });
+    agree(4);
+    t.raw({ op: "param", name: "rr", value: 5 });
+    agree(5);
+    t.free();
+}
+
 // ---- polygon sides as an expression ----
 // A polygon whose `sides` follows an expression is a live polygon of the sketch node: its
 // outline reads the node's sides by place name ("<ring>#side<k>"), its `sides` the evaluated
