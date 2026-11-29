@@ -3375,6 +3375,29 @@ function takeOut(d, ns) {
     return { at, ids };
 }
 
+/// Each live sketch pattern with a source among items `doomed`, or its centre on one (its
+/// session cannot be built without them), added to `doomed` with its copies. `doomed`.
+function patternsWith(d, doomed) {
+    const items = d.model.items().filter((it) => it.of === undefined);
+    for (const it of items) {
+        if (!isSketchPattern(it) || doomed.includes(it.id)) continue;
+        const g = readItem(d, it.id, { raw: true });
+        if (idsOf(g.sources).some((m) => doomed.includes(m)) || doomed.includes(idOf(get(g.centre, "curve")))) doomed.push(it.id);
+    }
+    for (const it of items) {
+        if (!isPatternCopy(it) || doomed.includes(it.id)) continue;
+        if (doomed.includes(readItem(d, it.id, { raw: true }).pattern)) doomed.push(it.id);
+    }
+    return doomed;
+}
+
+/// The live sketch patterns curves `taken` took along (`patternsWith`: a merge or a trim of a
+/// source or of the curve a centre is on), and their copies, taken out too; their node ids.
+function patternsOut(d, taken) {
+    const more = patternsWith(d, taken.slice()).filter((n) => !taken.includes(n));
+    return more.length ? takeOut(d, more).ids : [];
+}
+
 // ---------------------------------------------------------------------------------
 // The commands.
 
@@ -4187,14 +4210,10 @@ function build(model, cmd, env, broken) {
                     if (readItem(d, it.id).plane === n) doomed.push(it.id);
                 }
             }
-            // A sketch pattern goes with any of its sources and takes its copies along; a
-            // copy goes only with its pattern.
-            const patterns = model.items().filter((it) => it.of === undefined && isSketchPattern(it));
-            for (const it of patterns) {
-                if (!doomed.includes(it.id) && idsOf(readItem(d, it.id, { raw: true }).sources).some((m) => doomed.includes(m))) doomed.push(it.id);
-            }
+            // A sketch pattern goes with any of its sources or the curve its centre is on, and
+            // takes its copies along; a copy goes only with its pattern.
+            patternsWith(d, doomed);
             const copies = model.items().filter((it) => it.of === undefined && isPatternCopy(it)).map((it) => readItem(d, it.id, { raw: true }));
-            for (const c of copies) if (!doomed.includes(c.id) && doomed.includes(c.pattern)) doomed.push(c.id);
             for (const c of copies) {
                 if (doomed.includes(c.id) && d.item(c.pattern) && !doomed.includes(c.pattern)) fail(`${nameText(c.name)}: a pattern's copy goes with its pattern — change the count or explode it`);
             }
@@ -4262,7 +4281,7 @@ function build(model, cmd, env, broken) {
             rewriteLoops(d, taken, (l) => loopsMerged(l, taken, n));
             const { at, ids } = takeOut(d, taken);
             writeItem(d, n, c, at);
-            orphanReaders(d, ids);
+            orphanReaders(d, [...ids, ...patternsOut(d, taken)]);
             break;
         }
         // The sketch trim ("trim" is the sheet's) and a polycurve taken into its pieces.
@@ -4295,7 +4314,7 @@ function build(model, cmd, env, broken) {
                 newCurve(d, ids[k], it, c.plane, pos);
                 pos = d.index(headId(ids[k])) + 1;
             });
-            orphanReaders(d, gone);
+            orphanReaders(d, [...gone, ...patternsOut(d, [n])]);
             break;
         }
         case "set": {

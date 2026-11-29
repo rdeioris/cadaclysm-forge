@@ -3494,6 +3494,29 @@ const COPIES = [4, 5, 6, 7, 8, 9, 10];
     t.free();
 }
 
+// 7. The curve a circular pattern's centre is on goes, and the pattern and its copies go with
+//    it, as with a source: by a delete, a trim (`snip`) or a merge. The source stays, and
+//    every node evaluates.
+for (const how of ["delete", "snip", "merge"]) {
+    const t = fresh();
+    t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
+    t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
+    t.run({ op: "add", id: 9, kind: "line", plane: 1, shape: { x0: 1, y0: 1, x1: 2, y1: 5 } });
+    t.run({ op: "add", id: 10, kind: "line", plane: 1, shape: { x0: 2, y0: 5, x1: 4, y1: 7 } });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: { curve: 9, at: "start" }, count: 4, angle: 360, copies: [4, 5, 6] });
+    assert.deepStrictEqual(notOk(t), []);
+    if (how === "delete") t.run({ op: "delete", ids: [9] });
+    else if (how === "snip") t.run({ op: "snip", id: 9, ids: [20], items: [{ kind: "line", shape: { x0: 1, y0: 1, x1: 1.5, y1: 3 } }] });
+    else t.run({ op: "merge", id: 20, ids: [9, 10], plane: 1, pieces: [{ kind: "line", shape: { x0: 1, y0: 1, x1: 2, y1: 5 } }, { kind: "line", shape: { x0: 2, y0: 5, x1: 4, y1: 7 } }], closed: false, ends: [[1, 1], [4, 7]] });
+    for (const m of [3, 4, 5, 6, 9]) assert.strictEqual(t.model.item(m), undefined, `${how}: #${m} is gone`);
+    assert.strictEqual(t.model.item(2)?.kind, "circle", `${how}: the source stays`);
+    assert.strictEqual(t.node("i1").features, undefined, `${how}: the node has no features`);
+    assert.deepStrictEqual(notOk(t), [], how);
+    const src = circleOf(t, "i2");
+    assert.ok(near(src.cx, 10, 1e-6) && near(src.cy, 0, 1e-6) && near(src.r, 3, 1e-6), `${how}: source ${JSON.stringify(src)}`);
+    t.free();
+}
+
 // ---- polygon sides as an expression ----
 // A polygon whose `sides` follows an expression is a live polygon of the sketch node: its
 // outline reads the node's sides by place name ("<ring>#side<k>"), its `sides` the evaluated

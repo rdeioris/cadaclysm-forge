@@ -2954,9 +2954,10 @@ function deleteCurve() {
     // A sketch takes what is on it along.
     const doomed = new Set(selection);
     for (const c of curves) if (isSketch(c) && doomed.has(c.id)) for (const k of curves) if (k.plane === c.id) doomed.add(k.id);
-    // A live pattern goes with a source, and takes its copies (the command's cascade): the
-    // records on them are pruned with the rest. A copy alone the command refuses, saying why.
-    for (const g of curves) if (isSketchPattern(g) && (doomed.has(g.id) || g.sources?.some((id) => doomed.has(id)))) {
+    // A live pattern goes with a source or the curve its centre is on, and takes its copies
+    // (the command's cascade): the records on them are pruned with the rest. A copy alone the
+    // command refuses, saying why.
+    for (const g of curves) if (isSketchPattern(g) && (doomed.has(g.id) || g.sources?.some((id) => doomed.has(id)) || doomed.has(g.centre?.curve))) {
         doomed.add(g.id);
         for (const k of curves) if (isCopy(k) && k.pattern === g.id) doomed.add(k.id);
     }
