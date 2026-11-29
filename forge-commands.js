@@ -261,6 +261,7 @@ import { composeMove, turnOf } from "./forge-move.js";
 import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, dimensionValue, sketchLists, curveEntities, writeBack, refusalOf } from "./forge-constraints.js";
 import { copyCurve, patternArgs, featureCopies, patternCentre, eachCopy, stepLines } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
+import { heldFields, heldSlots, fieldLabel } from "./forge-constraints.js";
 import { UNITS } from "./forge-model.js";
 import { partOps } from "./forge-links.js";
 
@@ -906,7 +907,9 @@ function switchOf(d, n, c) {
     const s = typeof c.plane === "number" && isSketch(d.item(c.plane)) ? c.plane : undefined;
     if (s === undefined || !isMap(c.shape)) return undefined;
     const chain = ["rect", "polygon", "polyline"].includes(c.kind);
-    if (!chain && !["line", "arc", "circle", "nurbs"].includes(c.kind)) return undefined;
+    if (!chain && !["line", "arc", "circle", "nurbs", "ellipse"].includes(c.kind)) return undefined;
+    // an ellipse is the kernel's only where a field holds an expression (`curveEntities`)
+    if (c.kind === "ellipse" && !heldFields(c).length) return undefined;
     if (c.kind === "nurbs" && c.shape.closed) return undefined;
     // a polygon whose sides follow an expression is the node's own polygon (Correction 2): its
     // sides by place name, `<ring>#side<k>`, as many as its evaluated count (`followSides`)
@@ -916,7 +919,7 @@ function switchOf(d, n, c) {
     }
     const records = readItem(d, s, { raw: true }).constraints;
     const named = Array.isArray(records) && records.some((k) => isMap(k) && Array.isArray(k.refs) && k.refs.some((r) => get(r, "curve") === n));
-    if (!named && !isPatternSource(d, s, n)) return undefined;
+    if (!named && !isPatternSource(d, s, n) && !heldFields(c).length) return undefined;
     let got;
     try {
         got = curveEntities(d.kernel, { ...c, id: n });
@@ -968,6 +971,103 @@ function followSides(d, c, params = undefined) {
     if (c.shape.sides === got.value) return false;
     c.shape = { ...c.shape, sides: got.value };
     return true;
+}
+
+/// Curve fields `c` with each held field (`heldFields`: a field typed as an expression) at its
+/// expression's value at `params` (the draft's when not given), so the page's session holds
+/// it where the node's kernel does. Refused "<name> <field>: <error>" where one does not
+/// evaluate, or gives a radius that is not positive. Whether it changed.
+function followHeld(d, c, params = undefined) {
+    const held = heldFields(c);
+    if (!held.length) return false;
+    let got;
+    try {
+        const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
+        got = evalAll(d.kernel, d.doc, held.map((h) => h.text), overridesFor(now, params ?? d.params()));
+    } catch (e) {
+        got = held.map(() => ({ error: messageOf(e) }));
+    }
+    const shape = clone(c.shape);
+    let changed = false;
+    held.forEach((h, i) => {
+        const g = got[i], what = `${nameText(c.name)} ${fieldLabel(h.key)}`;
+        if (g?.error !== undefined || typeof g?.value !== "number" || !Number.isFinite(g.value)) fail(`${what}: ${g?.error ?? "not a number"}`);
+        if (h.which === "r" && !(g.value > 0)) fail(`${what} = ${g.value}: a radius must be positive`);
+        if (h.which === "len" && !(g.value > 0)) fail(`${what} = ${g.value}: a semi-axis must be positive`);
+        const path = h.key.split(".").slice(1), last = path.pop();
+        const holder = path.reduce((v, p) => v?.[Array.isArray(v) ? Number(p) : p], shape);
+        if (!holder) return;
+        const at = Array.isArray(holder) ? Number(last) : last;
+        if (holder[at] !== g.value) { holder[at] = g.value; changed = true; }
+    });
+    if (changed) c.shape = shape;
+    return changed;
+}
+
+/// Curve `c`'s `exprs` keys checked where they are written (`set`, a `params` row): each one
+/// holding a text must be a field that takes one (`heldSlots`), else refused "<op>: <name>
+/// <field> takes a number" -- a closed spline's and a polycurve's say why.
+function checkHeldKeys(op, c, exprs) {
+    const slots = heldSlots(c);
+    for (const [key, text] of Object.entries(exprs ?? {})) {
+        // a polygon whose sides follow a parameter is the kernel's polygon: its angle a number
+        if (typeof text === "string" && key === "shape.angle" && (isLivePolygon(c) || isText(exprs.sides))) fail(`${op}: ${nameText(c.name)} angle takes a number while its sides follow a parameter`);
+        if (isText(text) && key === "sides" && isText(get(c.exprs, "shape.angle")) && exprs["shape.angle"] !== null) fail(`${op}: ${nameText(c.name)} sides take a number while its angle follows a parameter`);
+        if (typeof text !== "string" || key === "sides" || Object.hasOwn(slots, key)) continue;
+        if (!key.startsWith("shape.")) continue;
+        const why = c.kind === "nurbs" && c.shape?.closed ? ": a closed spline cannot follow a parameter"
+            : c.kind === "polycurve" ? ": a polycurve cannot follow a parameter" : "";
+        fail(`${op}: ${nameText(c.name)} ${fieldLabel(key)} takes a number${why}`);
+    }
+}
+
+/// A command that changes which fields of sketch `s`'s curves are held (`heldFields`; the model's
+/// heads as they were against `curves`, the draft's at their values) is refused where the new
+/// holds fight the sketch: a hold the session refuses ("Circle 1 cx: <the kernel's words>"),
+/// or a record the session applied before and refuses now ("Circle 1 r: over-constrained: it
+/// fights Sketch 1 › radius 3"). `sketch` the sketch with its records, `features` its live ones.
+function heldRefusal(d, s, sketch, curves, features) {
+    const was = (c) => { const e = d.model.node(headId(c.id))?.meta?.forge?.exprs; return isMap(e) ? e : undefined; };
+    const keys = (c, e) => heldFields({ ...c, exprs: e }).map((h) => `${h.key}=${h.text}`).sort().join("|");
+    const changed = curves.filter((c) => keys(c, c.exprs) !== keys(c, was(c)));
+    if (!changed.length) return;
+    const fields = (c) => {
+        const before = new Set(heldFields({ ...c, exprs: was(c) }).map((h) => `${h.key}=${h.text}`));
+        const now = heldFields(c).filter((h) => !before.has(`${h.key}=${h.text}`));
+        return `${nameText(c.name)} ${(now.length ? now : heldFields(c)).map((h) => fieldLabel(h.key)).join(", ")}`;
+    };
+    let m0, m1;
+    try {
+        m0 = buildModel(d.kernel, sketch, curves.map((c) => ({ ...c, exprs: was(c) })), { features });
+    } catch {
+        m0 = null;   // the sketch did not build before: nothing to compare
+    }
+    try {
+        try {
+            m1 = buildModel(d.kernel, sketch, curves, { features });
+        } catch (e) {
+            fail(typeof e === "string" ? e : `${fields(changed[0])}: ${messageOf(e)}`);
+        }
+        if (!m0) return;
+        const now = new Set(m1.applied.filter((id) => m1.kernelOf.has(id)));
+        const lost = m0.applied.filter((id) => m0.kernelOf.has(id) && !now.has(id));
+        if (!lost.length) return;
+        const k = (sketch.constraints ?? []).find((x) => x.id === lost[0]);
+        fail(`${fields(changed[0])}: over-constrained: it fights ${k ? dimLabel(readItem(d, s, { raw: true }), k) : `constraint ${lost[0]}`}`);
+    } finally {
+        if (m0) freeModel(d.kernel, m0);
+        if (m1) freeModel(d.kernel, m1);
+    }
+}
+
+/// `curves` (raw page fields) with their held fields at `params` (`followHeld`, on copies).
+function heldCurves(d, curves, params = undefined) {
+    return curves.map((c) => {
+        if (!heldFields(c).length) return c;
+        const x = { ...c };
+        followHeld(d, x, params);
+        return x;
+    });
 }
 
 /// `curves` for a session with live `features`: each live polygon's shape at its feature's
@@ -2606,8 +2706,10 @@ function writeParams(d, cmd) {
         }
         if (Object.hasOwn(row, "expr")) {
             if (typeof row.expr === "string") checkFollows(d, "params", c, { [key]: row.expr }, d.params(set));
+            if (isCurveKind(c.kind)) checkHeldKeys("params", c, { [key]: row.expr });
             c.exprs = mergeExprs(c.exprs, { [key]: row.expr });
         }
+        if (isCurveKind(c.kind)) followHeld(d, c, d.params(set));
         // A pattern's instances follow its count: the ids a larger count takes, as `set`'s.
         if (isPattern(d.item(n)) && get(row, "instances") !== undefined) c.instances = idsOf(row.instances);
         if (counted) {
@@ -2769,11 +2871,13 @@ function checkSketches(d, before, next) {
         if (head?.kind !== "sketch" || !holdsExpr(head)) continue;
         const c = readItem(d, s, { raw: true });
         const links = (Array.isArray(c.constraints) ? c.constraints : []).filter(isLink);
-        const reads = namesRead(links.map((k) => k.expr), { ...before, ...next });
+        const heldOn = curvesOnSketch(d, s, true).filter((x) => isCurveKind(x.kind) && heldFields(x).length);
+        const reads = namesRead([...links.map((k) => k.expr), ...heldOn.flatMap((x) => heldFields(x).map((h) => h.text))], { ...before, ...next });
         const hit = changed.filter((name) => reads.has(name));
         if (!hit.length || hit.some((name) => !Object.hasOwn(next, name))) continue;
         const got = evalAll(d.kernel, d.doc, links.map((k) => k.expr), overridesFor(now, next));
         links.forEach((k, i) => { if (got[i].error !== undefined) fail(`${dimLabel(c, k)}: ${got[i].error}`); });
+        for (const x of heldOn) followHeld(d, { ...x }, next);
         const was = solvedOf(d, s, before), is = solvedOf(d, s, next);
         if (!was || !is) continue;
         const shown = new Map(links.map((k, i) => [k.id, Math.round(got[i].value * 1000) / 1000]));
@@ -2851,6 +2955,7 @@ const DIM_LABELS = { box: ["width", "depth", "height"], cylinder: ["radius", "he
 function fieldName(c, key) {
     const dim = /^dim:(\d+)$/.exec(key);
     if (dim) return dimLabel(c, (Array.isArray(c.constraints) ? c.constraints : []).find((k) => isMap(k) && k.id === Number(dim[1])) ?? { kind: "dimension", id: Number(dim[1]) });
+    if (key.startsWith("shape.")) return `${nameText(c.name)} ${fieldLabel(key)}`;
     const m = /^dims\.(\d+)$/.exec(key), turn = /^place\.turn\.(\d)$/.exec(key);
     const label = (m && DIM_LABELS[c.kind]?.[Number(m[1])]) ?? (turn ? `turn ${"XYZ"[Number(turn[1])]}°` : key === "transform.scale" ? "scale" : key);
     return `${nameText(c.name)} ${label}`;
@@ -3002,7 +3107,8 @@ function solvedOf(d, s, params = undefined) {
     const sketch = readItem(d, s, { raw: true });
     const records = (Array.isArray(sketch.constraints) ? sketch.constraints : []).filter(isMap);
     const links = records.filter(isLink);
-    if (!links.length && !countsExpr(head)) return null;
+    const held = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c));
+    if (!links.length && !countsExpr(head) && !held.some((c) => heldFields(c).length)) return null;
     let got = [];
     if (links.length) try {
         const now = JSON.parse(call(d.kernel, "cadaclysm_blacksmith_document_params", d.doc));
@@ -3013,8 +3119,14 @@ function solvedOf(d, s, params = undefined) {
     if (got.some((g) => g.error !== undefined || typeof g.value !== "number")) return null;
     const values = new Map(links.map((k, i) => [k.id, dimensionValue(k.kind, got[i].value)]));
     const live = liveFeatures(d, s, params);
-    const curves = sidedCurves(curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c)), live.features);
-    const key = JSON.stringify([head, curves.map((c) => d.node(headId(c.id))), [...values], live.features, [...live.exprs]]);
+    let atParams;
+    try {
+        atParams = heldCurves(d, held, params);
+    } catch {
+        return null;
+    }
+    const curves = sidedCurves(atParams, live.features);
+    const key = JSON.stringify([head, curves.map((c) => d.node(headId(c.id))), curves.map((c) => (heldFields(c).length ? c.shape : 0)), [...values], live.features, [...live.exprs]]);
     let cache = SOLVED.get(d.model);
     if (cache?.revision !== d.model.revision) SOLVED.set(d.model, (cache = { revision: d.model.revision, map: new Map() }));
     if (cache.map.has(key)) return cache.map.get(key);
@@ -3023,7 +3135,9 @@ function solvedOf(d, s, params = undefined) {
         const at = records.map((k) => (values.has(k.id) ? { ...k, value: values.get(k.id) } : k));
         const m = buildModel(d.kernel, { ...sketch, constraints: at }, curves, { features: live.features });
         try {
-            const shapes = new Map(writeBack(d.kernel, m, new Map(curves.map((c) => [c.id, c]))).map((x) => [x.id, x.shape]));
+            // a held curve at its fields' values, then what the solve moved
+            const shapes = new Map(curves.filter((c) => heldFields(c).length).map((c) => [c.id, c.shape]));
+            for (const x of writeBack(d.kernel, m, new Map(curves.map((c) => [c.id, c])))) shapes.set(x.id, x.shape);
             // a live pattern's copies: each copy item at its copy's solved shape
             for (const g of live.groups) {
                 const inst = idsOf(readItem(d, g, { raw: true }).instances);
@@ -3048,7 +3162,9 @@ function solvedOf(d, s, params = undefined) {
 /// follows an expression (a live pattern's `count` / `count2`, a polygon's sides).
 const isText = (v) => typeof v === "string" && v.startsWith("=");
 const countsExpr = (head) => Array.isArray(head.features) && head.features.some((f) => isMap(f) && (isText(f.count) || isText(f.count2)));
-const holdsExpr = (head) => (Array.isArray(head.constraints) && head.constraints.some((k) => isMap(k) && isText(k.value))) || countsExpr(head);
+const holdsExpr = (head) => (Array.isArray(head.constraints) && head.constraints.some((k) => isMap(k) && isText(k.value))) || countsExpr(head) || entitiesExpr(head);
+/// Whether a sketch node's entities hold a number's "=text" (a curve field typed as an expression).
+const entitiesExpr = (head) => Array.isArray(head.entities) && head.entities.some((e) => isMap(e) && ((Array.isArray(e.point) && e.point.some(isText)) || (Array.isArray(e.circle) && isText(e.circle[1]))));
 /// A record whose expression gives its value: a driving dimension with an `expr`.
 const isLink = (k) => isMap(k) && typeof k.expr === "string" && DIMENSIONS.has(k.kind) && k.driving !== false;
 
@@ -4374,6 +4490,7 @@ function build(model, cmd, env, broken) {
             if (isMap(get(cmd, "exprs"))) knownNames(d, "set", Object.values(cmd.exprs));
             const c = readItem(d, n);
             if (isMap(get(cmd, "exprs"))) checkFollows(d, "set", { ...c, ...(typeof cmd.name === "string" ? { name: cmd.name } : {}) }, cmd.exprs, d.params());
+            if (isMap(get(cmd, "exprs")) && isCurveKind(c.kind)) checkHeldKeys("set", { ...c, ...(isMap(cmd.shape) ? { shape: cmd.shape } : {}) }, cmd.exprs);
             for (const [k, v] of Object.entries(cmd)) {
                 if (k === "op" || k === "id" || k === "sketchConstraints" || k === "sketchEdits" || RUNTIME_KEYS.includes(k)) continue;
                 // `exprs` merges: a key set to null goes (a number typed over an expression).
@@ -4381,6 +4498,7 @@ function build(model, cmd, env, broken) {
             }
             dropAirfoil(c, cmd);
             followSides(d, c);
+            if (isCurveKind(c.kind)) followHeld(d, c);
             writeAny(d, n, c);
             break;
         }
@@ -4831,8 +4949,10 @@ function writeSketchNodes(d) {
         let want = { entities: undefined, constraints: undefined, features: undefined };
         const live = liveFeatures(d, s, params);
         let moved = new Map();
-        if (records.length || live.features.length) {
-            const curves = sidedCurves(curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c)), live.features);
+        const onSketch = curvesOnSketch(d, s, true).filter((c) => isCurveKind(c.kind) && !isCopyFields(c));
+        if (records.length || live.features.length || onSketch.some((c) => heldFields(c).length)) {
+            const curves = sidedCurves(heldCurves(d, onSketch, params), live.features);
+            heldRefusal(d, s, { ...sketch, constraints: records }, curves, live.features);
             let m;
             try {
                 m = buildModel(d.kernel, { ...sketch, constraints: records }, curves, { features: live.features });

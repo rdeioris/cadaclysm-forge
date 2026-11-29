@@ -85,7 +85,10 @@ export function curveEntities(w, c) {
     const add = (at, e) => { const id = key(at); entities.push({ id, ...e }); spots[at] = id; return id; };
     const point = (at, x, y) => add(at, { point: [x, y] });
     const line = (at, a, b) => add(at, { line: [a, b] });
-    const inner = (kind, refs) => internal.push({ kind, refs });
+    const inner = (kind, refs, more = {}) => internal.push({ kind, refs, ...more });
+    // an entity no record binds (no spot): a polygon's ring, a held ellipse's axis points and curve
+    const extra = {};
+    const own = (at, e) => { const id = key(at); entities.push({ id, ...e }); extra[at] = id; return id; };
     let reversed;
     switch (c.kind) {
         case "line": {
@@ -99,7 +102,14 @@ export function curveEntities(w, c) {
             if (!centre) throw `arc ${c.id}: its three points are in a line`;
             reversed = !((m[0] - a[0]) * (b[1] - m[1]) - (m[1] - a[1]) * (b[0] - m[0]) > 0);
             const o = point("centre", centre[0], centre[1]), from = point("start", a[0], a[1]), to = point("end", b[0], b[1]);
-            add("curve", { arc: reversed ? [o, to, from] : [o, from, to] });
+            const arc = add("curve", { arc: reversed ? [o, to, from] : [o, from, to] });
+            // a held middle: a point on the arc as far from its start as from its end
+            if (heldFields(c).some((h) => h.spot === "mid")) {
+                const mid = own("mid", { point: [s.xm, s.ym] });
+                const c0 = own("chord:0", { line: [from, mid], construction: true }), c1 = own("chord:1", { line: [mid, to], construction: true });
+                inner("point_on_circle", [mid, arc]);
+                inner("equal_length", [c0, c1]);
+            }
             break;
         }
         case "circle":
@@ -126,18 +136,36 @@ export function curveEntities(w, c) {
         case "polygon": {
             const n = polygonSides(s);
             const o = point("centre", s.cx, s.cy);
-            const ring = key("ring");
-            entities.push({ id: ring, circle: [o, s.r], construction: true });
+            const ring = own("ring", { circle: [o, s.r], construction: true });
             const flat = regularPolygonPoints(w, s.cx, s.cy, s.r, n, s.angle ?? 0);
             const v = range(n, (i) => point(`vertex:${i}`, flat[2 * i], flat[2 * i + 1]));
             const sides = range(n, (i) => line(`side:${i}`, v[i], v[(i + 1) % n]));
             for (const p of v) inner("point_on_circle", [p, ring]);
             for (let i = 1; i < n; i++) inner("equal_length", [sides[0], sides[i]]);
+            // a held angle: the spoke to its first corner at that angle to a level axis
+            // (`value` radians, as the session takes it; the node's number is degrees)
+            if (heldFields(c).some((h) => h.spot === "spoke")) {
+                const end = own("axis:end", { point: [s.cx + s.r, s.cy] });
+                const axis = own("axis", { line: [o, end], construction: true });
+                const spoke = own("spoke", { line: [o, v[0]], construction: true });
+                inner("horizontal", [o, end]);
+                inner("distance", [o, end], { value: s.r });
+                inner("angle", [axis, spoke], { value: (s.angle ?? 0) * Math.PI / 180, hold: "shape.angle" });
+            }
             break;
         }
-        case "ellipse":
-            point("centre", s.cx, s.cy);
+        case "ellipse": {
+            const o = point("centre", s.cx, s.cy);
+            // a held field makes it the kernel's ellipse, its semi-axes held by distances
+            // (`hold`: the field whose expression the node writes as the value)
+            if (!heldFields(c).length) break;
+            const major = own("major", { point: [s.cx + s.rx, s.cy] }), minor = own("minor", { point: [s.cx, s.cy + s.ry] });
+            own("curve", { ellipse: [o, major, minor] });
+            inner("horizontal", [o, major]);
+            inner("distance", [o, major], { value: s.rx, hold: "shape.rx" });
+            inner("distance", [o, minor], { value: s.ry, hold: "shape.ry" });
             break;
+        }
         case "nurbs": {
             const n = s.points.length;
             if (s.closed) {
@@ -164,7 +192,10 @@ export function curveEntities(w, c) {
         default:
             break;
     }
-    return reversed === undefined ? { entities, internal, spots } : { entities, internal, spots, reversed };
+    const out = { entities, internal, spots };
+    if (Object.keys(extra).length) out.extra = extra;
+    if (reversed !== undefined) out.reversed = reversed;
+    return out;
 }
 
 // The entity fields of each constraint kind, in C order: the document's `sketch` node's names
@@ -217,11 +248,18 @@ export function sketchLists(model, curves, records, { w, exprs } = {}) {
     const entities = [], constraints = [], from = [];
     const held = curves.filter((c) => model.described.has(c.id));
     for (const c of held) {
-        for (const e of model.described.get(c.id).entities) entities.push(e.point || e.construction ? { ...e } : { ...e, construction: true });
+        const dc = model.described.get(c.id);
+        const texts = heldTexts(c, { ...dc.spots, ...dc.extra });
+        for (const e of model.described.get(c.id).entities) {
+            const out = e.point || e.construction ? { ...e } : { ...e, construction: true };
+            entities.push(withHeld(out, texts.get(e.id)));
+        }
     }
     for (const c of held) {
         for (const k of model.described.get(c.id).internal) {
-            constraints.push({ kind: k.kind, ...fields(k.kind, k.refs) });
+            const out = { kind: k.kind, ...fields(k.kind, k.refs) };
+            if (k.value !== undefined) out.value = heldValue(c, k);
+            constraints.push(out);
             from.push({ curve: c.id });
         }
     }
@@ -233,6 +271,121 @@ export function sketchLists(model, curves, records, { w, exprs } = {}) {
     return { entities, constraints, from, features: undefined };
 }
 const fields = (kind, refs) => Object.fromEntries(FIELDS[kind].map((f, i) => [f, refs[i]]));
+
+// ---- held numbers: curve fields that follow an expression ----
+//
+// A curve's field typed as an expression (`exprs["shape.cx"]`, the key the field's path)
+// holds that number of the sketch: the node writes the entity's coordinate (or a circle's
+// radius) as its "=text", and the kernel holds it there in every solve; the page's session,
+// which evaluates nothing, holds it where the shape (already at the expression's value) puts
+// it -- a fix where both of a point's coordinates are held, else a horizontal or vertical
+// distance from one fixed origin point, a radius dimension for a radius (`pinHeld`). A
+// constraint that fights a held number is refused as any over-constrained one.
+
+// The fields of curve `c` that may hold an expression: `{ [key]: [spot, which] }`, `which`
+// 0 / 1 a point's x / y, "r" a circle's radius. A closed spline and a polycurve have none.
+export function heldSlots(c) {
+    const s = c?.shape;
+    if (!s) return {};
+    const xy = (k0, k1, spot) => ({ [`shape.${k0}`]: [spot, 0], [`shape.${k1}`]: [spot, 1] });
+    switch (c.kind) {
+        case "line": return { ...xy("x0", "y0", "start"), ...xy("x1", "y1", "end") };
+        case "rect": return { ...xy("x0", "y0", "corner:0"), ...xy("x1", "y1", "corner:2") };
+        case "circle": return { ...xy("cx", "cy", "centre"), "shape.r": ["curve", "r"] };
+        case "arc": return { ...xy("x0", "y0", "start"), ...xy("xm", "ym", "mid"), ...xy("x1", "y1", "end") };
+        case "polygon": return { ...xy("cx", "cy", "centre"), "shape.r": ["ring", "r"], "shape.angle": ["spoke", "ang"] };
+        case "ellipse": return { ...xy("cx", "cy", "centre"), "shape.rx": ["major", "len"], "shape.ry": ["minor", "len"] };
+        case "polyline": return Object.assign({}, ...(s.points ?? []).map((_, i) => xy(`points.${i}.0`, `points.${i}.1`, `vertex:${i}`)));
+        case "nurbs": return s.closed ? {} : Object.assign({}, ...(s.points ?? []).map((_, i) => xy(`points.${i}.0`, `points.${i}.1`, `vertex:${i}`)));
+        default: return {};
+    }
+}
+// A curve's own dimension `k` (`curveEntities`' internal, with a `value`) as the node writes
+// it: the expression of the field it holds (`k.hold`) where that field has one, else the number.
+const heldValue = (c, k) => {
+    const t = k.hold === undefined ? undefined : c.exprs?.[k.hold];
+    if (typeof t === "string" && t.startsWith("=")) return t;
+    return k.kind === "angle" ? k.value * 180 / Math.PI : k.value;
+};
+// Curve `c`'s held fields: `[{ key, spot, which, text }]`, each an `exprs` key `heldSlots`
+// knows holding an "=text".
+export function heldFields(c) {
+    const slots = heldSlots(c), out = [];
+    for (const [key, text] of Object.entries(c?.exprs ?? {})) {
+        if (typeof text !== "string" || !text.startsWith("=") || !Object.hasOwn(slots, key)) continue;
+        out.push({ key, spot: slots[key][0], which: slots[key][1], text });
+    }
+    return out;
+}
+// Curve `c`'s held texts by the entity they go into (`spots`: at -> entity id):
+// Map<entity id, { 0?, 1?, r? }>.
+function heldTexts(c, spots) {
+    const out = new Map();
+    for (const h of heldFields(c)) {
+        const id = spots?.[h.spot];
+        if (id === undefined) continue;
+        if (!out.has(id)) out.set(id, {});
+        out.get(id)[h.which] = h.text;
+    }
+    return out;
+}
+// Node entity `e` with its held numbers' texts (`texts`: { 0?, 1?, r? }) in place of its numbers.
+function withHeld(e, texts) {
+    if (!texts) return e;
+    if (e.point) e.point = e.point.map((v, i) => texts[i] ?? v);
+    if (e.circle && texts.r !== undefined) e.circle = [e.circle[0], texts.r];
+    return e;
+}
+// Built session `model`'s curves' held numbers pinned where the session has them now (after
+// the curves and the features, before the records): `model.pins` the kernel constraint ids
+// made, `model.pinOrigin` the fixed origin point (and its fix), when one was needed. Throws
+// "<curve> <field>: <the kernel's words>" where a pin is refused.
+function pinHeld(w, model, curves) {
+    model.pins = new Set();
+    const h = model.h;
+    const constrain = (kind, refs, value = 0) => {
+        const id = w.cadaclysm_blacksmith_sketch_constrain(h, code(kind), Uint32Array.from(refs), value, true, 0, 0);
+        model.pins.add(id);
+        return id;
+    };
+    const origin = () => {
+        if (model.pinOrigin === undefined) {
+            const o = w.cadaclysm_blacksmith_sketch_add_point(h, 0, 0);
+            model.pinOrigin = { point: o, fix: constrain("fix", [o]) };
+        }
+        return model.pinOrigin.point;
+    };
+    for (const c of curves) {
+        if (!model.parts.has(c.id)) continue;
+        const bySpot = new Map();
+        for (const x of heldFields(c)) {
+            if (x.which === "len" || x.which === "ang") continue;   // the curve's own dimension holds it
+            if (!bySpot.has(x.spot)) bySpot.set(x.spot, []);
+            bySpot.get(x.spot).push(x);
+        }
+        for (const [spot, held] of bySpot) {
+            const kid = model.entity.get(`${c.id}:${spot}`);
+            if (kid === undefined) continue;
+            const which = new Set(held.map((x) => x.which));
+            try {
+                if (which.has("r")) constrain("radius", [kid], w.cadaclysm_blacksmith_sketch_radius(h, kid));
+                if (which.has(0) && which.has(1)) constrain("fix", [kid]);
+                else if (which.has(0) || which.has(1)) {
+                    const o = origin(), at = Array.from(w.cadaclysm_blacksmith_sketch_point(h, kid));
+                    constrain(which.has(0) ? "horizontal_distance" : "vertical_distance", [o, kid], which.has(0) ? at[0] : at[1]);
+                }
+            } catch (e) {
+                throw `${curveName(c)} ${held.map((x) => fieldLabel(x.key)).join(", ")}: ${message(e)}`;
+            }
+        }
+    }
+}
+// A held field's key as the panel labels it: "shape.cx" -> "cx", "shape.points.2.0" -> "point 3 x".
+export function fieldLabel(key) {
+    const m = /^shape\.points\.(\d+)\.([01])$/.exec(key);
+    if (m) return `point ${Number(m[1]) + 1} ${m[2] === "0" ? "x" : "y"}`;
+    return key.replace(/^shape\./, "");
+}
 // The records the session applied, in record order. Throws where they are not the ones it holds.
 function appliedRecords(model, records) {
     const applied = new Set(model.applied.filter((id) => model.kernelOf.has(id)));
@@ -276,12 +429,13 @@ export function featureLists(w, model, curves, records, exprs = new Map()) {
     const name = (jid) => nameOf.get(Number(jid.slice(1))) ?? `k${jid}`;
     const names = (list) => list.map(name);
     const written = new Map();   // kernel id -> the node's entity id
-    const entities = json.entities.map((e) => {
+    const pinPoint = model.pinOrigin ? `p${model.pinOrigin.point}` : undefined;
+    const entities = json.entities.filter((e) => e.id !== pinPoint).map((e) => {
         const out = { ...e, id: name(e.id) };
         written.set(Number(e.id.slice(1)), out.id);
         if (e.line) out.line = names(e.line);
         else if (e.circle) out.circle = [name(e.circle[0]), e.circle[1]];
-        for (const k of ["arc", "bezier", "conic", "nurbs"]) if (e[k]) out[k] = names(e[k]);
+        for (const k of ["arc", "bezier", "conic", "nurbs", "ellipse"]) if (e[k]) out[k] = names(e[k]);
         if (!e.point && !e.reference) out.construction = true;
         return out;
     });
@@ -303,17 +457,30 @@ export function featureLists(w, model, curves, records, exprs = new Map()) {
         const kid = model.entity.get(`${curve}:${at}`);
         return model.placeOf?.has(kid) ? written.get(kid) : nameOf.get(kid);
     };
+    // the held numbers: the kernel holds them from the entities' texts, not by the page's pins
+    for (const c of curves) {
+        const spots = Object.fromEntries(Object.keys(heldSlots(c)).map((key) => heldSlots(c)[key][0]).map((at) => [at, written.get(model.entity.get(`${c.id}:${at}`))]));
+        const texts = heldTexts(c, spots);
+        for (const e of entities) withHeld(e, texts.get(e.id));
+    }
     const rows = json.constraints.map((k, i) => {
         const cid = cids[i], record = recordAt.get(cid);
+        if (model.pins?.has(cid)) return null;
         if (record) return { out: writtenRecord(model, record, spotId), src: { record: record.id } };
         const src = source.get(cid);
         if (!src) throw new Error(`sketch ${model.sketchId}: session constraint ${cid} (${k.kind}) is no curve's, record's or feature's`);
         const out = { ...k };
         for (const f of FIELDS[k.kind] ?? []) if (typeof k[f] === "string") out[f] = name(k[f]);
+        // a curve's own constraint holding one of its fields: the field's expression
+        if (src.curve !== undefined) {
+            const inner = model.described.get(src.curve)?.internal[model.parts.get(src.curve).internal.indexOf(cid)];
+            const c = curves.find((x) => x.id === src.curve);
+            if (inner?.hold && typeof c?.exprs?.[inner.hold] === "string") out.value = heldValue(c, inner);
+        }
         return { out, src };
     });
-    const order = [...rows.keys()].filter((i) => rows[i].src.feature === undefined)
-        .concat([...rows.keys()].filter((i) => rows[i].src.feature !== undefined));
+    const order = [...rows.keys()].filter((i) => rows[i] && rows[i].src.feature === undefined)
+        .concat([...rows.keys()].filter((i) => rows[i] && rows[i].src.feature !== undefined));
     const at = new Map(order.map((i, k) => [i, k]));
     const constraints = order.map((i) => rows[i].out), from = order.map((i) => rows[i].src);
     const features = jf.map((f, j) => {
@@ -382,6 +549,8 @@ function addCurveParts(w, h, c, internal, ids) {
             made.set(e.id, w.cadaclysm_blacksmith_sketch_add_circle(h, kid(e.circle[0]), e.circle[1]));
         } else if (e.arc) {
             made.set(e.id, w.cadaclysm_blacksmith_sketch_add_arc(h, ...e.arc.map(kid)));
+        } else if (e.ellipse) {
+            made.set(e.id, w.cadaclysm_blacksmith_sketch_add_ellipse(h, ...e.ellipse.map(kid)));
         } else if (e.nurbs) {
             const xy = Float64Array.from(e.nurbs.slice(1).flatMap((p) => at.get(p)));
             const weights = e.weights ? Float64Array.from(e.weights) : undefined;
@@ -395,9 +564,10 @@ function addCurveParts(w, h, c, internal, ids) {
         ids.push(made.get(e.id));
         if (e.construction) w.cadaclysm_blacksmith_sketch_set_construction(h, made.get(e.id), true);
     }
-    for (const k of d.internal) internal.push(w.cadaclysm_blacksmith_sketch_constrain(h, code(k.kind), Uint32Array.from(k.refs.map(kid)), 0, true, 0, 0));
+    for (const k of d.internal) internal.push(w.cadaclysm_blacksmith_sketch_constrain(h, code(k.kind), Uint32Array.from(k.refs.map(kid)), k.value ?? 0, true, 0, 0));
     const spots = Object.fromEntries(Object.entries(d.spots).map(([a, id]) => [a, kid(id)]));
-    return { spots, ids, reversed: d.reversed, made, described: d };
+    const extra = Object.fromEntries(Object.entries(d.extra ?? {}).map(([a, id]) => [a, kid(id)]));
+    return { spots, ids, reversed: d.reversed, made, described: d, extra };
 }
 
 // What the session holds for curve `c` now, as numbers (the points it writes back from,
@@ -414,7 +584,7 @@ function readingsOf(w, model, c) {
         case "rect": return [...at("corner:0"), ...at("corner:2")];
         case "polyline": return s.points.flatMap((_, i) => at(`vertex:${i}`));
         case "polygon": return [...at("centre"), ...range(polygonSides(s), (i) => at(`vertex:${i}`)).flat()];
-        case "ellipse": return at("centre");
+        case "ellipse": return model.entity.has(`${c.id}:major`) ? [...at("centre"), ...at("major"), ...at("minor")] : at("centre");
         case "nurbs": return s.points.flatMap((_, i) => at(`vertex:${i}`));
         default: return [];
     }
@@ -556,8 +726,10 @@ function buildInto(w, h, sketch, curves, test, skip, features = []) {
             model.entity.set(`${c.id}:${at}`, id);
             if (!model.owner.has(id)) model.owner.set(id, { curve: c.id, at });
         }
+        for (const [at, id] of Object.entries(got.extra)) model.entity.set(`${c.id}:${at}`, id);
     }
     if (features?.length) addFeatures(w, model, features);
+    pinHeld(w, model, curves);
     // What the curves read before any stored constraint is added: the session solves each
     // as it is added, so a curve moved by one then reads differently and is written back.
     for (const c of curves) if (model.parts.has(c.id)) model.base.set(c.id, { shape: structuredClone(c.shape), readings: readingsOf(w, model, c) });
@@ -614,7 +786,9 @@ function solvedShape(w, model, c) {
         }
         case "ellipse": {
             const [cx, cy] = at("centre");
-            return { ...s, cx, cy };
+            if (!model.entity.has(`${c.id}:major`)) return { ...s, cx, cy };
+            const [mx, my] = at("major"), [nx, ny] = at("minor");
+            return { ...s, cx, cy, rx: Math.hypot(mx - cx, my - cy), ry: Math.hypot(nx - cx, ny - cy) };
         }
         default:
             return s;

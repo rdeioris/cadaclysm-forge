@@ -99,7 +99,14 @@ instances with its count, in one commit and one undo; a rename rewrites every ex
 that names it; a delete is refused while anything uses it, with *replace with its value*.
 The expressions are the document's own (`=...` in the node fields, `pi` among its words),
 so the file stays parametric for every reader. A sketch's driving dimension takes an
-expression the same way, in the dialog or over its label (`ƒx ⌀22`). A sketch's dimensions
+expression the same way, in the dialog or over its label (`ƒx ⌀22`), and so does every
+number of a sketch curve: a line's ends, a rectangle's corners, a circle's centre and radius,
+an arc's ends and middle, a polygon's centre, radius, sides and angle, an ellipse's centre
+and semi-axes, a polyline's and an open spline's points. The node holds the text where the
+number is (`"point": ["=top_z - plate_t", 0]`), the canvas draws it as a dimension from the
+sketch's origin marked ƒx, and Delete on that dimension, or a number typed over the field,
+makes it a number again. A held number that fights a dimension is refused, naming it. A
+sketch's dimensions
 live in the document: its node holds the sketch's points and constraints, and the document
 solves it. A parameter changed anywhere -- in the panel, or by another program on the saved
 file -- moves the sketch and what is built on it, and there is nothing to recompute. A driven
@@ -117,9 +124,11 @@ deleted: the forge names the fields that follow it, with *replace with its value
 
 Not yet: a body's X, Y or Z expression is written against its sketch plane's position when
 it is typed, so moving that plane later leaves the body where the plane takes it until the
-parameter changes again; curve coordinates take numbers (a dimension holds an expression); a
-sketch dimension cannot follow a body; and an ellipse, a closed spline and a polycurve cannot
-follow a parameter: a change that would move one is refused, naming it.
+parameter changes again; a sketch dimension or a curve field cannot follow a body; a
+polygon's angle takes a number while its sides follow a parameter; an ellipse follows a
+parameter through its own fields only, not a dimension on its centre; and a closed spline and a
+polycurve cannot follow a parameter: their points take numbers, and a change that would move
+one is refused, naming it.
 
 ## Architecture
 

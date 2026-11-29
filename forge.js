@@ -3505,9 +3505,9 @@ function renderList() {
 }
 // With a constraint or a dimension selected, the panel's delete takes it -- never its sketch.
 function syncDeleteButton() {
-    const chosen = selectedDimension();
-    deleteEl.textContent = chosen ? "delete constraint" : "delete";
-    deleteEl.title = chosen ? `delete ${constraintName(chosen.sketch, chosen.k.id)}, not its sketch` : "";
+    const chosen = selectedDimension(), held = chosen ? null : selectedHeldField();
+    deleteEl.textContent = chosen ? "delete constraint" : held ? "make it a number" : "delete";
+    deleteEl.title = chosen ? `delete ${constraintName(chosen.sketch, chosen.k.id)}, not its sketch` : held ? `${held.c.name} ${sk.fieldLabel(held.key)} stops following its expression` : "";
 }
 
 // The row's name becomes a text input: Enter commits, Escape cancels, and leaving the
@@ -3788,7 +3788,7 @@ thicknessEl.addEventListener("input", () => {
 });
 wireExpr(thicknessEl, { target: () => { const c = current(); return c?.kind === "shell" || c?.kind === "thicken" ? { c, key: "thickness" } : null; } });
 renameEl.addEventListener("click", () => { if (selected !== null) startRename(selected); });
-deleteEl.addEventListener("click", () => { const chosen = selectedDimension(); if (chosen) deleteConstraint(chosen.sketch.id, chosen.k.id); else deleteCurve(); });
+deleteEl.addEventListener("click", () => { const chosen = selectedDimension(), held = selectedHeldField(); if (chosen) deleteConstraint(chosen.sketch.id, chosen.k.id); else if (held) clearHeld(held); else deleteCurve(); });
 
 // The weight slider is logarithmic, 0.1 .. 10.
 const weightOf = (s) => 0.1 * Math.pow(100, s);
@@ -3888,18 +3888,20 @@ function selectPoint(i) {
 // build, the field being typed in left alone.
 function fieldsOf(c) {
     if (!c || isCopy(c) || isSketchPattern(c)) return [];   // a copy is placed by its pattern, whose dialog edits it
-    const s = c.shape, n = (k) => ({ label: k, get: () => s[k], set: (v) => { s[k] = v; } });
+    // A curve's field `key` is its path in the item (`shape.cx`): the key its expression has in `exprs`.
+    const s = c.shape, n = (k) => ({ label: k, key: `shape.${k}`, get: () => s[k], set: (v) => { s[k] = v; } });
+    const size = (k) => ({ label: k, key: `shape.${k}`, get: () => s[k], set: (v) => { s[k] = Math.max(0.5, v); } });
     if (c.kind === "polycurve") return [];
     if (c.kind === "line" || c.kind === "rect") return [n("x0"), n("y0"), n("x1"), n("y1")];
-    if (c.kind === "circle") return [n("cx"), n("cy"), { label: "r", get: () => s.r, set: (v) => { s.r = Math.max(0.5, v); } }];
+    if (c.kind === "circle") return [n("cx"), n("cy"), size("r")];
     if (c.kind === "arc") return [n("x0"), n("y0"), n("xm"), n("ym"), n("x1"), n("y1")];
-    if (c.kind === "ellipse") return [n("cx"), n("cy"), { label: "rx", get: () => s.rx, set: (v) => { s.rx = Math.max(0.5, v); } }, { label: "ry", get: () => s.ry, set: (v) => { s.ry = Math.max(0.5, v); } }];
-    if (c.kind === "polygon") return [n("cx"), n("cy"), { label: "r", get: () => s.r, set: (v) => { s.r = Math.max(0.5, v); } },
-                                      { label: "sides", get: () => s.sides, set: (v) => { s.sides = Math.max(3, Math.min(64, Math.round(v))); } }, n("angle")];
+    if (c.kind === "ellipse") return [n("cx"), n("cy"), size("rx"), size("ry")];
+    if (c.kind === "polygon") return [n("cx"), n("cy"), size("r"),
+                                      { label: "sides", key: "sides", get: () => s.sides, set: (v) => { s.sides = Math.max(3, Math.min(64, Math.round(v))); } }, n("angle")];
     if (pointed(c)) {
         if (selectedPoint === null || selectedPoint >= s.points.length) return [];
-        const p = s.points[selectedPoint];
-        return [{ label: "x", get: () => p[0], set: (v) => { p[0] = v; } }, { label: "y", get: () => p[1], set: (v) => { p[1] = v; } }];
+        const p = s.points[selectedPoint], at = `shape.points.${selectedPoint}`;
+        return [{ label: "x", key: `${at}.0`, get: () => p[0], set: (v) => { p[0] = v; } }, { label: "y", key: `${at}.1`, get: () => p[1], set: (v) => { p[1] = v; } }];
     }
     if (isImage(c)) return [];
     if (isBody(c)) {
@@ -3935,10 +3937,11 @@ function renderProps() {
             input.type = "text"; input.inputMode = "decimal"; input.dataset.field = i;
             input.value = round(f.get());
             input.addEventListener("input", () => {
-                // A body's rows take expressions (`typedRow`); a curve's numbers only, but for a
-                // polygon's sides, whose expression waits for Enter (`commitSides`).
+                // A body's rows take expressions as they are typed (`typedRow`); a curve's an
+                // expression on Enter (`commitCurveField`, a polygon's sides `commitSides`), and
+                // a number typed over one waits for Enter too.
                 if (isBody(current())) { typedRow(input, i); return; }
-                if (sidesField(current(), i) && (parseTyped(input.value).number === undefined || current().exprs?.sides !== undefined)) return;
+                if (exprField(current(), i) && (parseTyped(input.value).number === undefined || current().exprs?.[fieldsOf(current())[i].key] !== undefined)) return;
                 const v = +input.value;
                 if (input.value === "" || !Number.isFinite(v)) return;
                 const sketch = sketchOf(current());
@@ -3956,14 +3959,7 @@ function renderProps() {
             input.addEventListener("change", () => {
                 if (isBody(current())) return;   // `wireExpr`'s
                 if (sidesField(current(), i) && commitSides(current(), input)) return;
-                // An expression on a curve: its numbers are the solver's (a dimension holds one).
-                if (input.value.trim() !== "" && parseTyped(input.value).number === undefined) {
-                    const g = fieldsOf(current())[i];
-                    if (g) input.value = round(g.get());
-                    input.removeAttribute("aria-invalid");
-                    say("a sketch's numbers take a dimension", true);
-                    return;
-                }
+                if (exprField(current(), i) && !sidesField(current(), i) && commitCurveField(current(), fieldsOf(current())[i], input)) return;
                 if (input.getAttribute("aria-invalid") !== "true") return;
                 input.removeAttribute("aria-invalid");
                 const g = fieldsOf(current())[i];
@@ -3974,10 +3970,13 @@ function renderProps() {
                 wireExpr(input, { target: () => { const k = current(), g = fieldsOf(k)[i]; return isBody(k) && g ? { c: k, key: g.key } : null; } });
                 showValue(input, f.get(), c.exprs?.[f.key]);
             }
-            if (sidesField(c, i)) {
-                showValue(input, f.get(), c.exprs?.sides);
-                input.addEventListener("focus", () => { const k = current(); if (sidesField(k, i) && k.exprs?.sides) input.value = editText(k.exprs.sides); });
-                input.addEventListener("blur", () => { const k = current(); if (sidesField(k, i) && input.getAttribute("aria-invalid") !== "true") showValue(input, k.shape.sides, k.exprs?.sides); });
+            if (exprField(c, i)) {
+                // the value with ƒx where it holds an expression; focus shows the text
+                const exprOf = (k) => k.exprs?.[fieldsOf(k)[i]?.key];
+                showValue(input, f.get(), exprOf(c));
+                input.addEventListener("focus", () => { const k = current(); if (exprField(k, i) && exprOf(k)) input.value = editText(exprOf(k)); });
+                input.addEventListener("blur", () => { const k = current(); if (exprField(k, i) && input.getAttribute("aria-invalid") !== "true") showValue(input, fieldsOf(k)[i].get(), exprOf(k)); });
+                input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
             }
             return label;
         }), ...(dim ? dimensionRows(dim.sketch, dim.k) : []));
@@ -3989,16 +3988,43 @@ function renderProps() {
         if (input.dataset.dim === "value") { if (input.getAttribute("aria-invalid") !== "true") showValue(input, shownValue(dim.k), dim.k.driving === false ? undefined : dim.k.expr); continue; }
         const f = fields[+input.dataset.field];
         if (isBody(c)) { if (input.getAttribute("aria-invalid") !== "true") showValue(input, f.get(), c.exprs?.[f.key]); continue; }
-        if (sidesField(c, +input.dataset.field)) { if (input.getAttribute("aria-invalid") !== "true") showValue(input, f.get(), c.exprs?.sides); continue; }
+        if (exprField(c, +input.dataset.field)) { if (input.getAttribute("aria-invalid") !== "true") showValue(input, f.get(), c.exprs?.[f.key]); continue; }
         const v = round(f.get());
         if (input.value !== String(v)) input.value = v;
     }
     renderDialog();
 }
 const round = (v) => Math.round(v * 1000) / 1000;
-// Whether row `i` of `c`'s fields is a polygon's sides: the one curve number that takes an
-// expression (its `exprs.sides`: the polygon then follows the parameters).
+// Whether row `i` of `c`'s fields is a polygon's sides (its `exprs.sides`: the polygon then
+// follows the parameters).
 const sidesField = (c, i) => c?.kind === "polygon" && fieldsOf(c)[i]?.label === "sides";
+// Whether row `i` of `c`'s fields is a curve's (not a body's): each takes an expression.
+const exprField = (c, i) => !!c && !isBody(c) && typeof fieldsOf(c)[i]?.key === "string";
+// A curve's field `f` typed (Enter or blur): an expression holds that number of the sketch
+// (the node keeps the text, and a parameter change moves the curve); `name = value` makes
+// the parameter and links it in one commit; a number over an expression makes it plain
+// again. False: a plain number on a plain field, which the keystrokes ran.
+function commitCurveField(c, f, input) {
+    const text = input.value.trim();
+    const was = c.exprs?.[f.key];
+    if (parseTyped(text).number !== undefined && was === undefined) return false;
+    const refuse = (why) => { input.setAttribute("aria-invalid", "true"); say(why, true); return true; };
+    if (c.local) return refuse(`a curve being drawn takes numbers: type the expression once it is done`);
+    const t = typedText(text);
+    if (t.empty) return refuse(`${c.name} ${f.label}: a number or an expression`);
+    if (t.error !== undefined) return refuse(`${c.name} ${f.label}: ${t.error}`);
+    if (t.pending) return refuse(`${c.name} ${f.label}: a sketch's field follows parameters, not a body`);
+    input.removeAttribute("aria-invalid");
+    const shape = structuredClone(c.shape);
+    const path = f.key.split(".").slice(1), last = path.pop();
+    const holder = path.reduce((v, p) => v[Array.isArray(v) ? Number(p) : p], shape);
+    holder[Array.isArray(holder) ? Number(last) : last] = t.value;
+    if (t.define) run({ op: "params", set: { [t.define.name]: t.define.value }, values: [{ id: c.id, key: f.key, value: t.value, expr: t.expr }] });
+    else if (t.expr) run({ op: "set", id: c.id, shape, exprs: { [f.key]: t.expr } });
+    else run({ op: "set", id: c.id, shape, exprs: { [f.key]: null } });
+    showValue(input, t.value, t.expr);
+    return true;
+}
 // A polygon's sides typed (Enter or blur): an expression makes it live, its sides following
 // the parameters; `name = value` makes the parameter and links it in one commit; a number
 // over an expression makes it plain again. 3 to 64, a whole number. False: a plain number on
@@ -9107,7 +9133,8 @@ function drawDimensions(rects) {
     ctx.lineWidth = 1;
     for (const sketch of curves.filter(isSketch)) {
         const dims = (sketch.constraints ?? []).filter((k) => sk.DIMENSIONS.has(k.kind));
-        const view = dims.length ? viewOf(sketch.id) : null;
+        const held = curves.filter((c) => c.plane === sketch.id && isCurve(c) && sk.heldFields(c).length && shownOf(c));
+        const view = dims.length || held.length ? viewOf(sketch.id) : null;
         if (view === null || view === undefined) continue;
         const top = rects[view];
         if (top[2] <= 0 || top[3] <= 0) continue;
@@ -9127,9 +9154,71 @@ function drawDimensions(rects) {
             const rect = drawDimensionShape(g, text, px, colour);
             if (rect) dimensionRects.push({ sketch: sketch.id, id: k.id, rect, text });
         }
+        // a curve field holding an expression: a dimension from the sketch's origin (or the
+        // curve's centre), marked ƒx; selected, Delete makes the field a number again
+        for (const c of held) for (const m of heldMarks(c)) {
+            const chosen = selectedHeld?.curve === c.id && selectedHeld.key === m.key && current() === c;
+            const rect = drawDimensionShape(m.g, m.text, px, chosen ? ACCENT : DIMENSION_COLOUR);
+            if (rect) dimensionRects.push({ sketch: sketch.id, held: { curve: c.id, key: m.key }, rect, text: m.text });
+        }
         ctx.restore();
     }
     ctx.restore();
+}
+// Curve `c`'s held fields as dimensions (`sk.heldFields`): a coordinate from the sketch's
+// origin across or up, a radius, a semi-axis from the centre, a polygon's angle from level.
+//   -> [{ key, g: a dimensionShape, text: "ƒx 12" }]
+function heldMarks(c) {
+    const s = c.shape, slots = sk.heldSlots(c), out = [];
+    const valueOf = (key) => key.split(".").slice(1).reduce((v, k) => v?.[Array.isArray(v) ? Number(k) : k], s);
+    for (const h of sk.heldFields(c)) {
+        const v = valueOf(h.key);
+        if (typeof v !== "number") continue;
+        let g = null, text = `ƒx ${fmt(v)}`;
+        if (h.which === 0 || h.which === 1) {
+            const pair = Object.keys(slots).filter((k) => slots[k][0] === h.spot).sort((a, b) => slots[a][1] - slots[b][1]);
+            const p = pair.map(valueOf);
+            if (p.length !== 2 || p.some((x) => typeof x !== "number")) continue;
+            if (h.which === 0) { const y = Math.max(0, p[1]); g = { type: "linear", a: [0, y], b: [p[0], y], away: [p[0] / 2, Math.min(0, p[1]) - 1] }; }
+            else { const x = Math.max(0, p[0]); g = { type: "linear", a: [x, 0], b: [x, p[1]], away: [Math.min(0, p[0]) - 1, p[1] / 2] }; }
+        } else if (h.which === "r") {
+            g = { type: "radius", o: [s.cx, s.cy], u: [-Math.SQRT1_2, Math.SQRT1_2], r: s.r };
+            text = `ƒx R${fmt(v)}`;
+        } else if (h.which === "len") {
+            g = { type: "linear", a: [s.cx, s.cy], b: h.key === "shape.rx" ? [s.cx + s.rx, s.cy] : [s.cx, s.cy + s.ry] };
+        } else if (h.which === "ang") {
+            const t = v * Math.PI / 180, o = [s.cx, s.cy];
+            g = { type: "angle", la: [o, [s.cx + s.r, s.cy]], lb: [o, [s.cx + s.r * Math.cos(t), s.cy + s.r * Math.sin(t)]], v: o };
+            text = `ƒx ${fmt(v)}°`;
+        }
+        if (g) out.push({ key: h.key, g, text });
+    }
+    return out;
+}
+let selectedHeld = null;   // { curve, key }: the held field's dimension selected (its curve the selection)
+// The held field's dimension `hit.held` selected: its curve selected, the status line saying
+// what it follows; Delete (or the panel's delete) makes the field a number.
+function selectHeld(hit) {
+    select(hit.held.curve);
+    selectedHeld = hit.held;
+    const c = byId(hit.held.curve);
+    say(`${c?.name ?? "the curve"} ${sk.fieldLabel(hit.held.key)} follows ${editText(c?.exprs?.[hit.held.key] ?? "")} · Delete makes it a number`);
+    syncDeleteButton();
+    schedule();
+}
+// The selected held field's dimension, while its curve is the one selected.
+function selectedHeldField() {
+    if (!selectedHeld) return null;
+    const c = current();
+    if (!c || c.id !== selectedHeld.curve || typeof c.exprs?.[selectedHeld.key] !== "string") { selectedHeld = null; return null; }
+    return { c, key: selectedHeld.key };
+}
+// The held field taken back to a number: the curve stays where it is, one undo step.
+function clearHeld(h) {
+    selectedHeld = null;
+    run({ op: "set", id: h.c.id, exprs: { [h.key]: null } });
+    syncDeleteButton();
+    renderProps();
 }
 // The dimension label under the overlay pixel `p` (the last drawn on top), or null.
 function dimensionAt(p) {
@@ -9147,6 +9236,7 @@ function selectedDimension() {
     return { sketch, k };
 }
 function selectDimension(hit) {
+    if (hit.held) { selectHeld(hit); return; }
     keepView = true;
     try { select(hit.sketch); } finally { keepView = false; }
     selectedDim = { sketch: hit.sketch, id: hit.id };
@@ -9320,7 +9410,7 @@ function hoverConstraintCurves() {
 let hoverHint = false;   // the hint names the hovered constraint
 function hoverConstraintAt(px) {
     const h = px && constraintHoverable() ? constraintAt(px) : null;
-    const next = h ? { sketch: h.sketch, id: h.id } : null;
+    const next = h && !h.held ? { sketch: h.sketch, id: h.id } : null;
     if (next?.sketch === hoverConstraint?.sketch && next?.id === hoverConstraint?.id) return;
     hoverConstraint = next;
     if (next) { hintEl.textContent = `${constraintStatus(byId(next.sketch), next.id)} · click selects it, Delete removes it`; hoverHint = true; }
@@ -9682,6 +9772,14 @@ function setDimensionDriving(sketchId, id, driving) {
 let dimEditor = null;   // { el, sketch, id }
 function openDimensionEditor(hit) {
     closeDimensionEditor();
+    // a held field's: its row in the panel takes the text
+    if (hit.held) {
+        selectHeld(hit);
+        renderProps();
+        const i = fieldsOf(current()).findIndex((f) => f.key === hit.held.key);
+        propsEl.querySelector(`input[data-field="${i}"]`)?.focus();
+        return;
+    }
     const sketch = byId(hit.sketch), k = sketch?.constraints?.find((x) => x.id === hit.id);
     if (!k) return;
     if (k.driving === false) { say(`${constraintName(sketch, k.id)} is driven -- it reports the geometry; make it driving (in the dialog) to type its value`, true); return; }
@@ -10040,6 +10138,8 @@ function onKeydown(e) {
     if ((e.key === "Delete" || e.key === "Backspace") && selectedPoint === null && !e.repeat) {
         const chosen = selectedDimension();
         if (chosen) { e.preventDefault(); deleteConstraint(chosen.sketch.id, chosen.k.id); return; }
+        const held = selectedHeldField();
+        if (held) { e.preventDefault(); clearHeld(held); return; }
     }
     if (e.code === "KeyA" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); setSelection(curves.map((c) => c.id)); return; }
     // Letter shortcuts where they do not fly the camera (WASD, Q, E do): L line, R
@@ -11434,7 +11534,9 @@ function installTestHook() {
         selection: () => [...selection],
         select: (ids) => setSelection(ids),
         // Each dimension label drawn now: its sketch, record id and box in overlay pixels.
-        dimensionLabels: () => dimensionRects.map((d) => ({ sketch: d.sketch, id: d.id, rect: [...d.rect], text: d.text })),
+        dimensionLabels: () => dimensionRects.map((d) => ({ sketch: d.sketch, id: d.id, rect: [...d.rect], text: d.text, ...(d.held ? { held: { ...d.held } } : {}) })),
+        // A held curve field's dimension (`heldMarks`) selected as a click on its label does.
+        selectHeldDimension: (curve, key) => { const hit = dimensionRects.find((d) => d.held?.curve === curve && d.held.key === key); if (!hit) return false; selectDimension(hit); return true; },
         // Dimension `id` of sketch `sketch` selected as a click on its label selects it, or
         // its label's editor opened as a double-click opens it: false where no label is drawn.
         selectDimension: (sketch, id) => { const hit = dimensionRects.find((d) => d.sketch === sketch && d.id === id); if (!hit) return false; selectDimension(hit); return true; },

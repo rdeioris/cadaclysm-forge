@@ -1417,23 +1417,44 @@ async function checkExpressions(cdp, base, { webgl2 }) {
         const back = await shown("height");
         if (back.invalid || back.value !== "20") throw new Error(`Esc leaves the height row ${JSON.stringify(back)}`);
 
-        // A curve's rows take numbers only.
+        // A curve's row takes an expression: `w` in a line's x1 holds it at 30 (one commit, ƒx
+        // on the row, a ƒx dimension on the canvas); w = 40 moves the end; the dimension
+        // selected, Delete makes x1 a number again, the end kept at 40.
         const L = await evaluate("window.__forgeTest.nextId()");
         await evaluate(`window.__forgeTest.run({ op: "sketch", id: ${L}, mode: "offset", base: "top", offset: 0 })`);
         await evaluate(`window.__forgeTest.run({ op: "add", id: ${L + 1}, kind: "line", plane: ${L}, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } })`);
         await settled();
         await evaluate(`window.__forgeTest.select([${L + 1}])`);
         await sleep(100); await settled();
+        const head2 = await evaluate("window.__forgeTest.headCount()");
         await type("x1", "w");
-        const said = await evaluate("window.__forgeTest.status()");
-        if (!said.error || said.text !== "a sketch's numbers take a dimension") throw new Error(`an expression in a curve's row says ${JSON.stringify(said)}`);
-        const line = (await evaluate("window.__forgeTest.items()")).find((c) => c.id === L + 1);
-        if (line.shape.x1 !== 10) throw new Error(`the line's x1 is ${line.shape.x1}`);
         await blur();
+        await sleep(100); await settled();
+        const line = () => evaluate("window.__forgeTest.items()").then((all) => all.find((c) => c.id === L + 1));
+        let ln = await line();
+        if (ln.shape.x1 !== 30 || ln.exprs?.["shape.x1"] !== "=w") throw new Error(`w in x1 leaves the line ${JSON.stringify(ln)}`);
+        if (await evaluate("window.__forgeTest.headCount()") !== head2 + 1) throw new Error("w in x1 is not one commit");
+        const x1 = await shown("x1");
+        if (x1.value !== "30" || !x1.expr) throw new Error(`the x1 row shows ${JSON.stringify(x1)}`);
+        await evaluate("window.__forgeTest.frame?.()");
+        await sleep(200); await settled();
+        const heldLabel = async () => (await evaluate("window.__forgeTest.dimensionLabels()")).find((d) => d.held?.curve === L + 1 && d.held.key === "shape.x1");
+        await until("x1's ƒx dimension", async () => (await heldLabel())?.text === "ƒx 30");
+        await evaluate(`window.__forgeTest.run({ op: "params", set: { w: 40 } })`);
+        await settled();
+        ln = await line();
+        if (Math.abs(ln.shape.x1 - 40) > 1e-6) throw new Error(`w = 40 leaves x1 at ${ln.shape.x1}`);
+        await until("x1's dimension at 40", async () => (await heldLabel())?.text === "ƒx 40");
+        if (!(await evaluate(`window.__forgeTest.selectHeldDimension(${L + 1}, "shape.x1")`))) throw new Error("x1's dimension does not select");
+        await evaluate(`document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", code: "Delete", bubbles: true, cancelable: true }))`);
+        await sleep(100); await settled();
+        ln = await line();
+        if (ln.exprs?.["shape.x1"] !== undefined || Math.abs(ln.shape.x1 - 40) > 1e-6) throw new Error(`Delete on x1's dimension leaves the line ${JSON.stringify(ln)}`);
+        if (!(await evaluate("window.__forgeTest.items()")).some((c) => c.id === L + 1)) throw new Error("Delete on x1's dimension deleted the line");
 
         await sleep(300);
         if (errors.length) throw new Error(`errors logged:\n  ${errors.join("\n  ")}`);
-        console.log("ok - expressions: w = 30 in a box's width makes w and links it (one commit, ƒx), w * 2 in depth gives 60, 2,5 in height is red with the kernel's message and changes nothing, Esc puts it back; a curve's row takes numbers only");
+        console.log("ok - expressions: w = 30 in a box's width makes w and links it (one commit, ƒx), w * 2 in depth gives 60, 2,5 in height is red with the kernel's message and changes nothing, Esc puts it back; w in a line's x1 holds it (ƒx row and dimension), w = 40 moves it, Delete on the dimension makes it a number");
     } finally {
         await close();
     }
