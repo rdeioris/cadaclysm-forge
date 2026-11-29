@@ -3977,15 +3977,17 @@ function featurePattern(d, n, f, name, fields) {
     return Object.assign(c, fields);
 }
 
-/// The page's `consume`: item `n` hidden, and what it was made of -- a curve's sketch, a
-/// body's loops' curves.
+/// The page's `consume`: item `n` hidden, and what it was made of -- a curve's sketch once
+/// every curve on it is hidden (construction curves aside), a body's loops' curves.
 function consume(d, n, seen = new Set()) {
     if (n === undefined || seen.has(n) || !d.item(n)) return;
     seen.add(n);
     hide(d, n);
     const c = readItem(d, n);
     if (isCurveFields(c)) {
-        if (typeof c.plane === "number" && isSketch(d.item(c.plane))) hide(d, c.plane);
+        // its sketch too, once nothing on it is left to use (construction curves aside)
+        const s = c.plane;
+        if (typeof s === "number" && isSketch(d.item(s)) && curvesOnSketch(d, s, true).every((x) => x.hidden === true || x.construction === true)) hide(d, s);
     } else {
         const loops = c.loops ? loopsOf(c.loops) : undefined;
         if (loops) for (const l of loops) for (const k of l) consume(d, k, seen);
