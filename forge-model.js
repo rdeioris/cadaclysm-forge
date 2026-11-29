@@ -55,6 +55,9 @@
 //   unless a head's `meta.forge.node` already names it (a held body the page has placed).
 //   Held items come after the forge's own, in document order, numbered from
 //   `max(nextId, the largest item id + 1)` up, as the 0.14 layer numbered them.
+// - A linked part `<c>` (forge-links.js) is a document component, a `component.derive` node
+//   `p_<c>` (no item: not held) and a `value` node `p_<c>__<key>` per body with `meta.show`
+//   true -- held bodies as above, adopted and placed as any.
 // - Units: every forge document is "mm".
 //
 // # Here
@@ -119,6 +122,7 @@ const LABELS = {
     shell: "Shell", thicken: "Thicken", trim: "Trim", prism: "Solid", press: "Press Pull", refillet: "Refillet", rechamfer: "Rechamfer", remove: "Remove", fillet: "Fillet", sketch: "Sketch",
     face: "Face", box: "Box", cylinder: "Cylinder", sphere: "Sphere", cone: "Cone", pyramid: "Pyramid", torus: "Torus", coil: "Coil", pipe: "Pipe", split: "Split",
     pattern: "Pattern", instance: "Instance", pattern_feature: "Pattern", mirror: "Mirror", sketch_pattern: "Pattern", pattern_copy: "Copy",
+    annotate: "Annotations",
 };
 
 /// An item kind's label; "undefined" for a kind it lacks, as a template string writes it.
@@ -131,7 +135,7 @@ const PAGE_CURVE_KINDS = Object.fromEntries(Object.entries(CURVE_KINDS).map(([k,
 /// The quick solids.
 export const QUICK_KINDS = ["box", "cylinder", "sphere", "cone", "pyramid", "torus", "coil"];
 export const isQuickKind = (kind) => QUICK_KINDS.includes(kind);
-const MADE = ["join", "cut", "intersect", "shell", "thicken", "trim", "prism", "press", "refillet", "rechamfer", "remove", "fillet", "face", "pipe", "split", "held", "instance", "pattern_feature", "mirror"];
+const MADE = ["join", "cut", "intersect", "shell", "thicken", "trim", "prism", "press", "refillet", "rechamfer", "remove", "fillet", "face", "pipe", "split", "held", "instance", "pattern_feature", "mirror", "annotate"];
 /// A body made of other bodies, or a quick solid, a pipe, a split, a held body.
 export const isMadeKind = (kind) => MADE.includes(kind) || isQuickKind(kind);
 const DRAWN = ["surface", "extrusion", "revolution", "solid", "sweep", "loft"];

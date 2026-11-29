@@ -262,6 +262,7 @@ import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSI
 import { copyCurve, patternArgs, featureCopies, patternCentre, eachCopy, stepLines } from "./forge-constraints.js";
 import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge-exprs.js";
 import { UNITS } from "./forge-model.js";
+import { partOps } from "./forge-links.js";
 
 /// How close the pieces of a curve must meet (the page's `LOOP_TOLERANCE`).
 const LOOP_TOLERANCE = 1e-3;
@@ -650,6 +651,12 @@ export class Draft {
             else out[name] = v;
         }
         return out;
+    }
+
+    /// An op that is no node's (a linked part's `component` or `link` op, forge-links.js),
+    /// recorded as it is.
+    raw(op) {
+        this.ops.push(clone(op));
     }
 
     /// Node `id` as `node`, whose kind differs: removed, and added again at its place.
@@ -1379,7 +1386,7 @@ function profileNode(d, id, holder, frame, open, moves, pre) {
 // The body verbs: bodies made of other bodies (see the header's Picks).
 
 /// The body verbs' item kinds.
-const VERBS = ["join", "cut", "intersect", "shell", "thicken", "trim", "prism", "press", "refillet", "rechamfer", "remove", "fillet", "face", "split", "instance", "pattern_feature", "mirror"];
+const VERBS = ["join", "cut", "intersect", "shell", "thicken", "trim", "prism", "press", "refillet", "rechamfer", "remove", "fillet", "face", "split", "instance", "pattern_feature", "mirror", "annotate"];
 
 /// The normal of each origin plane's frame, as the kernel's `xy` / `xz` / `yz` have it.
 const ORIGIN_NORMALS = { xy: [0, 0, 1], xz: [0, -1, 0], yz: [1, 0, 0] };
@@ -2120,6 +2127,35 @@ function verbSteps(d, n, c, pending, pre, numOr) {
             const [face] = picked(d, n, c, [get(c, "face")], "faceRefs", ["parts", "face", "ref"], (k) => faceOfPart(d, src, k, get(c, "ref")));
             return [{ kind: "sheet.face_sheet", solid, face }];
         }
+        case "annotate": {
+            // Each PMI entry one `solid.pmi` step, chained: the first reads the body, every
+            // later one the step before (CHAINED). No entry yet: the body passed through.
+            const solid = part(0);
+            const entries = Array.isArray(get(c, "pmi")) ? c.pmi : [];
+            if (!entries.length) return [{ kind: "solid.transform", solid }];
+            return entries.map((e, i) => {
+                if (!isMap(e)) refuse(`${base}: PMI entry ${i + 1} is not an object`);
+                // The references: the entry's own, else its index picks resolved off the body.
+                const refsOf = (key, refsKey, one) => {
+                    const given = get(e, refsKey);
+                    if (Array.isArray(given)) return clone(given);
+                    const ids = Array.isArray(get(e, key)) ? e[key].map(idOf) : [];
+                    if (ids.includes(undefined)) refuse(`${base}: PMI entry ${i + 1}: a pick is not a list of indices`);
+                    const refs = ids.map((k) => asked(base, () => one(k)));
+                    e[refsKey] = clone(refs);
+                    return refs;
+                };
+                const faces = refsOf("faces", "faceRefs", (k) => faceOfPart(d, src, k));
+                const edges = refsOf("edges", "edgeRefs", (k) => d.edgeRef(src, k));
+                const step = { kind: "solid.pmi", item: orElse(get(e, "item"), "note"), faces, edges };
+                if (i + 1 < entries.length) step.role = `pmi${i}`;
+                if (i === 0) step.solid = solid;
+                for (const k of ["label", "type", "datums", "modifiers", "text"]) if (typeof get(e, k) === "string") step[k] = e[k];
+                for (const k of ["value", "lower", "upper"]) if (num(get(e, k)) !== undefined) step[k] = e[k];
+                if (num(get(e, "origin")) !== undefined) step.origin_count = e.origin;
+                return step;
+            });
+        }
         case "fillet": {
             const solid = part(0);
             const edges = picked(d, n, c, get(c, "edges"), "edgeRefs", ["parts", "edges", "edgeNumbering"], (k) => d.edgeRef(src, k));
@@ -2214,6 +2250,8 @@ function verbHeld(get, n, verb, vk) {
         case "solid.rechamfer": put("radius", verb.distance); break;
         case "sheet.face_sheet": parts([verb.solid]); if (isMap(verb.face)) out.faceRefs = [clone(verb.face)]; break;
         case "solid.fillet": parts([verb.solid]); put("edgeRefs", verb.edges); put("radius", verb.radius); break;
+        // An annotation's chain: its first step reads the body.
+        case "solid.pmi": parts([(get(helperId(n, "pmi0")) ?? verb).solid]); break;
         case "solid.chamfer": parts([verb.solid]); put("edgeRefs", verb.edges); put("radius", verb.distance); break;
         case "solid.split_side": parts([verb.solid]); put("side", verb.side); put("cutter", itemOfId(verb.tool)); break;
         case "solid.split_side_by_plane": parts([verb.solid]); put("side", verb.side); put("cutter", planeOfFrame(verb.plane)); break;
@@ -2305,7 +2343,7 @@ function bodyHeld(get, n, head, kind) {
 }
 
 /// The steps that read the one before as their `solid`.
-const CHAINED = ["solid.transform", "solid.merge_flush"];
+const CHAINED = ["solid.transform", "solid.merge_flush", "solid.pmi"];
 
 /// A body's nodes (see the header): its helpers, then its chain, the last step `i<n>`.
 function bodyNodes(d, n, c, pending) {
@@ -4104,6 +4142,53 @@ function airfoilEdit(d, n, cmd) {
     writeAirfoil(d, "airfoil", n, a, c.plane, { fresh: false, base, lineId: idsOf(get(cmd, "ids"))[0] });
 }
 
+/// Items `ids` deleted (the `delete` command): a sketch takes what is on it along -- every
+/// item whose `plane` is the sketch (a made body keeps its first part's, with no node on the
+/// sketch's frame), as the page's walk did -- and what reads a deleted node is made a
+/// stand-in. Returns the removed node ids.
+function deleteItems(d, model, ids, extra = [], cmd = null) {
+    const doomed = ids.filter((n) => d.item(n));
+    // The `delete` command's: what follows a deleted item is replaced (`replace`) or refused.
+    if (cmd) followersGo(d, cmd, doomed);
+    // A pattern group takes its instances along.
+    for (const n of doomed.slice()) {
+        if (!isPattern(d.item(n))) continue;
+        for (const m of idsOf(readItem(d, n).instances)) if (!doomed.includes(m) && d.item(m)?.kind === "instance") doomed.push(m);
+    }
+    for (const n of doomed.slice()) {
+        if (!isSketch(d.item(n))) continue;
+        for (const it of model.items()) {
+            if (doomed.includes(it.id) || it.of !== undefined) continue;
+            if (readItem(d, it.id).plane === n) doomed.push(it.id);
+        }
+    }
+    // A sketch pattern goes with any of its sources or the curve its centre is on, and
+    // takes its copies along; a copy goes only with its pattern.
+    patternsWith(d, doomed);
+    const copies = model.items().filter((it) => it.of === undefined && isPatternCopy(it)).map((it) => readItem(d, it.id, { raw: true }));
+    for (const c of copies) {
+        if (doomed.includes(c.id) && d.item(c.pattern) && !doomed.includes(c.pattern)) fail(`${nameText(c.name)}: a pattern's copy goes with its pattern — change the count or explode it`);
+    }
+    const gone = [];
+    const heldNamed = (keep) => new Set(model.items().filter((it) => keep(it.id)).map((it) => (it.of !== undefined ? it.node : model.node(headId(it.id))?.meta?.forge?.node)).filter((v) => typeof v === "string"));
+    const before = heldNamed((id) => doomed.includes(id));
+    const after = heldNamed((id) => !doomed.includes(id));
+    for (const n of doomed) {
+        const it = d.item(n);
+        if (it.of !== undefined) continue;
+        for (const id of d.nodesOf(n)) { d.remove(id); gone.push(id); }
+        if (isBody(it)) for (const id of d.order.filter((x) => isFacePlaneId(x) && x.startsWith(`f${n}_`))) { d.remove(id); gone.push(id); }
+    }
+    // A held node no item names any more goes with its last item.
+    for (const id of before) if (!after.has(id) && d.has(id)) { d.remove(id); gone.push(id); }
+    // The face readers of a face that went first: a stand-in each, in their words.
+    rewriteCopies(d);
+    // Nodes no item is (a linked part's derive node), taken out with the items.
+    for (const id of extra) if (d.has(id)) { d.remove(id); gone.push(id); }
+    orphanReaders(d, gone);
+    return gone;
+}
+
 /// The ops of `cmd` (see the header) on a draft.
 function build(model, cmd, env, broken) {
     const d = new Draft(model, env, broken);
@@ -4196,48 +4281,9 @@ function build(model, cmd, env, broken) {
             editItems(d, get(cmd, "items"));
             break;
         }
-        case "delete": {
-            // A sketch takes what is on it along: every item whose `plane` is the sketch (a
-            // made body keeps its first part's, with no node on the sketch's frame), as the
-            // page's walk did.
-            const doomed = idsOf(get(cmd, "ids")).filter((n) => d.item(n));
-            followersGo(d, cmd, doomed);
-            // A pattern group takes its instances along.
-            for (const n of doomed.slice()) {
-                if (!isPattern(d.item(n))) continue;
-                for (const m of idsOf(readItem(d, n).instances)) if (!doomed.includes(m) && d.item(m)?.kind === "instance") doomed.push(m);
-            }
-            for (const n of doomed.slice()) {
-                if (!isSketch(d.item(n))) continue;
-                for (const it of model.items()) {
-                    if (doomed.includes(it.id) || it.of !== undefined) continue;
-                    if (readItem(d, it.id).plane === n) doomed.push(it.id);
-                }
-            }
-            // A sketch pattern goes with any of its sources or the curve its centre is on, and
-            // takes its copies along; a copy goes only with its pattern.
-            patternsWith(d, doomed);
-            const copies = model.items().filter((it) => it.of === undefined && isPatternCopy(it)).map((it) => readItem(d, it.id, { raw: true }));
-            for (const c of copies) {
-                if (doomed.includes(c.id) && d.item(c.pattern) && !doomed.includes(c.pattern)) fail(`${nameText(c.name)}: a pattern's copy goes with its pattern — change the count or explode it`);
-            }
-            const gone = [];
-            const heldNamed = (keep) => new Set(model.items().filter((it) => keep(it.id)).map((it) => (it.of !== undefined ? it.node : model.node(headId(it.id))?.meta?.forge?.node)).filter((v) => typeof v === "string"));
-            const before = heldNamed((id) => doomed.includes(id));
-            const after = heldNamed((id) => !doomed.includes(id));
-            for (const n of doomed) {
-                const it = d.item(n);
-                if (it.of !== undefined) continue;
-                for (const id of d.nodesOf(n)) { d.remove(id); gone.push(id); }
-                if (isBody(it)) for (const id of d.order.filter((x) => isFacePlaneId(x) && x.startsWith(`f${n}_`))) { d.remove(id); gone.push(id); }
-            }
-            // A held node no item names any more goes with its last item.
-            for (const id of before) if (!after.has(id) && d.has(id)) { d.remove(id); gone.push(id); }
-            // The face readers of a face that went first: a stand-in each, in their words.
-            rewriteCopies(d);
-            orphanReaders(d, gone);
+        case "delete":
+            deleteItems(d, model, idsOf(get(cmd, "ids")), [], cmd);
             break;
-        }
         case "round": {
             const ids = idsOf(get(cmd, "ids"));
             const radius = num(get(cmd, "radius")) ?? NaN;
@@ -4690,6 +4736,20 @@ function build(model, cmd, env, broken) {
             consume(d, src.id);
             break;
         }
+        // An annotation of a body: its PMI entries (`pmi`) on the body's faces and edges,
+        // the body passed through and hidden, as a fillet stands in for its solid.
+        case "annotate": {
+            const n = cmdId(cmd, "id", op);
+            d.bump(n);
+            const src = need(d, idOf(get(cmd, "source")), op);
+            hide(d, src.id);
+            const c = { id: n, name: d.nameFor("annotate"), kind: "annotate" };
+            if (src.plane !== undefined) c.plane = clone(src.plane);
+            Object.assign(c, { parts: [src.id], pmi: Array.isArray(get(cmd, "pmi")) ? kept(cmd.pmi) : [] });
+            Object.assign(c, { tool: src.id, pivot: pivotOf(src), transform: still() });
+            writeItem(d, n, madeTail(c, true));
+            break;
+        }
         case "split": {
             const target = need(d, idOf(get(cmd, "target")), op);
             idsOf(get(cmd, "ids")).forEach((n, side) => {
@@ -4710,7 +4770,11 @@ function build(model, cmd, env, broken) {
             fail("state: a version-1 forge file's items are not loaded; open a document");
             break;
         default:
-            fail(`unknown command ${op}`);
+            if (!partOps(d, cmd, (nodes) => {
+                const set = new Set(nodes);
+                const items = model.items().filter((it) => set.has(it.of !== undefined ? it.node : model.node(headId(it.id))?.meta?.forge?.node)).map((it) => it.id);
+                deleteItems(d, model, items, nodes);
+            })) fail(`unknown command ${op}`);
     }
     finish(d, cmd);
     rewriteCopies(d);
