@@ -67,9 +67,7 @@ the pattern with it. A polygon's `sides` takes an
 expression the same way, from 3 to 64. The `params` command reaches them with the keys
 `count:<item>`, `count2:<item>` and `sides:<item>`; the saved file keeps them in the sketch
 node's `features`. A count changed outside the forge, by another program on the
-saved file, is synced when the file loads. One limit: a pattern source that no constraint holds
-can move when its count changes outside a forge session (the kernel loads such a file in an order
-that does not hold it); pin it with a fix to avoid that.
+saved file, is synced when the file loads.
 
 ## Parameters
 

@@ -3335,14 +3335,12 @@ const notOk = (t) => JSON.parse(wasm[K + "document_evaluate"](t.doc, false)).fil
 // `sketch_pattern_edit` rewrites the group (fields left out kept); the sketch node and the
 // copies follow in the same command: copies past the count go, and what read them stands in.
 
-// A circle at (10, 0) r 3 patterned 6 times about the origin (#3, copies #4-#8), its source's
-// centre fixed: a source no constraint holds can drift when the document re-solves a changed
-// count (the kernel's load order).
+// A circle at (10, 0) r 3 patterned 6 times about the origin (#3, copies #4-#8), its source
+// held by nothing: the document's re-solve of a changed count leaves a free source in place.
 function countedPattern(t, more = {}) {
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
     t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8], ...more });
-    t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }] }] });
 }
 // Each copy of pattern 3 at its place on the circle of r 10, `count` copies round.
 const copiesRound = (t, count) => {
@@ -3539,17 +3537,13 @@ const sidesAt = (t, n, sides, { cx = 0, cy = 0, r = 10 } = {}) => {
     }
 };
 
-// n = 5 -> 8 -> (2 refused) -> the expression off. The polygon's centre is fixed: a curve no
-// constraint holds can drift when the document re-solves a changed count (the kernel's load
-// order).
+// n = 5 -> 8 -> (2 refused) -> the expression off. The polygon's centre is held by nothing.
 {
     const t = fresh();
     const POLY = { cx: 0, cy: 0, r: 10, sides: 6, angle: 0 };
-    const FIX = [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }];
     t.run({ op: "params", set: { n: 5 } });
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "polygon", plane: 1, shape: POLY });
-    t.run({ op: "edit", items: [{ id: 1, constraints: FIX }] });
     t.run({ op: "set", id: 2, exprs: { sides: "=n" } });
     const chain = (sides) => {
         const head = t.node("i2");
@@ -3575,7 +3569,10 @@ const sidesAt = (t, n, sides, { cx = 0, cy = 0, r = 10 } = {}) => {
     assert.ok(close(s.volume, polygonArea(8, 10) * 5, 1e-5), `volume ${s.volume}`);
     refused(t, { op: "params", set: { n: 2 } }, /^Polygon 1: `sides` must be a whole number, 3 or more$/);
     refused(t, { op: "params", set: { n: 6.5 } }, /^Polygon 1: `sides` must be a whole number, 3 or more$/);
-    // The expression off: a plain polygon of 8 sides, its nodes what a plain one writes.
+    // The expression off: a plain polygon of 8 sides, its nodes what a plain one writes. A fix
+    // record on both gives each sketch lists, so the polygon is written as sketch entities.
+    const FIX = [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }];
+    t.run({ op: "edit", items: [{ id: 1, constraints: FIX }] });
     t.run({ op: "set", id: 2, exprs: { sides: null } });
     assert.deepStrictEqual([t.item(2).exprs, t.item(2).shape.sides], [undefined, 8]);
     const plain = fresh();
@@ -3605,8 +3602,6 @@ const sidesAt = (t, n, sides, { cx = 0, cy = 0, r = 10 } = {}) => {
     t.run({ op: "add", id: 9, kind: "polygon", plane: 1, shape: { cx: 30, cy: 0, r: 4, sides: 6, angle: 0 } });
     t.run({ op: "set", id: 9, exprs: { sides: "=n" } });
     t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8] });
-    // the pattern's source and the polygon's centre fixed (the kernel's load order, above)
-    t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }, { id: 2, kind: "fix", refs: [{ curve: 9, at: "centre" }] }] }] });
     const POLY9 = { cx: 30, cy: 0, r: 4 };
     const counts = () => Object.fromEntries(t.node("i1").features.map((f) => [f.circumcircle ? "polygon" : "pattern", f.count]));
     assert.deepStrictEqual(counts(), { pattern: 6, polygon: "=n" });
@@ -3634,13 +3629,12 @@ const sidesAt = (t, n, sides, { cx = 0, cy = 0, r = 10 } = {}) => {
 // refused in the forge's words.
 
 // Pattern #3 (`countedPattern`) and polygon #12 (r 4 at (30, 0), 6 sides) on sketch 1, both
-// fixed at their centres (the kernel's load order, above); holes 4, n 5.
+// held by nothing; holes 4, n 5.
 function countsDoc() {
     const t = fresh();
     t.run({ op: "params", set: { holes: 4, n: 5 } });
     countedPattern(t);
     t.run({ op: "add", id: 12, kind: "polygon", plane: 1, shape: { cx: 30, cy: 0, r: 4, sides: 6, angle: 0 } });
-    t.run({ op: "edit", items: [{ id: 1, constraints: [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }] }, { id: 2, kind: "fix", refs: [{ curve: 12, at: "centre" }] }] }] });
     return t;
 }
 const POLY12 = { cx: 30, cy: 0, r: 4 };
