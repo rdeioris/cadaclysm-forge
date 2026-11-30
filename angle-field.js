@@ -99,6 +99,19 @@ export function toText(value, unit = angleUnit()) {
 }
 
 /**
+ * A read-only angle (radians) as a page shows it in `unit`, with the unit: `30°` or
+ * `0.524 rad`. `decimals` fixes the places after the point (in radians two more, so the two
+ * read alike); without it, three significant figures. Nothing to show is `–`.
+ */
+export function angleText(radians, { decimals = null, unit = angleUnit() } = {}) {
+    const r = Number(radians);
+    if (radians === null || radians === undefined || radians === "" || !Number.isFinite(r)) return "–";
+    const v = unit === "deg" ? r / RADIANS_PER_DEGREE : r;
+    const s = decimals === null ? shown(Number(v.toPrecision(3))) : v.toFixed(unit === "deg" ? decimals : decimals + 2).replace(/^-(0\.?0*)$/, "$1");
+    return unit === "deg" ? `${s}°` : `${s} rad`;
+}
+
+/**
  * What a person typed in `unit`, as the value to store: `{value}` with radians for a number,
  * `{value}` with the text for an `=expression` (the language's units, never converted),
  * `{value: null}` for an empty field, `{error}` for anything else.

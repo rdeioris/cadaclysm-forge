@@ -1,5 +1,3 @@
-// Copied from the cadaclysm repository's web/test/angle-field.mjs, for the copy of the module
-// at the forge's root (angle-field.js).
 // Angle fields (web/angle-field.js): stored radians, shown and typed in degrees by default,
 // the unit one remembered choice, an expression the language's own. No DOM: the pure parts,
 // the unit store over a stand-in localStorage, and the field over a few stand-in elements.
@@ -50,6 +48,15 @@ assert.strictEqual(A.toText("", "deg"), "");
 assert.strictEqual(A.toText(null, "deg"), "");
 assert.strictEqual(A.toText("0.5", "rad"), "0.5", "a number kept as text");
 assert.strictEqual(A.toText("=deg(30) * 2", "deg"), "=deg(30) * 2", "an expression is shown as it is");
+
+// A read-only angle, with its unit.
+assert.strictEqual(A.angleText(Math.PI / 6, { unit: "deg" }), "30°");
+assert.strictEqual(A.angleText(Math.PI / 6, { unit: "rad" }), "0.524 rad");
+assert.strictEqual(A.angleText(0.5 * F, { decimals: 1, unit: "deg" }), "0.5°");
+assert.strictEqual(A.angleText(Math.PI / 4, { decimals: 0, unit: "deg" }), "45°");
+assert.strictEqual(A.angleText(Math.PI / 4, { decimals: 0, unit: "rad" }), "0.79 rad");
+assert.strictEqual(A.angleText(-0.01 * F, { decimals: 1, unit: "deg" }), "0.0°", "no -0.0");
+assert.strictEqual(A.angleText(null, { unit: "deg" }), "–");
 
 // Typed: degrees into radians, an expression as it is.
 assert.deepStrictEqual(A.fromText("30", "deg"), { value: 30 * F });
