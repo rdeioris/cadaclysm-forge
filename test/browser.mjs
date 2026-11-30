@@ -1067,7 +1067,8 @@ async function checkMove(cdp, base, { webgl2, out }) {
         await T("snap({ on: true })");
         const during = await zTurn(0, async () => { await frame(); await sleep(200); await frame(); await shoot("manipulator-drag"); return T("manipulatorState()"); });
         st = await T("moveState()");
-        if (Math.abs(st.turn[2] - 45) > 1e-6 || Math.abs(st.turn[0]) > 1e-6 || Math.abs(st.turn[1]) > 1e-6) throw new Error(`the Z arc dragged 50 degrees gives turn ${text(st.turn)}, not (0, 0, 45)`);
+        // The session's turn is radians, as every angle the page holds.
+        if (Math.abs(st.turn[2] - Math.PI / 4) > 1e-6 || Math.abs(st.turn[0]) > 1e-6 || Math.abs(st.turn[1]) > 1e-6) throw new Error(`the Z arc dragged 50 degrees gives turn ${text(st.turn)}, not (0, 0, pi/4)`);
         if (during.readout !== "Z 45°") throw new Error(`the readout during the drag says ${JSON.stringify(during.readout)}, not "Z 45°"`);
         if (during.ghosts !== 6) throw new Error(`the drag shows ${during.ghosts} ghost boxes, not 6`);
         if ((await T("manipulatorState()")).readout !== null) throw new Error("the readout stays after the drag");
@@ -1076,7 +1077,7 @@ async function checkMove(cdp, base, { webgl2, out }) {
         await openRing();
         await zTurn(8, null);
         st = await T("moveState()");
-        const free = st.turn[2];
+        const free = st.turn[2] * 180 / Math.PI;
         if (Math.abs(free) < 1 || Math.abs(free / 15 - Math.round(free / 15)) < 0.05) throw new Error(`the Z arc dragged with Shift gives ${free} degrees, a step of 15`);
         await key("Escape", "Escape", 27);
         // The XY square: X and Y, never Z.

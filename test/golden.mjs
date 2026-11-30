@@ -26,6 +26,23 @@ import { Model, isBody, UNITS } from "../forge-model.js";
 import { command } from "../forge-commands.js";
 
 const wasm = await loadWasm();
+
+// A recorded command with its angles as the page holds them now: the 0.14 layer's commands
+// held degrees (a revolution's `angle`, a sketch's `tilt`, a taper, a place's `turn`, a
+// polygon's `shape.angle`); the page holds radians. `transform.angle` was always radians.
+const D = Math.PI / 180;
+function inRadians(cmd) {
+    const one = (c) => {
+        if (!c || typeof c !== "object") return c;
+        const out = { ...c };
+        for (const k of ["angle", "tilt", "taper"]) if (typeof out[k] === "number") out[k] *= D;
+        if (Array.isArray(out.place?.turn)) out.place = { ...out.place, turn: out.place.turn.map((v) => v * D) };
+        if (typeof out.shape?.angle === "number") out.shape = { ...out.shape, angle: out.shape.angle * D };
+        if (Array.isArray(out.items)) out.items = out.items.map(one);
+        return out;
+    };
+    return one(cmd);
+}
 const K = "cadaclysm_blacksmith_";
 const here = dirname(fileURLToPath(import.meta.url));
 const dir = join(here, "fixtures", "golden", "sequences");
@@ -304,7 +321,7 @@ for (const file of readdirSync(dir).filter((f) => f.endsWith(".json")).sort()) {
                     wasm[K + "document_evaluate"](doc, false);
                     if (busy) wasm[K + busy[0]](doc, ...busy.slice(2));
                     try {
-                        command(wasm, model, doc, what.command);
+                        command(wasm, model, doc, inRadians(what.command));
                     } finally {
                         if (busy) wasm[K + busy[1]](doc);
                     }

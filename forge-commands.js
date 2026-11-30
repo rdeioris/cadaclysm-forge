@@ -1393,6 +1393,11 @@ const heldClass = {
 // Bodies.
 
 
+/// `len` finite numbers, else undefined.
+function nums(l, len) {
+    return Array.isArray(l) && l.length === len && l.every((x) => num(x) !== undefined) ? l.slice() : undefined;
+}
+
 const still = () => ({ tx: 0, ty: 0, angle: 0, scale: 1 });
 const noPlace = () => ({ offset: [0, 0, 0], turn: [0, 0, 0] });
 

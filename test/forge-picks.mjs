@@ -51,13 +51,13 @@ function sample() {
         { op: "add", node: { id: "plate", kind: "solid.cuboid", x: 12, y: 6, z: 2, at: [0, 0, -20], meta: { show: true } } },
         { op: "add", node: { id: "i1", kind: "solid.cuboid", x: 10, y: 20, z: 30, meta: { forge: { kind: "box" } } } },
         { op: "add", node: { id: "i2_inner", kind: "solid.cylinder", r: 5, h: 8 } },
-        { op: "add", node: { id: "i2", kind: "solid.transform", solid: "i2_inner", pivot: [1, 2, 3], turn_in: "world", turn: [30, 45, 10], by_in: "world", by: [3, 4, 5], meta: { forge: { kind: "cylinder" } } } },
+        { op: "add", node: { id: "i2", kind: "solid.transform", solid: "i2_inner", pivot: [1, 2, 3], turn_in: "world", turn: [30, 45, 10].map((d) => d * Math.PI / 180), by_in: "world", by: [3, 4, 5], meta: { forge: { kind: "cylinder" } } } },
     ] });
     evaluate(doc);
     const edges = withSolid(doc, "i1", (s) => pickRefs(wasm, s, false, [0, 3]));
     apply(doc, { op: "batch", ops: [
         { op: "add", node: { id: "i3_inner", kind: "solid.fillet", solid: "i1", edges, radius: 2 } },
-        { op: "add", node: { id: "i3", kind: "solid.transform", solid: "i3_inner", pivot: [0, 0, 0], turn_in: "world", turn: [0, 0, 60], by_in: "world", by: [40, 0, 0], meta: { forge: { kind: "fillet", edges: [0, 3] } } } },
+        { op: "add", node: { id: "i3", kind: "solid.transform", solid: "i3_inner", pivot: [0, 0, 0], turn_in: "world", turn: [0, 0, Math.PI / 3], by_in: "world", by: [40, 0, 0], meta: { forge: { kind: "fillet", edges: [0, 3] } } } },
     ] });
     evaluate(doc);
     return doc;

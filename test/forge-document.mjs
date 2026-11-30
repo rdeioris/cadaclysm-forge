@@ -212,7 +212,8 @@ const itemsOf = (doc) => pageItems(new Model(wasm, doc));
     assert.strictEqual(statuses.find((s) => s.id === "i2")?.state, "error", "the join is a stand-in");
     checkPinned(doc, name, [2]);
     const saved = wasm.cadaclysm_blacksmith_document_save(doc);
-    assert.strictEqual(saved, text, "the file saves to itself");
+    // Saved at the current format version (7: angles in radians, its own all 0), else the same text.
+    assert.strictEqual(saved, text.replace('"version": 2,', '"version": 7,'), "the file saves to itself");
     const again = openDocument(wasm, saved);
     assert.strictEqual(wasm.cadaclysm_blacksmith_document_save(again), saved, "the save opens to the same text");
     wasm.cadaclysm_blacksmith_document_free(again);
@@ -230,7 +231,13 @@ const itemsOf = (doc) => pageItems(new Model(wasm, doc));
     checkPinned(doc, file);
     const log = JSON.parse(wasm.cadaclysm_blacksmith_document_log(doc, "main")).map((c) => c.message);
     for (const op of ["sketch_pattern", "pattern", "mirror"]) assert.strictEqual(log.filter((m) => m === `forge: ${op}`).length, 1, `one ${op} commit`);
-    assert.strictEqual(wasm.cadaclysm_blacksmith_document_save(doc), text, "the file saves to itself");
+    // A version-2 file: it saves at version 7, its patterns' 360 degrees as radians (the
+    // kernel's migration), else as it was; that save opens to itself.
+    const saved = wasm.cadaclysm_blacksmith_document_save(doc);
+    assert.strictEqual(saved, text.replace('"version": 2,', '"version": 7,').replaceAll('"angle": 360', '"angle": 6.283185307179586'), "the file saves to itself");
+    const reopened = openDocument(wasm, saved);
+    assert.strictEqual(wasm.cadaclysm_blacksmith_document_save(reopened), saved, "the save opens to the same text");
+    wasm.cadaclysm_blacksmith_document_free(reopened);
     const kinds = () => itemsOf(doc).filter((it) => it.kind === "pattern" || it.kind === "instance").length;
     assert.strictEqual(kinds(), 2 + 5 + 1);
     for (let k = 0; k < 3; k++) wasm.cadaclysm_blacksmith_document_undo(doc);   // the mirror, the leg's set and the leg

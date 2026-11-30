@@ -43,7 +43,7 @@ assert.deepEqual(spotsOf(curve(2, "polyline", { points: [[0, 0], [1, 0], [1, 1]]
         curve(3, "arc", { x0: 10, y0: 0, xm: 13, ym: 3, x1: 10, y1: 6 }),
         curve(4, "circle", { cx: 20, cy: 20, r: 4 }),
         curve(5, "rect", { x0: 30, y0: 0, x1: 40, y1: 8 }),
-        curve(6, "polygon", { cx: 0, cy: 30, r: 5, sides: 6, angle: 15 }),
+        curve(6, "polygon", { cx: 0, cy: 30, r: 5, sides: 6, angle: 15 * Math.PI / 180 }),
         curve(7, "nurbs", { points: [[0, 50], [5, 55], [10, 50], [15, 55]], weights: null, degree: 3, closed: false }),
         curve(8, "ellipse", { cx: 50, cy: 50, rx: 6, ry: 3 }),
     ];
@@ -302,12 +302,12 @@ assert.equal(nextConstraintId(sketch([{ id: 4 }, { id: 9 }])), 10);
     assert.deepEqual(r.dropped.map((k) => k.id), [2, 3]);
 }
 // base is read before the stored constraints go in. An arc whose through-point
-// is off its mid-angle and a polygon at -30 degrees, untouched by an unrelated constraint,
+// is off its mid-angle and a polygon at -30 degrees (its angle radians), untouched by an unrelated constraint,
 // are not written; a line the constraint moved at build time is; a rebased curve is
 // skipped until it moves again.
 {
     const arc = curve(2, "arc", { x0: 10, y0: 0, xm: 0, ym: 10, x1: -6, y1: -8 });   // the through-point is not at the mid-angle
-    const poly = curve(3, "polygon", { cx: 40, cy: 0, r: 5, sides: 6, angle: -30 });
+    const poly = curve(3, "polygon", { cx: 40, cy: 0, r: 5, sides: 6, angle: -30 * Math.PI / 180 });
     const a = curve(4, "line", { x0: 0, y0: 30, x1: 10, y1: 30 });
     const b = curve(5, "line", { x0: 12, y0: 31, x1: 20, y1: 40 });
     const m = buildModel(w, sketch([{ id: 1, kind: "coincident", refs: [{ curve: 4, at: "end" }, { curve: 5, at: "start" }] }]), [arc, poly, a, b]);
@@ -742,7 +742,7 @@ function stackLinear(anchors) {
     assert.deepEqual(kinds(d), []);
     d = one(curve(6, "polyline", { points: [[0, 0], [5, 4], [10, 0]], closed: true }));
     assert.equal(d.entities.filter((e) => e.line).length, 3);
-    d = one(curve(7, "polygon", { cx: 0, cy: 0, r: 5, sides: 6, angle: 15 }));
+    d = one(curve(7, "polygon", { cx: 0, cy: 0, r: 5, sides: 6, angle: 15 * Math.PI / 180 }));
     assert.deepEqual(d.entities[1], { id: "7:ring", circle: ["7:centre", 5], construction: true });
     assert.deepEqual(kinds(d), [
         ...[0, 1, 2, 3, 4, 5].map((i) => ["point_on_circle", [`7:vertex:${i}`, "7:ring"]]),
@@ -820,7 +820,7 @@ function stackLinear(anchors) {
             curve(4, "arc", { x0: 0, y0: 26, xm: 3, ym: 23, x1: 0, y1: 20 }),
             curve(5, "circle", { cx: 20, cy: 20, r: 4 }),
             curve(6, "rect", { x0: 30, y0: 0, x1: 40, y1: 8 }),
-            curve(7, "polygon", { cx: 0, cy: 40, r: 5, sides: 6, angle: 15 }),
+            curve(7, "polygon", { cx: 0, cy: 40, r: 5, sides: 6, angle: 15 * Math.PI / 180 }),
             curve(8, "polyline", { points: [[50, 0], [55, 4], [60, 0]], closed: false }),
             curve(9, "polyline", { points: [[50, 10], [56, 10], [53, 15]], closed: true }),
             curve(10, "nurbs", { points: [[0, 50], [5, 55], [10, 50], [15, 55]], weights: null, degree: 3, closed: false }),
@@ -940,11 +940,11 @@ function sameAsKernel(m, lists, values = {}, what = "") {
             freeModel(w, m);
         }
     }
-    // how a record is written: an angle in degrees, `driving: false`, `sense` off auto, `end`
+    // how a record is written: an angle in radians, as the record holds it, `driving: false`, `sense` off auto, `end`
     const m = buildModel(w, sketch([]), cs);
     const one = (k) => { m.applied.push(k.id); m.kernelOf.set(k.id, -1); const l = sketchLists(m, cs, [k]).constraints.at(-1); m.kernelOf.delete(k.id); m.applied.pop(); return l; };
     const ang = one({ id: 1, kind: "angle", refs: [at("2:curve"), at("3:curve")], value: Math.PI / 6, driving: true });
-    assert.ok(Math.abs(ang.value - 30) <= 4 * Number.EPSILON * 30, String(ang.value));
+    assert.strictEqual(ang.value, Math.PI / 6);
     assert.deepEqual(one({ id: 1, kind: "distance", refs: [at("2:start"), at("2:end")], value: 4, driving: false }), { kind: "distance", a: "2:start", b: "2:end", value: 4, driving: false });
     assert.deepEqual(one({ id: 1, kind: "distance", refs: [at("2:start"), at("2:end")], value: 4, expr: "=a + 1", driving: true }), { kind: "distance", a: "2:start", b: "2:end", value: "=a + 1" });
     assert.deepEqual(one({ id: 1, kind: "tangent", refs: [at("2:curve"), at("4:curve")], sense: "auto", driving: true }), { kind: "tangent", a: "2:curve", b: "4:curve" });
@@ -1079,7 +1079,7 @@ const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} vs
 // A polygon with 7 sides as a feature: the polygon code, its spots under the curve's own keys,
 // and a record on two of its corners applies.
 {
-    const cs = [curve(2, "polygon", { cx: 5, cy: -3, r: 10, sides: 7, angle: 20 })];
+    const cs = [curve(2, "polygon", { cx: 5, cy: -3, r: 10, sides: 7, angle: 20 * Math.PI / 180 })];
     const records = [{ id: 1, kind: "distance", refs: [{ curve: 2, at: "vertex:0" }, { curve: 2, at: "vertex:3" }], value: 25, driving: true }];
     const features = [{ item: 9, kind: "polygon", curve: 2, sides: 7 }];
     const m = buildModel(w, sketch(records), cs, { features });
@@ -1100,7 +1100,7 @@ const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} vs
 
 // The polygon feature's corner 0 is where the curve's angle puts it (before any record).
 {
-    const cs = [curve(2, "polygon", { cx: 5, cy: -3, r: 10, sides: 7, angle: 20 })];
+    const cs = [curve(2, "polygon", { cx: 5, cy: -3, r: 10, sides: 7, angle: 20 * Math.PI / 180 })];
     const m = buildModel(w, sketch([]), cs, { features: [{ item: 9, kind: "polygon", curve: 2, sides: 7 }] });
     try {
         const [vx, vy] = w.cadaclysm_blacksmith_sketch_point(m.h, m.entity.get("2:vertex:0"));
@@ -1237,7 +1237,7 @@ const nearXY = ([x, y], t, what) => assert.ok(Math.abs(x - 10 * Math.cos(t)) < 1
 
 // The polygon with `sides` `=n`: at n = 7 the node is ok and side 6 is a place name, side 7 not.
 {
-    const cs = [curve(2, "polygon", { cx: 5, cy: -3, r: 10, sides: 7, angle: 20 })];
+    const cs = [curve(2, "polygon", { cx: 5, cy: -3, r: 10, sides: 7, angle: 20 * Math.PI / 180 })];
     const m = buildModel(w, sketch([]), cs, { features: [{ item: 9, kind: "polygon", curve: 2, sides: 7 }] });
     try {
         const lists = sketchLists(m, cs, [], { w, exprs: new Map([[9, { sides: "=n" }]]) });

@@ -10,7 +10,7 @@
     "base": "top",
     "offset": 0,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": null,
     "mid": null,
@@ -99,7 +99,7 @@
     "base": "top",
     "offset": 0,
     "hinge": 1,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": null,
     "mid": null,
@@ -1114,7 +1114,7 @@
     "base": "top",
     "offset": 0,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": {
      "body": 1,
@@ -1398,7 +1398,7 @@
      "cy": 55,
      "r": 9,
      "sides": 6,
-     "angle": 15
+     "angle": 0.2617993877991494
     },
     "hidden": false
    },
@@ -5062,7 +5062,7 @@
     "base": "top",
     "offset": 10,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": null,
     "mid": null,
@@ -5611,8 +5611,8 @@
      ],
      "turn": [
       0,
-      15,
-      20
+      0.2617993877991494,
+      0.3490658503988659
      ]
     }
    },
@@ -5650,8 +5650,8 @@
      ],
      "turn": [
       0,
-      30,
-      20
+      0.5235987755982988,
+      0.3490658503988659
      ]
     }
    },
@@ -5688,8 +5688,8 @@
      ],
      "turn": [
       0,
-      45,
-      20
+      0.7853981633974483,
+      0.3490658503988659
      ]
     }
    },
@@ -5727,8 +5727,8 @@
      ],
      "turn": [
       0,
-      60,
-      20
+      1.0471975511965976,
+      0.3490658503988659
      ]
     }
    },
@@ -5767,8 +5767,8 @@
      ],
      "turn": [
       0,
-      75,
-      20
+      1.3089969389957472,
+      0.3490658503988659
      ]
     }
    },
@@ -5806,8 +5806,8 @@
      ],
      "turn": [
       0,
-      90,
-      20
+      1.5707963267948966,
+      0.3490658503988659
      ]
     }
    },
@@ -5847,8 +5847,8 @@
      ],
      "turn": [
       0,
-      105,
-      20
+      1.8325957145940461,
+      0.3490658503988659
      ]
     }
    },
@@ -6133,7 +6133,7 @@
     "base": "front",
     "offset": 5,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": null,
     "mid": null,
@@ -6173,7 +6173,7 @@
     "base": "top",
     "offset": 0,
     "hinge": 4,
-    "tilt": 45,
+    "tilt": 0.7853981633974483,
     "path": null,
     "face": null,
     "mid": null,
@@ -6293,7 +6293,7 @@
     "base": "top",
     "offset": 0,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": 9,
     "face": null,
     "mid": null,
@@ -6401,7 +6401,7 @@
     "base": "top",
     "offset": 0,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": {
      "body": 1,
@@ -6527,7 +6527,7 @@
     "base": "top",
     "offset": 40,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": null,
     "mid": null,
@@ -6542,7 +6542,7 @@
     "base": "top",
     "offset": 0,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": null,
     "mid": [
@@ -6691,7 +6691,7 @@
     "base": "top",
     "offset": 0,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": null,
     "mid": null,
@@ -7331,7 +7331,7 @@
     "height": 12,
     "axis": null,
     "angle": 0,
-    "taper": 5,
+    "taper": 0.08726646259971647,
     "from": 5
    },
    {
@@ -7437,7 +7437,7 @@
     "height": 8,
     "axis": null,
     "angle": 0,
-    "taper": 5
+    "taper": 0.08726646259971647
    },
    {
     "id": 11,
@@ -7537,7 +7537,7 @@
       10
      ]
     ],
-    "angle": 270,
+    "angle": 4.71238898038469,
     "sheet": false,
     "from": 12
    },
@@ -7600,7 +7600,7 @@
       40
      ]
     ],
-    "angle": 180
+    "angle": 3.141592653589793
    },
    {
     "id": 16,
@@ -7610,7 +7610,7 @@
     "base": "top",
     "offset": 20,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": null,
     "mid": null,
@@ -7625,7 +7625,7 @@
     "base": "top",
     "offset": 40,
     "hinge": null,
-    "tilt": 30,
+    "tilt": 0.5235987755982988,
     "path": null,
     "face": null,
     "mid": null,
@@ -8620,7 +8620,7 @@
       5
      ],
      "turn": [
-      90,
+      1.5707963267948966,
       0,
       0
      ]
@@ -10204,7 +10204,7 @@
     "type": "circular",
     "axis": "z",
     "count": 6,
-    "angle": 360,
+    "angle": 6.283185307179586,
     "sources": [
      25
     ],

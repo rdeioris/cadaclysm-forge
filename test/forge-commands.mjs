@@ -24,6 +24,16 @@ const K = "cadaclysm_blacksmith_";
 const ALONG = kernelTakes(wasm, "sheet.split_by_curve", "along");
 // What the 0.14 layer answered for the same commands, recorded before it went.
 const answers = JSON.parse(readFileSync(new URL("./fixtures/layer-0.14-answers.json", import.meta.url), "utf8")).commands;
+/// Degrees -> radians: the 0.14 layer's answers hold its page angles in degrees.
+const D = Math.PI / 180;
+/// An item's page fields as the 0.14 layer answered them, its angles (a revolution's or a
+/// polygon's `angle`, `tilt`, `taper`, a place's `turn`) in radians as the page holds them now.
+function pageRadians(fields) {
+    const f = structuredClone(fields);
+    for (const k of ["angle", "tilt", "taper"]) if (typeof f[k] === "number") f[k] *= D;
+    if (Array.isArray(f.place?.turn)) f.place.turn = f.place.turn.map((v) => v * D);
+    return f;
+}
 
 // A new document, or the one file `text` opens.
 function fresh(text = undefined) {
@@ -137,8 +147,8 @@ const close = (a, b, tol = 1e-5) => {
     assert.strictEqual(t.item(3).kind, "polyline");
     // The other sketch modes: a tilted plane on a hinge curve, one along a path.
     t.run({ op: "add", id: 7, kind: "line", plane: "top", shape: { x0: 0, y0: 0, x1: 4, y1: 0 } });
-    t.run({ op: "sketch", id: 4, mode: "angle", hinge: 7, tilt: 30, path: null, face: null, mid: null, points: null });
-    assert.deepStrictEqual(t.node("i4_frame"), { id: "i4_frame", kind: "frame.tilted", hinge: "i7", tilt: 30 });
+    t.run({ op: "sketch", id: 4, mode: "angle", hinge: 7, tilt: 30 * D, path: null, face: null, mid: null, points: null });
+    assert.deepStrictEqual(t.node("i4_frame"), { id: "i4_frame", kind: "frame.tilted", hinge: "i7", tilt: 30 * D });
     t.run({ op: "sketch", id: 5, mode: "path", path: 3 });
     assert.deepStrictEqual(t.node("i5_frame"), { id: "i5_frame", kind: "frame.on_path", path: "i3" });
     assert.strictEqual(t.statusOf("i4_frame").state, "ok", JSON.stringify(t.statusOf("i4_frame")));
@@ -244,7 +254,7 @@ for (const [k, c] of [
     t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 1, y1: 0 } });
     t.run({ op: "add", id: 3, kind: "line", plane: "top", shape: { x0: 0, y0: 0, x1: 5, y1: 0 } });
     t.run({ op: "add", id: 4, kind: "rect", plane: "top", shape: { x0: 0, y0: 0, x1: 5, y1: 5 } });
-    t.run({ op: "sketch", id: 5, mode: "angle", hinge: 3, tilt: 45 });
+    t.run({ op: "sketch", id: 5, mode: "angle", hinge: 3, tilt: 45 * D });
     t.raw({ op: "batch", ops: [
         { op: "add", node: { id: "i9_src", kind: "profile.from_curves", curves: ["i4"] } },
         { op: "add", node: { id: "i9", kind: "solid.extrude", profile: "i9_src", distance: 5, name: "Extrusion 1", meta: { forge: { kind: "extrusion" } } } },
@@ -265,7 +275,7 @@ for (const [k, c] of [
     assert.deepStrictEqual(src.meta.forge.was, { kind: "profile.from_curves", curves: ["i4"] });
     assert.strictEqual(t.statusOf("i9").state, "blocked");
     assert.deepStrictEqual(t.node("i5_frame"), { id: "i5_frame", kind: "frame.offset", base: "xy", offset: 0 });
-    assert.deepStrictEqual([t.item(5).mode, t.item(5).hinge, t.item(5).tilt], ["angle", 3, 45]);
+    assert.deepStrictEqual([t.item(5).mode, t.item(5).hinge, t.item(5).tilt], ["angle", 3, 45 * D]);
     t.run({ op: "delete", ids: [8] });
     assert.strictEqual(t.node("f8_1"), undefined);
     assert.strictEqual(t.node("i6").frame, "xy");
@@ -578,13 +588,13 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
     const t = fresh();
     const seq = [
         { op: "add", id: 1, kind: "line", plane: "top", shape: { x0: 0, y0: 0, x1: 6, y1: 0 } },
-        { op: "sketch", id: 2, mode: "angle", hinge: 1, tilt: 35 },
+        { op: "sketch", id: 2, mode: "angle", hinge: 1, tilt: 35 * D },
         { op: "add", id: 3, kind: "rect", plane: 2, shape: { x0: -10, y0: -10, x1: 10, y1: 10 } },
         { op: "add", id: 4, kind: "circle", plane: 2, shape: { cx: 1, cy: 0, r: 3 } },
         { op: "surface", id: 5, loops: [[3], [4]], plane: 2 },
         { op: "solid", id: 6, from: 5, height: 8 },
-        { op: "set", id: 6, height: 9, taper: 3 },
-        { op: "set", id: 6, place: { offset: [1, 2, 3], turn: [10, 20, 30] }, transform: { tx: 1, ty: 2, angle: 0.3, scale: 1.5 } },
+        { op: "set", id: 6, height: 9, taper: 3 * D },
+        { op: "set", id: 6, place: { offset: [1, 2, 3], turn: [10 * D, 20 * D, 30 * D] }, transform: { tx: 1, ty: 2, angle: 0.3, scale: 1.5 } },
         { op: "add", id: 7, kind: "rect", plane: "front", shape: { x0: 20, y0: 0, x1: 24, y1: 4 } },
         { op: "sweep", id: 8, source: 7, kind: "revolution", axis: [[0, 0], [0, 1]], angle: Math.PI },
         { op: "set", id: 8, transform: { tx: 3, ty: -1, angle: 0.4, scale: 1.25 } },
@@ -613,7 +623,7 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
             op: "primitive", id: 30 + k, kind, plane: 2,
             dims: { box: [4, 6, 8], cylinder: [3, 7], cone: [3, 7], pyramid: [5, 4, 6], sphere: [5], torus: [6, 1], coil: [10, 1, 4, 3] }[kind],
         })),
-        { op: "set", id: 36, transform: { tx: 5, ty: 1, angle: 0.5, scale: 1 }, place: { offset: [0, 0, 7], turn: [0, 45, 0] } },
+        { op: "set", id: 36, transform: { tx: 5, ty: 1, angle: 0.5, scale: 1 }, place: { offset: [0, 0, 7], turn: [0, 45 * D, 0] } },
         { op: "set", id: 33, place: { offset: [1, 0, 0], turn: [Math.PI / 2, 0, 0] } },
     ];
     for (const cmd of seq) t.run(cmd);
@@ -622,7 +632,7 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
     for (const [n, fields] of answers.made.items) {
         const now = t.item(n);
         if (fields.kind === "revolution" && fields.sheet === undefined) assert.strictEqual(now.sheet, true);
-        const want = { ...fields }, got = { ...now };
+        const want = pageRadians(fields), got = { ...now };
         if (want.kind === "revolution" && want.sheet === undefined) delete got.sheet;
         assert.ok(close(got, want, 1e-12), `#${n}: ${JSON.stringify(got)} != ${JSON.stringify(want)}`);
         if (!isBody(t.model.item(n))) continue;
@@ -725,7 +735,7 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
         { op: "intersect", id: 9, parts: [7, 8], flush: true },
         box(10), at(10, 80, 40), box(11), at(11, 90, 40),
         { op: "join", id: 12, parts: [10, 11], flush: true },
-        { op: "set", id: 12, place: { offset: [0, 0, 5], turn: [0, 0, 10] }, transform: { tx: 1, ty: 2, angle: 0.2, scale: 1 } },
+        { op: "set", id: 12, place: { offset: [0, 0, 5], turn: [0, 0, 10 * D] }, transform: { tx: 1, ty: 2, angle: 0.2, scale: 1 } },
         box(13, 20), at(13, 0, 80),
         { op: "shell", id: 14, source: 13, thickness: 1, open: [1] },
         { op: "add", id: 15, kind: "rect", plane: "top", shape: { x0: 150, y0: 0, x1: 160, y1: 10 } },
@@ -736,7 +746,7 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
         { op: "prism", id: 20, from: 19, height: 3 },
         // A trim on a tilted sketch: its curve split along the sketch's normal.
         { op: "add", id: 21, kind: "line", plane: "top", shape: { x0: 0, y0: 50, x1: 10, y1: 50 } },
-        { op: "sketch", id: 22, mode: "angle", hinge: 21, tilt: 30 },
+        { op: "sketch", id: 22, mode: "angle", hinge: 21, tilt: 30 * D },
         { op: "add", id: 23, kind: "rect", plane: 22, shape: { x0: -20, y0: -20, x1: 20, y1: 20 } },
         { op: "surface", id: 24, loops: [[23]], plane: 22 },
         { op: "add", id: 25, kind: "circle", plane: 22, shape: { cx: 3, cy: -2, r: 8 } },
@@ -789,7 +799,7 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
     const verbs = new Set();
     let built = 0;
     for (const [n, fields] of answers.verbs.items) {
-        const got = t.item(n), want = { ...fields };
+        const got = t.item(n), want = pageRadians(fields);
         if (want.kind === "trim") {
             assert.ok(close(got.faceRefs, want.faceRefs, 1e-6), `#${n}: ${JSON.stringify(got.faceRefs)}`);
             delete got.faceRefs;
@@ -1015,30 +1025,30 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
 if (ALONG) {
     const t = fresh();
     t.run({ op: "add", id: 1, kind: "line", plane: "top", shape: { x0: 0, y0: 50, x1: 10, y1: 50 } });
-    t.run({ op: "sketch", id: 2, mode: "angle", hinge: 1, tilt: 30 });
+    t.run({ op: "sketch", id: 2, mode: "angle", hinge: 1, tilt: 30 * D });
     t.run({ op: "add", id: 3, kind: "rect", plane: 2, shape: { x0: -20, y0: -20, x1: 20, y1: 20 } });
     t.run({ op: "surface", id: 4, loops: [[3]], plane: 2 });
     t.run({ op: "add", id: 5, kind: "circle", plane: 2, shape: { cx: 3, cy: -2, r: 8 } });
     t.run({ op: "trim", id: 6, sheet: 4, tool: 5 });
     assert.deepStrictEqual([t.node("i6_split").along, t.node("i6_split").direction], [t.node("i5").frame, undefined]);
-    const { op } = t.run({ op: "set", id: 2, tilt: 60 });
+    const { op } = t.run({ op: "set", id: 2, tilt: 60 * D });
     assert.deepStrictEqual(op.ops.map((o) => [o.op, o.id]), [["set", "i2_frame"]]);
     assert.strictEqual(t.statusOf("i6").state, "ok");
-    t.raw({ op: "set", id: "i2_frame", fields: { tilt: 45 } });
+    t.raw({ op: "set", id: "i2_frame", fields: { tilt: 45 * D } });
     assert.strictEqual(t.statusOf("i6").state, "ok");
     t.free();
 }
 {
     const t = fresh();
     t.run({ op: "add", id: 1, kind: "line", plane: "top", shape: { x0: 0, y0: 50, x1: 10, y1: 50 } });
-    t.run({ op: "sketch", id: 2, mode: "angle", hinge: 1, tilt: 30 });
+    t.run({ op: "sketch", id: 2, mode: "angle", hinge: 1, tilt: 30 * D });
     t.run({ op: "add", id: 3, kind: "rect", plane: 2, shape: { x0: -20, y0: -20, x1: 20, y1: 20 } });
     t.run({ op: "surface", id: 4, loops: [[3]], plane: 2 });
     t.run({ op: "add", id: 5, kind: "circle", plane: 2, shape: { cx: 3, cy: -2, r: 8 } });
     t.run({ op: "trim", id: 6, sheet: 4, tool: 5 });
     if (!ALONG) {
     assert.ok(close(t.node("i6_split").direction, [0, -0.5, Math.sqrt(3) / 2], 1e-12), JSON.stringify(t.node("i6_split").direction));
-    const { op } = t.run({ op: "set", id: 2, tilt: 60 });
+    const { op } = t.run({ op: "set", id: 2, tilt: 60 * D });
     assert.deepStrictEqual(op.ops.map((o) => [o.op, o.id]), [["set", "i2_frame"], ["set", "i6_split"]]);
     assert.ok(close(t.node("i6_split").direction, [0, -Math.sqrt(3) / 2, 0.5], 1e-12), JSON.stringify(t.node("i6_split").direction));
     assert.strictEqual(t.statusOf("i6").state, "ok");
@@ -1208,7 +1218,7 @@ function refused(t, cmd, words) {
     refused(t, { ...circ, ids: [2, 4] }, /^sketch_pattern: #4 is not a curve on sketch #1/);
     refused(t, { ...circ, count: 1 }, /^sketch_pattern: `count` must be/);
     refused(t, { ...circ, angle: 0 }, /^sketch_pattern: the angle must be/);
-    refused(t, { ...circ, angle: 400 }, /^sketch_pattern: the angle must be/);
+    refused(t, { ...circ, angle: 400 * D }, /^sketch_pattern: the angle must be/);
     refused(t, { op: "sketch_pattern", sketch: 1, ids: [2], type: "rectangular", d1: [0, 0], count1: 3, spacing1: 5, count2: 1, copies: [10, 11] }, /^sketch_pattern: a zero direction/);
     t.free();
 }
@@ -1442,9 +1452,9 @@ function refused(t, cmd, words) {
     const t = fresh();
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: -10, x1: 0, y1: 10 } });
-    t.run({ op: "add", id: 3, kind: "polygon", plane: 1, shape: { cx: 5, cy: -5, r: 2, sides: 5, angle: 10 } });
+    t.run({ op: "add", id: 3, kind: "polygon", plane: 1, shape: { cx: 5, cy: -5, r: 2, sides: 5, angle: 10 * D } });
     t.run({ op: "sketch_mirror", sketch: 1, ids: [3], line: 2, copies: [4] });
-    assert.ok(close(t.item(4).shape, { cx: -5, cy: -5, r: 2, sides: 5, angle: 170 }, 1e-9), JSON.stringify(t.item(4).shape));
+    assert.ok(close(t.item(4).shape, { cx: -5, cy: -5, r: 2, sides: 5, angle: 170 * D }, 1e-9), JSON.stringify(t.item(4).shape));
     for (const [id, shape] of solvedSketch(t, 1)) assert.ok(close(shape, t.item(id).shape, 1e-9), `#${id} moved on a re-solve`);
     t.free();
 }
@@ -1956,7 +1966,7 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
 // turned: the chord along the angle; on an origin plane, no records anywhere
 {
     const t = fresh();
-    t.run(airfoil({ id: 1, plane: "top", at: [1, 2], angle: 90, code: "0012", naca: NACA("0012"), chord: 40 }));
+    t.run(airfoil({ id: 1, plane: "top", at: [1, 2], angle: 90 * D, code: "0012", naca: NACA("0012"), chord: 40 }));
     const pts = t.item(1).shape.points;
     assert.ok(close(pts[0], [1, 42], 1e-9), `the trailing edge at ${pts[0]}`);
     assert.deepStrictEqual(pts[0], pts[pts.length - 1]);
@@ -2022,8 +2032,8 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
 {
     const t = fresh();
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
-    t.run(airfoil({ id: 2, plane: 1, at: [3, 4], angle: 30 }));
-    t.run(airfoil({ id: 9, plane: 1, at: [3, 4], angle: 30, code: "4412", naca: NACA("4412") }));
+    t.run(airfoil({ id: 2, plane: 1, at: [3, 4], angle: 30 * D }));
+    t.run(airfoil({ id: 9, plane: 1, at: [3, 4], angle: 30 * D, code: "4412", naca: NACA("4412") }));
     const fresh4412 = t.item(9).shape.points;
     const before = JSON.stringify(t.nodes());
     const r = t.run({ op: "set", id: 2, airfoil: { code: "4412", naca: NACA("4412") } });
@@ -2117,11 +2127,11 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
         { pr: 1, pw: "=pr / 2" }, 2, { "dims.0": "=pr", "dims.1": "=pw" }, [["i2", ["radius"], "=pr"], ["i2", ["thickness"], "=pw"]]).free();
     // An extrusion's height and taper.
     const profile = [{ op: "add", id: 1, kind: "rect", plane: "top", shape: { x0: 0, y0: 0, x1: 10, y1: 6 } }, { op: "surface", id: 2, loops: [[1]], plane: "top" }];
-    direct([...profile, { op: "solid", id: 3, from: 2, height: 8 }, { op: "set", id: 3, taper: 3 }], { hh: 8, tp: 3 }, 3,
+    direct([...profile, { op: "solid", id: 3, from: 2, height: 8 }, { op: "set", id: 3, taper: 3 * D }], { hh: 8, tp: "=3 deg" }, 3,
         { height: "=hh", taper: "=tp" }, [["i3", ["distance"], "=hh"], ["i3", ["taper"], "=tp"]]).free();
     // A revolution's angle.
     direct([{ op: "add", id: 1, kind: "rect", plane: "front", shape: { x0: 20, y0: 0, x1: 24, y1: 4 } }, { op: "sweep", id: 2, source: 1, kind: "revolution", axis: [[0, 0], [0, 1]], angle: Math.PI }],
-        { half: "=90 * 2" }, 2, { angle: "=half" }, [["i2", ["angle"], "=half"]]).free();
+        { half: "=90 deg * 2" }, 2, { angle: "=half" }, [["i2", ["angle"], "=half"]]).free();
     // A shell's and a thicken's thickness, a fillet's radius.
     direct([{ op: "primitive", id: 1, kind: "box", plane: "top", dims: [20, 20, 20] }, { op: "shell", id: 2, source: 1, thickness: 1, open: [0] }],
         { th: 1 }, 2, { thickness: "=th" }, [["i2", ["thickness"], "=th"]]).free();
@@ -2130,18 +2140,18 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
         { fr: 2 }, 2, { radius: "=fr" }, [["i2", ["radius"], "=fr"]]).free();
     // A sketch's offset and tilt: its frame node's.
     direct([{ op: "sketch", id: 1, mode: "offset", base: "top", offset: 5 }], { so: 5 }, 1, { offset: "=so" }, [["i1_frame", ["offset"], "=so"]], ["i1_frame"]).free();
-    direct([{ op: "add", id: 7, kind: "line", plane: "top", shape: { x0: 0, y0: 0, x1: 4, y1: 0 } }, { op: "sketch", id: 4, mode: "angle", hinge: 7, tilt: 30 }],
-        { tl: "=60 / 2" }, 4, { tilt: "=tl" }, [["i4_frame", ["tilt"], "=tl"]], ["i4_frame"]).free();
+    direct([{ op: "add", id: 7, kind: "line", plane: "top", shape: { x0: 0, y0: 0, x1: 4, y1: 0 } }, { op: "sketch", id: 4, mode: "angle", hinge: 7, tilt: 30 * D }],
+        { tl: "=60 deg / 2" }, 4, { tilt: "=tl" }, [["i4_frame", ["tilt"], "=tl"]], ["i4_frame"]).free();
     // A body's X / Y / Z and its turns, on an offset plane (its point's Z is 10, -10).
     for (const off of [10, -10]) {
         const t = direct([{ op: "sketch", id: 1, mode: "offset", base: "top", offset: off }, { op: "primitive", id: 2, kind: "box", plane: 1, dims: [4, 4, 4] },
-            { op: "set", id: 2, place: { offset: [5, -3, 2], turn: [0, 0, 30] } }], { x0: 5, z0: off + 2, tz: 30 }, 2,
+            { op: "set", id: 2, place: { offset: [5, -3, 2], turn: [0, 0, 30 * D] } }], { x0: 5, z0: off + 2, tz: "=30 deg" }, 2,
             { X: "=x0", Y: "=-3", Z: "=z0", "place.turn.2": "=tz" },
             [["i2", ["by", 0], "=x0"], ["i2", ["by", 1], "=-3"], ["i2", ["by", 2], off > 0 ? "=(z0) - 10" : "=(z0) + 10"], ["i2", ["turn", 2], "=tz"]]);
         assert.strictEqual(t.node("i2").kind, "solid.transform");
         assert.strictEqual(t.node("i2").turn_in, "world");
         // A set's `exprs` merges: null drops one key, a number goes back into the node.
-        t.run({ op: "set", id: 2, place: { offset: [7, -3, 2], turn: [0, 0, 30] }, exprs: { X: null } });
+        t.run({ op: "set", id: 2, place: { offset: [7, -3, 2], turn: [0, 0, 30 * D] }, exprs: { X: null } });
         assert.deepStrictEqual(t.item(2).exprs, { Y: "=-3", Z: "=z0", "place.turn.2": "=tz" });
         assert.deepStrictEqual([t.node("i2").by[0], t.item(2).place.offset[0]], [7, 7]);
         // A move sets the place by numbers: the expressions it moves go.
@@ -2156,8 +2166,8 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     // A pattern's count and angle (circular), count and spacing (along); its instances as
     // the numbers made them.
     const box1 = { op: "primitive", id: 1, kind: "box", plane: "top", dims: [4, 4, 4] };
-    direct([box1, { op: "set", id: 1, place: { offset: [20, 0, 0], turn: [0, 0, 0] } }, { op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", count: 4, angle: 270, instances: [3, 4, 5] }],
-        { n: 4, ang: "=90 * 3" }, 2, { count: "=n", angle: "=ang" }, [["i2_at", ["count"], "=n"], ["i2_at", ["angle"], "=ang"]], ["i3", "i4", "i5"]).free();
+    direct([box1, { op: "set", id: 1, place: { offset: [20, 0, 0], turn: [0, 0, 0] } }, { op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", count: 4, angle: 3 * Math.PI / 2, instances: [3, 4, 5] }],
+        { n: 4, ang: "=90 deg * 3" }, 2, { count: "=n", angle: "=ang" }, [["i2_at", ["count"], "=n"], ["i2_at", ["angle"], "=ang"]], ["i3", "i4", "i5"]).free();
     direct([box1, { op: "add", id: 6, kind: "line", plane: "top", shape: { x0: 0, y0: 0, x1: 60, y1: 0 } },
         { op: "pattern", id: 2, sources: [1], type: "along", path: 6, count: 3, spacing: 10, instances: [3, 4] }],
         { n: 3, sp: 10 }, 2, { count: "=n", spacing: "=sp" }, [["i2_at", ["count"], "=n"], ["i2_at", ["spacing"], "=sp"]], ["i3", "i4"]).free();
@@ -2367,19 +2377,19 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
         got.forEach((r, k) => assert.ok(close(r[3], want[k][3], 1e-6), `#${r[0]}: ${JSON.stringify(r[3])} != ${JSON.stringify(want[k][3])}`));
     };
     const t = fresh();
-    t.run({ op: "params", set: { n: 4, ang: 270 } });
+    t.run({ op: "params", set: { n: 4, ang: "=270 deg" } });
     box(t);
-    t.run({ op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", count: 4, angle: 270, instances: [3, 4, 5], exprs: { count: "=n", angle: "=ang" } });
+    t.run({ op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", count: 4, angle: 3 * Math.PI / 2, instances: [3, 4, 5], exprs: { count: "=n", angle: "=ang" } });
     const before = JSON.stringify(t.nodes());
-    same(listOf(t), direct({ count: 4, angle: 270 }, [3, 4, 5]));
+    same(listOf(t), direct({ count: 4, angle: 3 * Math.PI / 2 }, [3, 4, 5]));
     // Up: n 4 -> 6, the row names the new ids.
     const rev = t.revision();
     t.run({ op: "params", set: { n: 6 }, values: [{ id: 2, key: "count", value: 6, instances: [3, 4, 5, 6, 7] }] });
     assert.strictEqual(t.revision(), rev + 1);
     assert.deepStrictEqual([t.item(2).count, t.item(2).instances, t.item(2).exprs], [6, [3, 4, 5, 6, 7], { count: "=n", angle: "=ang" }]);
-    same(listOf(t), direct({ count: 6, angle: 270 }, [3, 4, 5, 6, 7]));
+    same(listOf(t), direct({ count: 6, angle: 3 * Math.PI / 2 }, [3, 4, 5, 6, 7]));
     // The angle alone: the instances follow, no id changes.
-    t.run({ op: "params", set: { ang: 180 }, values: [{ id: 2, key: "angle", value: 180 }] });
+    t.run({ op: "params", set: { ang: "=180 deg" }, values: [{ id: 2, key: "angle", value: Math.PI }] });
     same(listOf(t), direct({ count: 6, angle: Math.PI }, [3, 4, 5, 6, 7]));
     // Down: n 6 -> 3, the ids past the count go.
     t.run({ op: "params", set: { n: 3 }, values: [{ id: 2, key: "count", value: 3 }] });
@@ -2390,9 +2400,9 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     refused(t, { op: "params", set: { n: 5 }, values: [{ id: 2, key: "count", value: 5 }] }, /^pattern: fewer `instances` ids than instances/);
     // Undo, three steps: back to the pattern of 4 and its parameters.
     for (let k = 0; k < 3; k++) t.model.refresh(wasm[K + "document_undo"](t.doc));
-    assert.deepStrictEqual(JSON.parse(wasm[K + "document_params"](t.doc)), { n: 4, ang: 270 });
+    assert.deepStrictEqual(JSON.parse(wasm[K + "document_params"](t.doc)), { n: 4, ang: "=270 deg" });
     assert.strictEqual(JSON.stringify(t.nodes()), before);
-    same(listOf(t), direct({ count: 4, angle: 270 }, [3, 4, 5]));
+    same(listOf(t), direct({ count: 4, angle: 3 * Math.PI / 2 }, [3, 4, 5]));
     t.free();
 }
 
@@ -2635,10 +2645,10 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     t.free();
 }
 
-// An angle: its expression in degrees, stored in radians.
+// An angle: its expression the language's (radians; `30 deg` for degrees), stored in radians.
 {
     const t = fresh();
-    t.run({ op: "params", set: { t: 30 } });
+    t.run({ op: "params", set: { t: "=30 deg" } });
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
     t.run({ op: "add", id: 3, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10 * Math.cos(Math.PI / 6), y1: 10 * Math.sin(Math.PI / 6) } });
@@ -2649,7 +2659,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
         { id: 3, kind: "horizontal", refs: [at(2, "start"), at(2, "end")] },
         { id: 4, kind: "angle", refs: [at(2, "curve"), at(3, "curve")], value: Math.PI / 6, driving: true, expr: "=t" },
     ] }] });
-    t.run({ op: "params", set: { t: 45 } });
+    t.run({ op: "params", set: { t: "=45 deg" } });
     assert.ok(Math.abs(t.item(1).constraints[3].value - Math.PI / 4) < 1e-12);
     const a = t.item(2).shape, b = t.item(3).shape;
     const deg = (Math.atan2(b.y1 - b.y0, b.x1 - b.x0) - Math.atan2(a.y1 - a.y0, a.x1 - a.x0)) * 180 / Math.PI;
@@ -2695,7 +2705,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
     assert.deepStrictEqual(t.node("i3_frame"), { id: "i3_frame", kind: "frame.offset", base: "xy", offset: 36 });
     t.run({ op: "sketch_copy", sketch: 1, id: 5, copies: [6], base: "front" });
     assert.deepStrictEqual([t.item(5).offset, t.item(5).exprs?.offset, t.node("i5_frame").offset], [5, "=h", "=h"]);
-    t.run({ op: "sketch_copy", sketch: 1, id: 7, copies: [8], mode: "angle", hinge: 9, tilt: 30 });
+    t.run({ op: "sketch_copy", sketch: 1, id: 7, copies: [8], mode: "angle", hinge: 9, tilt: 30 * D });
     assert.strictEqual(t.item(7).exprs?.offset, undefined);
     t.run({ op: "sketch_copy", sketch: 1, id: 10, copies: [11], offset: 25, exprs: { offset: "=h * 5" } });
     assert.deepStrictEqual([t.item(10).offset, t.item(10).exprs, t.node("i10_frame").offset], [25, { offset: "=h * 5" }, "=h * 5"]);
@@ -2720,7 +2730,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
 // A sketch pattern's and a mirror's copies follow the source's dimension through the records
 // the session made (no `expr` of their own); the pattern's angle record takes one too.
 {
-    const t = plateDoc({ hole_d: 22, step: 60 }, { 3: "=hole_d" });
+    const t = plateDoc({ hole_d: 22, step: "=60 deg" }, { 3: "=hole_d" });
     t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8, 9, 10] });
     const holes = [3, ...t.model.items().filter((it) => it.kind === "circle" && it.id !== 3).map((it) => it.id)];
     assert.strictEqual(holes.length, 6);
@@ -2739,7 +2749,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
         return at.map((a) => Math.round(((a - at[0]) % 360 + 360) % 360 * 1e6) / 1e6).sort((x, y) => x - y);
     };
     assert.deepStrictEqual(steps(), [0, 60, 120, 180, 240, 300]);
-    t.run({ op: "params", set: { step: 50 } });
+    t.run({ op: "params", set: { step: "=50 deg" } });
     assert.deepStrictEqual(steps(), [0, 50, 100, 150, 200, 250]);
     t.free();
     // A mirror about a line.
@@ -3103,7 +3113,7 @@ const curveItems = (t) => pageItems(t.model).filter((c) => c.kind !== "sketch");
         ["arc", { x0: 0, y0: 10, xm: 7.07, ym: 7.07, x1: 10, y1: 0 }, "centre", "curve.from_sketch", true],
         ["circle", { cx: 3, cy: -2, r: 7.5 }, "centre", "curve.from_sketch"],
         ["rect", { x0: -3, y0: -1, x1: 12, y1: 8 }, "corner:0", "curve.from_sketch_chain"],
-        ["polygon", { cx: 5, cy: 2, r: 13, sides: 5, angle: 17 }, "centre", "curve.from_sketch_chain"],
+        ["polygon", { cx: 5, cy: 2, r: 13, sides: 5, angle: 17 * D }, "centre", "curve.from_sketch_chain"],
         ["polyline", { points: [[0, 0], [10, 2], [12, 9]], closed: false }, "vertex:0", "curve.from_sketch_chain"],
         ["polyline", { points: [[0, 0], [10, 2], [12, 9]], closed: true }, "vertex:0", "curve.from_sketch_chain"],
         ["nurbs", { points: [[0, 0], [5, 5], [10, 0], [15, 5]], degree: 3, closed: false }, "vertex:0", "curve.from_sketch"],
@@ -3139,7 +3149,7 @@ const curveItems = (t) => pageItems(t.model).filter((c) => c.kind !== "sketch");
     const t = fresh();
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "arc", plane: 1, shape: { x0: 0, y0: 10, xm: 7.07, ym: 7.07, x1: 10, y1: 0 } });
-    t.run({ op: "sketch", id: 3, mode: "angle", hinge: 2, tilt: 30 });
+    t.run({ op: "sketch", id: 3, mode: "angle", hinge: 2, tilt: 30 * D });
     const frame = () => {
         wasm[K + "document_evaluate"](t.doc, false);
         return JSON.parse(wasm[K + "document_value"](t.doc, "i3_frame"));
@@ -3197,10 +3207,10 @@ const sameF32 = (a, b) => a.length === b.length && a.every((x, i) => Object.is(x
     }
     t.free();
 }
-// An angle: raw t 30 -> 45, the record reads pi/4 and the lines stand 45 degrees apart.
+// An angle: raw t 30 deg -> 45 deg, the record reads pi/4 and the lines stand 45 degrees apart.
 {
     const t = fresh();
-    t.run({ op: "params", set: { t: 30 } });
+    t.run({ op: "params", set: { t: "=30 deg" } });
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10, y1: 0 } });
     t.run({ op: "add", id: 3, kind: "line", plane: 1, shape: { x0: 0, y0: 0, x1: 10 * Math.cos(Math.PI / 6), y1: 10 * Math.sin(Math.PI / 6) } });
@@ -3211,7 +3221,7 @@ const sameF32 = (a, b) => a.length === b.length && a.every((x, i) => Object.is(x
         { id: 3, kind: "horizontal", refs: [at(2, "start"), at(2, "end")] },
         { id: 4, kind: "angle", refs: [at(2, "curve"), at(3, "curve")], value: Math.PI / 6, driving: true, expr: "=t" },
     ] }] });
-    t.raw({ op: "param", name: "t", value: 45 });
+    t.raw({ op: "param", name: "t", value: "=45 deg" });
     assert.ok(Math.abs(t.item(1).constraints[3].value - Math.PI / 4) < 1e-12, String(t.item(1).constraints[3].value));
     const a = t.item(2).shape, b = t.item(3).shape;
     const deg = (Math.atan2(b.y1 - b.y0, b.x1 - b.x0) - Math.atan2(a.y1 - a.y0, a.x1 - a.x0)) * 180 / Math.PI;
