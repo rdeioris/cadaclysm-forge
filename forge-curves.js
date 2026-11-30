@@ -42,8 +42,12 @@ export function parseEdges(flat) {
 }
 
 // Quaternions `[x, y, z, w]`, for a body's turn in the world: made from an axis and an
-// angle or from turns about the world axes (X, then Y, then Z, in degrees), composed,
-// and read back as either. Enough for the place a drag composes and the fields show.
+// angle or from turns about the world axes (X, then Y, then Z, in radians, as the document's
+// `solid.transform` `turn` holds them), composed, and read back as either. Enough for the
+// place a drag composes and the fields show.
+/// The kernel's factor (`cadaclysm_expr::RADIANS_PER_DEGREE`, angle-field.js's).
+export const RADIANS_PER_DEGREE = 0.017453292519943295;
+
 export const Q = {
     fromAxisAngle: (axis, angle) => { const u = V.unit(axis); if (!u) return [0, 0, 0, 1]; const s = Math.sin(angle / 2); return [u[0] * s, u[1] * s, u[2] * s, Math.cos(angle / 2)]; },
     mul: (a, b) => [
@@ -51,18 +55,15 @@ export const Q = {
         a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
         a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
         a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]],
-    fromEuler: ([rx, ry, rz]) => {
-        const d = Math.PI / 180;
-        return Q.mul(Q.fromAxisAngle([0, 0, 1], rz * d), Q.mul(Q.fromAxisAngle([0, 1, 0], ry * d), Q.fromAxisAngle([1, 0, 0], rx * d)));
-    },
+    fromEuler: ([rx, ry, rz]) => Q.mul(Q.fromAxisAngle([0, 0, 1], rz), Q.mul(Q.fromAxisAngle([0, 1, 0], ry), Q.fromAxisAngle([1, 0, 0], rx))),
     toEuler: ([x, y, z, w]) => {
-        // The X-then-Y-then-Z angles that make this turn back.
-        const d = 180 / Math.PI;
+        // The X-then-Y-then-Z angles that make this turn back, radians, each rounded to a
+        // millionth of a degree (a quarter turn is exactly `90 * RADIANS_PER_DEGREE`).
         const sy = Math.max(-1, Math.min(1, 2 * (w * y - z * x)));
-        const rx = Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * d;
-        const ry = Math.asin(sy) * d;
-        const rz = Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * d;
-        return [rx, ry, rz].map((v) => Math.round(v * 1e6) / 1e6);
+        const rx = Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y));
+        const ry = Math.asin(sy);
+        const rz = Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z));
+        return [rx, ry, rz].map((v) => { const r = Math.round(v / RADIANS_PER_DEGREE * 1e6) / 1e6 * RADIANS_PER_DEGREE; return r === 0 ? 0 : r; });
     },
     toAxisAngle: ([x, y, z, w]) => {
         const s = Math.hypot(x, y, z);

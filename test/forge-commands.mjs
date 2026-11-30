@@ -537,14 +537,14 @@ for (const [k, c] of [
 {
     const t = fresh();
     t.run({ op: "add", id: 1, kind: "rect", plane: "front", shape: { x0: 20, y0: 0, x1: 24, y1: 4 } });
-    t.run({ op: "sweep", id: 2, source: 1, kind: "revolution", axis: [[0, 0], [0, 1]], angle: 270 });
-    assert.deepStrictEqual(t.node("i2"), { id: "i2", kind: "solid.revolve_open_in_plane", name: "Revolution 1", meta: { forge: { kind: "revolution", source: null, holes: 0, height: 0, axis: [[0, 0], [0, 1]] } }, profile: "i2_src", frame: "xz", from: [0, 0], to: [0, 1], angle: 270 });
+    t.run({ op: "sweep", id: 2, source: 1, kind: "revolution", axis: [[0, 0], [0, 1]], angle: 3 * Math.PI / 2 });
+    assert.deepStrictEqual(t.node("i2"), { id: "i2", kind: "solid.revolve_open_in_plane", name: "Revolution 1", meta: { forge: { kind: "revolution", source: null, holes: 0, height: 0, axis: [[0, 0], [0, 1]] } }, profile: "i2_src", frame: "xz", from: [0, 0], to: [0, 1], angle: 3 * Math.PI / 2 });
     assert.strictEqual(t.node("i2_src").open, true);
     t.run({ op: "set", id: 2, transform: { tx: 3, ty: -1, angle: 0.5, scale: 1 } });
     assert.deepStrictEqual(t.nodes().map((n) => n.id), ["i1", "i2_src", "i2_inner", "i2"]);
     const moved = t.node("i2");
     assert.deepStrictEqual([moved.kind, moved.solid, moved.frame, moved.pivot, moved.by, moved.turn_in], ["solid.transform", "i2_inner", "xz", [22, 2, 0], [3, -1, 0], undefined]);
-    assert.ok(Math.abs(moved.turn[2] - 0.5 * 180 / Math.PI) < 1e-12);
+    assert.strictEqual(moved.turn[2], 0.5);
     assert.deepStrictEqual(t.node("i2_inner").from, [0, 0]);
     assert.deepStrictEqual(t.item(2).transform, { tx: 3, ty: -1, angle: 0.5, scale: 1 });
     // Scaled about the pivot (22, 2): the profile's scale, and the axis scaled with it.
@@ -586,7 +586,7 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
         { op: "set", id: 6, height: 9, taper: 3 },
         { op: "set", id: 6, place: { offset: [1, 2, 3], turn: [10, 20, 30] }, transform: { tx: 1, ty: 2, angle: 0.3, scale: 1.5 } },
         { op: "add", id: 7, kind: "rect", plane: "front", shape: { x0: 20, y0: 0, x1: 24, y1: 4 } },
-        { op: "sweep", id: 8, source: 7, kind: "revolution", axis: [[0, 0], [0, 1]], angle: 180 },
+        { op: "sweep", id: 8, source: 7, kind: "revolution", axis: [[0, 0], [0, 1]], angle: Math.PI },
         { op: "set", id: 8, transform: { tx: 3, ty: -1, angle: 0.4, scale: 1.25 } },
         { op: "add", id: 9, kind: "rect", plane: "top", shape: { x0: 30, y0: 0, x1: 34, y1: 4 } },
         { op: "sweep", id: 10, source: 9, kind: "extrusion", height: 5, taper: 0 },
@@ -607,14 +607,14 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
         { op: "lofted", id: 25, from: 22, to: 24 },
         { op: "add", id: 26, kind: "rect", plane: "top", shape: { x0: 80, y0: 1, x1: 84, y1: 4 } },
         { op: "surface", id: 27, loops: [[26]], plane: "top" },
-        { op: "revolved", id: 28, from: 27, axis: [[80, 0], [81, 0]], angle: 90 },
+        { op: "revolved", id: 28, from: 27, axis: [[80, 0], [81, 0]], angle: Math.PI / 2 },
         { op: "set", id: 28, transform: { tx: 1, ty: 0, angle: 0.25, scale: 1 } },
         ...["box", "cylinder", "cone", "pyramid", "sphere", "torus", "coil"].map((kind, k) => ({
             op: "primitive", id: 30 + k, kind, plane: 2,
             dims: { box: [4, 6, 8], cylinder: [3, 7], cone: [3, 7], pyramid: [5, 4, 6], sphere: [5], torus: [6, 1], coil: [10, 1, 4, 3] }[kind],
         })),
         { op: "set", id: 36, transform: { tx: 5, ty: 1, angle: 0.5, scale: 1 }, place: { offset: [0, 0, 7], turn: [0, 45, 0] } },
-        { op: "set", id: 33, place: { offset: [1, 0, 0], turn: [90, 0, 0] } },
+        { op: "set", id: 33, place: { offset: [1, 0, 0], turn: [Math.PI / 2, 0, 0] } },
     ];
     for (const cmd of seq) t.run(cmd);
     const statuses = JSON.parse(wasm[K + "document_evaluate"](t.doc, false));
@@ -1111,7 +1111,7 @@ function refused(t, cmd, words) {
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
     const before = JSON.stringify(t.nodes());
-    t.run({ op: "sketch_pattern", sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [3, 4, 5, 6, 7, 8, 9] });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [3, 4, 5, 6, 7, 8, 9] });
     const copies = [3, 4, 5, 6, 7].map((n) => t.item(n));
     assert.deepStrictEqual(copies.map((c) => [c.kind, c.plane, c.name]), [3, 4, 5, 6, 7].map((n) => ["circle", 1, `Circle ${n - 1}`]));
     copies.forEach((c, i) => {
@@ -1162,7 +1162,7 @@ function refused(t, cmd, words) {
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 5, cy: 5, r: 1 } });
     t.run({ op: "add", id: 3, kind: "line", plane: 1, shape: { x0: 10, y0: 5, x1: 12, y1: 5 } });
-    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: { curve: 2, at: "centre" }, count: 3, angle: 180, copies: [4, 5, 6, 7] });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: { curve: 2, at: "centre" }, count: 3, angle: Math.PI, copies: [4, 5, 6, 7] });
     const [a, b] = [t.item(4).shape, t.item(5).shape];
     assert.ok(near(a.x0, 5) && near(a.y0, 10) && near(a.x1, 5) && near(a.y1, 12), JSON.stringify(a));
     assert.ok(near(b.x0, 0) && near(b.y0, 5) && near(b.x1, -2) && near(b.y1, 5), JSON.stringify(b));
@@ -1189,7 +1189,7 @@ function refused(t, cmd, words) {
     assert.deepStrictEqual([t.item(9).kind, t.item(9).shape].map((v) => JSON.stringify(v)), ['"rect"', JSON.stringify({ x0: 20, y0: 3, x1: 24, y1: 5 })]);
     for (const [id, shape] of solvedSketch(t, 1)) assert.ok(close(shape, t.item(id).shape, 1e-9), `#${id} moved on a re-solve`);
     // turned, a rectangle is a closed polyline
-    t.run({ op: "sketch_pattern", sketch: 1, ids: [8], type: "circular", centre: null, count: 4, angle: 360, copies: [10, 11, 12, 13, 14] });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [8], type: "circular", centre: null, count: 4, angle: 2 * Math.PI, copies: [10, 11, 12, 13, 14] });
     assert.strictEqual(t.item(10).kind, "polyline");
     assert.ok(close(t.item(10).shape.points, [[0, 20], [0, 24], [-2, 24], [-2, 20]], 1e-9), JSON.stringify(t.item(10).shape));
     for (const [id, shape] of solvedSketch(t, 1)) assert.ok(close(shape, t.item(id).shape, 1e-9), `#${id} moved on a re-solve`);
@@ -1203,7 +1203,7 @@ function refused(t, cmd, words) {
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
     t.run({ op: "sketch", id: 3, mode: "offset", base: "front", offset: 0 });
     t.run({ op: "add", id: 4, kind: "circle", plane: 3, shape: { cx: 10, cy: 0, r: 3 } });
-    const circ = { op: "sketch_pattern", sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [10, 11, 12, 13, 14, 15, 16] };
+    const circ = { op: "sketch_pattern", sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [10, 11, 12, 13, 14, 15, 16] };
     refused(t, { ...circ, ids: [] }, /^sketch_pattern: nothing to pattern/);
     refused(t, { ...circ, ids: [2, 4] }, /^sketch_pattern: #4 is not a curve on sketch #1/);
     refused(t, { ...circ, count: 1 }, /^sketch_pattern: `count` must be/);
@@ -1223,7 +1223,7 @@ function refused(t, cmd, words) {
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "polygon", plane: 1, shape: { cx: 0, cy: 0, r: 104, sides: 6, angle: 0 } });
     t.run({ op: "add", id: 3, kind: "circle", plane: 1, shape: { cx: 80, cy: 0, r: 11 } });
-    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8, 9, 10] });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8, 9, 10] });
     t.run({ op: "add", id: 11, kind: "rect", plane: 1, shape: { x0: -20, y0: -10, x1: 20, y1: 10 } });
     const before = JSON.stringify(t.nodes());
     const src = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
@@ -1324,7 +1324,7 @@ function refused(t, cmd, words) {
     const t = fresh();
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
-    t.run({ op: "sketch_pattern", sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [3, 4, 5, 6, 7, 8, 9] });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [3, 4, 5, 6, 7, 8, 9] });
     t.run({ op: "duplicate", ids: [1], copies: [10, 11, 12, 13, 14, 15, 16, 17, 18] });
     const on = (s) => pageItems(t.model).filter((c) => c.plane === s);
     assert.deepStrictEqual(on(10).map((c) => [c.kind, c.construction === true]), [...Array(6).fill(["circle", false]), ["line", true], ["line", true]]);
@@ -1540,7 +1540,7 @@ const BOX_AT = (id, s, x, y) => [{ op: "primitive", id, kind: "box", plane: "top
     });
     assert.deepStrictEqual([t.item(16).path, t.item(16).type, t.item(16).count], [15, "along", 4]);
     // the axis picked off geometry: numbers, a `frame.at` helper (and Y, the world's, the same)
-    t.run({ op: "pattern", id: 20, sources: [1], type: "circular", axis: { origin: [10, 0, 0], dir: [0, 0, 1] }, count: 2, angle: 180, instances: [21] });
+    t.run({ op: "pattern", id: 20, sources: [1], type: "circular", axis: { origin: [10, 0, 0], dir: [0, 0, 1] }, count: 2, angle: Math.PI, instances: [21] });
     assert.deepStrictEqual(t.node("i20_axis"), { id: "i20_axis", kind: "frame.at", origin: [10, 0, 0], normal: [0, 0, 1] });
     assert.strictEqual(t.node("i20_at").axis, "i20_axis");
     assert.deepStrictEqual(t.item(20).axis, { origin: [10, 0, 0], dir: [0, 0, 1] });
@@ -1768,11 +1768,11 @@ const centreOf = (b) => [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
     const t = fresh();
     for (const c of [...BOX_AT(1, 4, 20, 0), ...BOX_AT(2, 4, 40, 0)]) t.run(c);
     const before = JSON.stringify(t.nodes()), rev = t.revision();
-    const r = t.run({ op: "move", ids: [1, 2], pivot: [30, 0, 2], by: [0, 0, 0], turn: [0, 0, 90], axes: "world" });
+    const r = t.run({ op: "move", ids: [1, 2], pivot: [30, 0, 2], by: [0, 0, 0], turn: [0, 0, Math.PI / 2], axes: "world" });
     assert.strictEqual(r.op.message, "forge: move");
     assert.strictEqual(t.revision(), rev + 1);
-    assert.ok(close(placeOfItem(t, 1), { offset: [30, -10, 0], turn: [0, 0, 90] }, 1e-12), JSON.stringify(placeOfItem(t, 1)));
-    assert.ok(close(placeOfItem(t, 2), { offset: [30, 10, 0], turn: [0, 0, 90] }, 1e-12), JSON.stringify(placeOfItem(t, 2)));
+    assert.ok(close(placeOfItem(t, 1), { offset: [30, -10, 0], turn: [0, 0, Math.PI / 2] }, 1e-12), JSON.stringify(placeOfItem(t, 1)));
+    assert.ok(close(placeOfItem(t, 2), { offset: [30, 10, 0], turn: [0, 0, Math.PI / 2] }, 1e-12), JSON.stringify(placeOfItem(t, 2)));
     assert.ok(close(solidNow(t, "i1").bounds, [28, -12, 0, 32, -8, 4], 1e-6), JSON.stringify(solidOf(t.doc, "i1").bounds));
     assert.ok(close(solidNow(t, "i2").bounds, [28, 8, 0, 32, 12, 4], 1e-6), JSON.stringify(solidOf(t.doc, "i2").bounds));
     // undo: the nodes byte for byte
@@ -1790,7 +1790,7 @@ const centreOf = (b) => [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
     const t = fresh();
     for (const c of [...BOX_AT(1, 4, 20, 0), ...BOX_AT(2, 4, 40, 0)]) t.run(c);
     const rev = t.revision();
-    t.run({ op: "move", ids: [1, 2], pivot: [22, 2, 0], by: [0, 0, 10], turn: [0, 0, 90], copies: [3, 4] });
+    t.run({ op: "move", ids: [1, 2], pivot: [22, 2, 0], by: [0, 0, 10], turn: [0, 0, Math.PI / 2], copies: [3, 4] });
     assert.strictEqual(t.revision(), rev + 1);
     assert.deepStrictEqual([t.item(3).name, t.item(4).name, t.item(3).kind], ["Box 1 copy", "Box 2 copy", "box"]);
     assert.deepStrictEqual([placeOfItem(t, 1), placeOfItem(t, 2)], [{ offset: [20, 0, 0], turn: [0, 0, 0] }, { offset: [40, 0, 0], turn: [0, 0, 0] }]);
@@ -1808,7 +1808,7 @@ const centreOf = (b) => [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
     const places = ["object", "world"].map((axes) => {
         const t = fresh();
         for (const c of BOX_AT(1, 4, 20, 0)) t.run(c);
-        t.run({ op: "set", id: 1, place: { offset: [20, 0, 0], turn: [0, 0, 90] } });
+        t.run({ op: "set", id: 1, place: { offset: [20, 0, 0], turn: [0, 0, Math.PI / 2] } });
         t.run({ op: "move", ids: [1], pivot: [20, 0, 2], by: [0, 0, 0], turn: axes === "object" ? [90, 0, 0] : [0, 90, 0], axes });
         const out = { place: placeOfItem(t, 1), bounds: solidNow(t, "i1").bounds };
         t.free();
@@ -1839,7 +1839,7 @@ const centreOf = (b) => [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
     t.run({ op: "mirror", id: 6, objects: "bodies", sources: [5], plane: "right", operation: "join" });
     const m = solidNow(t, "i6").bounds;
     assert.ok(close(m, [-6, 27, 0, 6, 33, 4], 1e-6), JSON.stringify(m));
-    t.run({ op: "move", ids: [6], pivot: centreOf(m), by: [0, 0, 0], turn: [0, 0, 90] });
+    t.run({ op: "move", ids: [6], pivot: centreOf(m), by: [0, 0, 0], turn: [0, 0, Math.PI / 2] });
     assert.ok(close(solidNow(t, "i6").bounds, [-3, 24, 0, 3, 36, 4], 1e-6), JSON.stringify(solidOf(t.doc, "i6").bounds));
     t.free();
 }
@@ -1856,9 +1856,9 @@ const centreOf = (b) => [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
     run({ op: "surface", id: 3, loops: [[2]], plane: 1 });
     run({ op: "solid", id: 4, from: 3, height: 6 });
     assert.ok(close(solidNow(t, "i4").bounds, [8, 2, 5, 12, 6, 11], 1e-6), JSON.stringify(solidOf(t.doc, "i4").bounds));
-    run({ op: "move", ids: [4], pivot: [0, 0, 0], by: [0, 0, 0], turn: [0, 0, 90] });
+    run({ op: "move", ids: [4], pivot: [0, 0, 0], by: [0, 0, 0], turn: [0, 0, Math.PI / 2] });
     assert.ok(close(solidNow(t, "i4").bounds, [-6, 8, 5, -2, 12, 11], 1e-6), JSON.stringify(solidOf(t.doc, "i4").bounds));
-    run({ op: "move", ids: [4], pivot: [0, 0, 0], by: [0, 0, 0], turn: [0, 0, 90] });
+    run({ op: "move", ids: [4], pivot: [0, 0, 0], by: [0, 0, 0], turn: [0, 0, Math.PI / 2] });
     assert.ok(close(solidNow(t, "i4").bounds, [-12, -6, 5, -8, -2, 11], 1e-6), JSON.stringify(solidOf(t.doc, "i4").bounds));
     t.free();
 }
@@ -1868,9 +1868,9 @@ const centreOf = (b) => [(b[0] + b[3]) / 2, (b[1] + b[4]) / 2, (b[2] + b[5]) / 2
 {
     const t = fresh();
     for (const c of BOX_AT(1, 4, 20, 0)) t.run(c);
-    t.run({ op: "move", ids: [1], pivot: [22, 2, 4], by: [0, 0, 0], turn: [90, 0, 0] });
+    t.run({ op: "move", ids: [1], pivot: [22, 2, 4], by: [0, 0, 0], turn: [Math.PI / 2, 0, 0] });
     assert.ok(close(solidNow(t, "i1").bounds, [18, 2, 0, 22, 6, 4], 1e-6), JSON.stringify(solidOf(t.doc, "i1").bounds));
-    assert.ok(close(placeOfItem(t, 1), { offset: [20, 6, 2], turn: [90, 0, 0] }, 1e-12), JSON.stringify(placeOfItem(t, 1)));
+    assert.ok(close(placeOfItem(t, 1), { offset: [20, 6, 2], turn: [Math.PI / 2, 0, 0] }, 1e-12), JSON.stringify(placeOfItem(t, 1)));
     t.free();
 }
 
@@ -2120,7 +2120,7 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     direct([...profile, { op: "solid", id: 3, from: 2, height: 8 }, { op: "set", id: 3, taper: 3 }], { hh: 8, tp: 3 }, 3,
         { height: "=hh", taper: "=tp" }, [["i3", ["distance"], "=hh"], ["i3", ["taper"], "=tp"]]).free();
     // A revolution's angle.
-    direct([{ op: "add", id: 1, kind: "rect", plane: "front", shape: { x0: 20, y0: 0, x1: 24, y1: 4 } }, { op: "sweep", id: 2, source: 1, kind: "revolution", axis: [[0, 0], [0, 1]], angle: 180 }],
+    direct([{ op: "add", id: 1, kind: "rect", plane: "front", shape: { x0: 20, y0: 0, x1: 24, y1: 4 } }, { op: "sweep", id: 2, source: 1, kind: "revolution", axis: [[0, 0], [0, 1]], angle: Math.PI }],
         { half: "=90 * 2" }, 2, { angle: "=half" }, [["i2", ["angle"], "=half"]]).free();
     // A shell's and a thicken's thickness, a fillet's radius.
     direct([{ op: "primitive", id: 1, kind: "box", plane: "top", dims: [20, 20, 20] }, { op: "shell", id: 2, source: 1, thickness: 1, open: [0] }],
@@ -2273,16 +2273,16 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     t.run({ op: "params", set: { n: 4 } });
     t.run({ op: "primitive", id: 1, kind: "box", plane: "top", dims: [4, 4, 4] });
     t.run({ op: "set", id: 1, place: { offset: [20, 0, 0], turn: [0, 0, 0] } });
-    t.run({ op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", count: 4, angle: 360, instances: [3, 4, 5], exprs: { count: "=n" } });
+    t.run({ op: "pattern", id: 2, sources: [1], type: "circular", axis: "z", count: 4, angle: 2 * Math.PI, instances: [3, 4, 5], exprs: { count: "=n" } });
     assert.deepStrictEqual([t.item(2).count, t.item(2).exprs, t.node("i2_at").count], [4, { count: "=n" }, "=n"]);
-    assert.throws(() => t.run({ op: "pattern", id: 6, sources: [1], type: "circular", axis: "z", count: 3, angle: 360, instances: [7, 8], exprs: { count: "=q" } }),
+    assert.throws(() => t.run({ op: "pattern", id: 6, sources: [1], type: "circular", axis: "z", count: 3, angle: 2 * Math.PI, instances: [7, 8], exprs: { count: "=q" } }),
         (e) => e.message === "pattern: `q` is not a parameter");
     t.free();
 }
 
 // A cut-down hexacopter (spec, "Why"): the standoff's height `top_z - plate_t`, the arm
 // sketch's offset `top_z / 2 + plate_t / 2`, the motor mount's X `arm_r`; the blade angle
-// `-min(atan(pitch / (2 * pi * r)), 34)` (`r` a length, so the ratio is a number). arm_r
+// `-min(atan(pitch / (2 * pi * r)), 34 deg)` (`r` a length, so the ratio is a number). arm_r
 // 275 -> 320, the rows the page would send (every expression evaluated, the changed ones):
 // the mount moves 45 in X, nothing else moves.
 {
@@ -2301,8 +2301,8 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     const exprsOf = () => [1, 2, 3, 4].flatMap((n) => Object.entries(t.item(n).exprs ?? {}).map(([key, expr]) => ({ n, key, expr })));
     const now = evalAll(wasm, t.doc, exprsOf().map((r) => r.expr)).map((r) => r.value);
     assert.deepStrictEqual(now, [33.5, 19.25, 275, 10]);
-    const [blade] = evalAll(wasm, t.doc, ["=-min(atan(pitch / (2 * pi * r)), 34)"]);
-    assert.ok(Math.abs(blade.value - -22.46) < 0.01, JSON.stringify(blade));
+    const [blade] = evalAll(wasm, t.doc, ["=-min(atan(pitch / (2 * pi * r)), 34 deg)"]);
+    assert.ok(Math.abs(blade.value * 180 / Math.PI - -22.46) < 0.01, JSON.stringify(blade));
     const frame = () => {
         wasm[K + "document_evaluate"](t.doc, false);
         return JSON.parse(wasm[K + "document_value"](t.doc, "i2_frame"));
@@ -2380,12 +2380,12 @@ const airfoil = (fields) => ({ op: "airfoil", code: "2412", naca: NACA("2412"), 
     same(listOf(t), direct({ count: 6, angle: 270 }, [3, 4, 5, 6, 7]));
     // The angle alone: the instances follow, no id changes.
     t.run({ op: "params", set: { ang: 180 }, values: [{ id: 2, key: "angle", value: 180 }] });
-    same(listOf(t), direct({ count: 6, angle: 180 }, [3, 4, 5, 6, 7]));
+    same(listOf(t), direct({ count: 6, angle: Math.PI }, [3, 4, 5, 6, 7]));
     // Down: n 6 -> 3, the ids past the count go.
     t.run({ op: "params", set: { n: 3 }, values: [{ id: 2, key: "count", value: 3 }] });
     assert.deepStrictEqual(t.item(2).instances, [3, 4]);
     for (const m of [5, 6, 7]) assert.strictEqual(t.node(`i${m}`), undefined);
-    same(listOf(t), direct({ count: 3, angle: 180 }, [3, 4]));
+    same(listOf(t), direct({ count: 3, angle: Math.PI }, [3, 4]));
     // Up with too few ids: refused, nothing written.
     refused(t, { op: "params", set: { n: 5 }, values: [{ id: 2, key: "count", value: 5 }] }, /^pattern: fewer `instances` ids than instances/);
     // Undo, three steps: back to the pattern of 4 and its parameters.
@@ -2721,7 +2721,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
 // the session made (no `expr` of their own); the pattern's angle record takes one too.
 {
     const t = plateDoc({ hole_d: 22, step: 60 }, { 3: "=hole_d" });
-    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8, 9, 10] });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8, 9, 10] });
     const holes = [3, ...t.model.items().filter((it) => it.kind === "circle" && it.id !== 3).map((it) => it.id)];
     assert.strictEqual(holes.length, 6);
     assert.deepStrictEqual(t.item(1).constraints.filter((k) => k.expr !== undefined).map((k) => k.id), [3]);
@@ -2757,7 +2757,7 @@ const lengthOf = (s) => Math.hypot(s.x1 - s.x0, s.y1 - s.y0);
 // commit re-solves the sketch and rebuilds the plate; one undo puts all of it back.
 {
     const t = plateDoc({ plate_r: 104, hole_d: 22, hole_ring: 80, plate_t: 2.5 }, { 2: "=plate_r", 3: "=hole_d", 4: "=hole_ring" });
-    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8, 9, 10] });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8, 9, 10] });
     const holes = [3, ...t.model.items().filter((it) => it.kind === "circle" && it.id !== 3).map((it) => it.id)];
     assert.strictEqual(holes.length, 6);
     t.run({ op: "surface", id: 11, loops: [[2], ...holes.map((n) => [n])], plane: 1 });
@@ -3259,7 +3259,7 @@ const sameF32 = (a, b) => a.length === b.length && a.every((x, i) => Object.is(x
 // first vertex at the angles they had.
 {
     const t = plateDoc({ plate_r: 104, hole_d: 22, hole_ring: 80, plate_t: 2.5, top_z: 36, arm_r: 275, tube_r: 10 }, { 2: "=plate_r", 3: "=hole_d", 4: "=hole_ring" });
-    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8, 9, 10] });
+    t.run({ op: "sketch_pattern", sketch: 1, ids: [3], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8, 9, 10] });
     const holes = [3, ...t.model.items().filter((it) => it.kind === "circle" && it.id !== 3).map((it) => it.id)];
     assert.strictEqual(holes.length, 6);
     t.run({ op: "surface", id: 11, loops: [[2], ...holes.map((n) => [n])], plane: 1 });
@@ -3333,7 +3333,7 @@ const notOk = (t) => JSON.parse(wasm[K + "document_evaluate"](t.doc, false)).fil
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
     const before = JSON.stringify(t.nodes());
-    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8] });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8] });
     assert.strictEqual(t.model.item(3).kind, "sketch_pattern");
     const group = t.item(3);
     assert.deepStrictEqual([group.name, group.plane, group.instances], ["Pattern 1", 1, [4, 5, 6, 7, 8]]);
@@ -3383,7 +3383,7 @@ const notOk = (t) => JSON.parse(wasm[K + "document_evaluate"](t.doc, false)).fil
     const t = fresh();
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "rect", plane: 1, shape: { x0: 20, y0: 0, x1: 24, y1: 2 } });
-    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8] });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8] });
     const c = t.item(5);
     assert.deepStrictEqual([c.kind, c.shape.closed, c.index], ["polyline", true, 2]);
     const head = t.node("i5");
@@ -3403,7 +3403,7 @@ const notOk = (t) => JSON.parse(wasm[K + "document_evaluate"](t.doc, false)).fil
     t.run({ op: "params", set: { n: 6 } });
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
-    const circ = { op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8] };
+    const circ = { op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8] };
     refused(t, { ...circ, count: 1 }, /^sketch_pattern: `count` must be a whole number, 2 or more$/);
     refused(t, { ...circ, copies: [4, 5, 6] }, /^Pattern 1: fewer `copies` ids than copies$/);
     t.run(circ);
@@ -3423,7 +3423,7 @@ const notOk = (t) => JSON.parse(wasm[K + "document_evaluate"](t.doc, false)).fil
 function countedPattern(t, more = {}) {
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
-    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8], ...more });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8], ...more });
 }
 // Each copy of pattern 3 at its place on the circle of r 10, `count` copies round.
 const copiesRound = (t, count) => {
@@ -3549,7 +3549,7 @@ const COPIES = [4, 5, 6, 7, 8, 9, 10];
     t.run({ op: "sketch", id: 1, mode: "offset", base: "top", offset: 0 });
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
     t.run({ op: "add", id: 9, kind: "line", plane: 1, shape: { x0: 0, y0: 20, x1: 5, y1: 30 } });
-    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 4, angle: 360, copies: [4, 5, 6] });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 4, angle: 2 * Math.PI, copies: [4, 5, 6] });
     const records = [
         { id: 1, kind: "fix", refs: [{ curve: 9, at: "start" }] },
         { id: 2, kind: "coincident", refs: [{ curve: 9, at: "start" }, { curve: 4, at: "centre" }] },
@@ -3584,7 +3584,7 @@ for (const how of ["delete", "snip", "merge"]) {
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
     t.run({ op: "add", id: 9, kind: "line", plane: 1, shape: { x0: 1, y0: 1, x1: 2, y1: 5 } });
     t.run({ op: "add", id: 10, kind: "line", plane: 1, shape: { x0: 2, y0: 5, x1: 4, y1: 7 } });
-    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: { curve: 9, at: "start" }, count: 4, angle: 360, copies: [4, 5, 6] });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: { curve: 9, at: "start" }, count: 4, angle: 2 * Math.PI, copies: [4, 5, 6] });
     assert.deepStrictEqual(notOk(t), []);
     if (how === "delete") t.run({ op: "delete", ids: [9] });
     else if (how === "snip") t.run({ op: "snip", id: 9, ids: [20], items: [{ kind: "line", shape: { x0: 1, y0: 1, x1: 1.5, y1: 3 } }] });
@@ -3684,7 +3684,7 @@ const sidesAt = (t, n, sides, { cx = 0, cy = 0, r = 10 } = {}) => {
     t.run({ op: "add", id: 2, kind: "circle", plane: 1, shape: { cx: 10, cy: 0, r: 3 } });
     t.run({ op: "add", id: 9, kind: "polygon", plane: 1, shape: { cx: 30, cy: 0, r: 4, sides: 6, angle: 0 } });
     t.run({ op: "set", id: 9, exprs: { sides: "=n" } });
-    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 360, copies: [4, 5, 6, 7, 8] });
+    t.run({ op: "sketch_pattern", live: true, id: 3, sketch: 1, ids: [2], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [4, 5, 6, 7, 8] });
     const POLY9 = { cx: 30, cy: 0, r: 4 };
     const counts = () => Object.fromEntries(t.node("i1").features.map((f) => [f.circumcircle ? "polygon" : "pattern", f.count]));
     assert.deepStrictEqual(counts(), { pattern: 6, polygon: "=n" });

@@ -111,7 +111,7 @@
 //   world `solid.transform`, the last step named `i<n>`. Its fields:
 //   - a drawn body (surface, extrusion, solid, revolution, sweep, loft): its profile
 //     `i<n>_src`, `profile.from_curves` over its loops' curve heads (`curves`, `per_loop`)
-//     with its `pivot`, and its transform's `scale` -- and `move` / `turn` (degrees): the
+//     with its `pivot`, and its transform's `scale` -- and `move` / `turn` (radians): the
 //     page moves a drawn body's profile, not what it is swept along or lofted to. A loft's
 //     other sections are `i<n>_to` / `i<n>_via<k>`, each with its own pivot and transform
 //     (their loops read back off them, the rest kept in `meta.forge.to` / `.via`). The verb
@@ -121,7 +121,8 @@
 //     `solid.sweep[_open]` (`path`), `solid.loft[_open]` / `solid.loft_through`. A sheet
 //     where the page builds one (`open` on the profile).
 //   - a revolution's turn and slide in its plane, and a made body's, are `i<n>_moved`
-//     `{ solid, frame, pivot: [px, py, 0], turn: [0, 0, deg], by: [tx, ty, 0] }`.
+//     `{ solid, frame, pivot: [px, py, 0], turn: [0, 0, rad], by: [tx, ty, 0] }` (the page's
+//     `transform.angle`, radians as every angle the page and the document hold).
 //   - a quick solid: `solid.<shape>` on the plane's frame (`solid.cuboid` with `anchor:
 //     "base"`; a coil `i<n>_circle` -> `i<n>_wire` -> `i<n>_coil` -> `solid.place`), its
 //     `dims` read back off it. A pipe: `solid.pipe` (`path`, `dims`).
@@ -147,8 +148,7 @@
 //     but a body turned in the world pivots where its move took it, so its in-plane drag
 //     sets the head's pivot too.
 //   - `meta.forge`: `kind`, and every page field the nodes do not give back as it is
-//     (`bodyHeld`): `holes`, `axis`, `source`, `from`, a made body's `pivot`, `parts`, a
-//     transform whose turn has no degree value giving its radians back bit for bit, ...
+//     (`bodyHeld`): `holes`, `axis`, `source`, `from`, a made body's `pivot`, `parts`, ...
 //   - a body that cannot be written (a curve, a path or a held node gone, dims of the wrong
 //     count) is a stand-in in the 0.14 layer's words; a helper a delete stood in (`was`) is
 //     read as the node it was.
@@ -259,6 +259,9 @@
 import { headId, helperId, itemOfId, isFacePlaneId, CURVE_KINDS, isBodyKind, isMadeKind, isQuickKind, isBody, isSketch, isCurve, isHeldProfile, isPattern, isSketchPattern, isPatternCopy, metaOp, bumpId, heldOf } from "./forge-model.js";
 import { bodyNode, facePlaneId, docPicks } from "./forge-picks.js";
 import { Q } from "./forge-curves.js";
+
+/// A full turn, radians: every angle a page field or a node holds is radians.
+const TAU = 2 * Math.PI;
 import { composeMove, turnOf } from "./forge-move.js";
 import { buildModel, freeModel, madeByCall, curveName, pruneConstraints, DIMENSIONS, dimensionValue, sketchLists, curveEntities, writeBack, refusalOf } from "./forge-constraints.js";
 import { copyCurve, patternArgs, featureCopies, patternCentre, eachCopy, stepLines } from "./forge-constraints.js";
@@ -1389,39 +1392,6 @@ const heldClass = {
 // ---------------------------------------------------------------------------------
 // Bodies.
 
-/// Degrees -> radians, as the page's `transform.angle` is read back off a node's degrees.
-const toRadians = (d) => d * Math.PI / 180;
-
-const bits = new DataView(new ArrayBuffer(8));
-/// The double one ulp from `v`, up or down.
-function nextToward(v, up) {
-    if (v === 0) return up ? Number.MIN_VALUE : -Number.MIN_VALUE;
-    bits.setFloat64(0, v);
-    const b = bits.getBigUint64(0);
-    bits.setBigUint64(0, (v > 0) === up ? b + 1n : b - 1n);
-    return bits.getFloat64(0);
-}
-
-/// The degrees a node holds for the page's `rad` radians: the double nearest
-/// `rad * 180 / PI` whose `toRadians` is `rad` bit for bit (a few ulps either side), so the
-/// page reads its own angle back; the nearest itself when none is.
-function degreesFor(rad) {
-    const d0 = rad * (180 / Math.PI);
-    if (!Number.isFinite(d0) || toRadians(d0) === rad) return d0;
-    let up = d0, down = d0;
-    for (let k = 0; k < 16; k++) {
-        up = nextToward(up, true);
-        if (toRadians(up) === rad) return up;
-        down = nextToward(down, false);
-        if (toRadians(down) === rad) return down;
-    }
-    return d0;
-}
-
-/// `len` finite numbers, else undefined.
-function nums(l, len) {
-    return Array.isArray(l) && l.length === len && l.every((x) => num(x) !== undefined) ? l.slice() : undefined;
-}
 
 const still = () => ({ tx: 0, ty: 0, angle: 0, scale: 1 });
 const noPlace = () => ({ offset: [0, 0, 0], turn: [0, 0, 0] });
@@ -1538,7 +1508,7 @@ function profileNode(d, id, holder, frame, open, moves, pre) {
     if (p) nd.pivot = p;
     const t = moveOf(holder);
     if (moves && (t.tx !== 0 || t.ty !== 0)) nd.move = [t.tx, t.ty];
-    if (moves && t.angle !== 0) nd.turn = degreesFor(t.angle);
+    if (moves && t.angle !== 0) nd.turn = t.angle;
     if (t.scale !== 1) nd.scale = t.scale;
     if (open) nd.open = true;
     return nd;
@@ -1721,7 +1691,7 @@ function placementNodes(d, n, c, what, pending) {
             nd.count = whole("count", 2);
             if (has("angle")) {
                 const a = num(c.angle);
-                if (a === undefined || !(a > 0) || a > 360) fail(`${what}: the angle must be more than 0 and at most 360`);
+                if (a === undefined || !(a > 0) || a > TAU + 1e-12) fail(`${what}: the angle must be more than 0 and at most a full turn (360°)`);
                 nd.angle = a;
             }
             tail();
@@ -2153,7 +2123,7 @@ function placePattern(d, op, g, src, exprs) {
     if (g.type === "circular") {
         const count = countOf("count", num(pick("count"))), angle = num(pick("angle"));
         if (count === undefined || !Number.isInteger(count) || count < 2) fail(`${op}: \`count\` must be a whole number, 2 or more`);
-        if (angle === undefined || !(angle > 0) || angle > 360) fail(`${op}: the angle must be more than 0 and at most 360`);
+        if (angle === undefined || !(angle > 0) || angle > TAU + 1e-12) fail(`${op}: the angle must be more than 0 and at most a full turn (360°)`);
         const centre = pick("centre");
         Object.assign(g, { centre: isMap(centre) ? kept(centre) : null, count, angle });
         copies = count - 1;
@@ -2462,11 +2432,11 @@ function bodyHeld(get, n, head, kind) {
     if (moved) {
         const by = nums(moved.by, 3), turn = nums(moved.turn, 3);
         if (by) [t.tx, t.ty] = by;
-        if (turn) t.angle = toRadians(turn[2]);
+        if (turn) t.angle = turn[2];
     } else if (src?.kind === "profile.from_curves") {
         const mv = nums(src.move, 2);
         if (mv) [t.tx, t.ty] = mv;
-        if (num(src.turn) !== undefined) t.angle = toRadians(src.turn);
+        if (num(src.turn) !== undefined) t.angle = src.turn;
     }
     if (src?.kind === "profile.from_curves" && num(src.scale) !== undefined) t.scale = src.scale;
     out.transform = t;
@@ -2482,7 +2452,7 @@ function bodyHeld(get, n, head, kind) {
         out.height = clone(verb.distance);
         out.taper = vk.endsWith("_tapered") ? clone(verb.taper) : 0;
     } else if (vk.startsWith("solid.revolve")) {
-        out.angle = clone(verb.angle ?? 360);
+        out.angle = clone(verb.angle ?? TAU);
         out.sheet = vk.includes("_open");
     } else if (vk === "solid.sweep" || vk === "solid.sweep_open") {
         out.path = itemOfId(verb.path);
@@ -2600,7 +2570,7 @@ function bodyNodes(d, n, c, pending) {
     // The in-plane move, then the place in the world.
     const pivot = nums(get(c, "pivot"), 2) ?? [0, 0];
     const input = kind === "held" ? c.node : undefined;
-    if (after) steps.push({ role: "moved", kind: "solid.transform", frame, pivot: [pivot[0], pivot[1], 0], turn: [0, 0, degreesFor(t.angle)], by: [t.tx, t.ty, 0] });
+    if (after) steps.push({ role: "moved", kind: "solid.transform", frame, pivot: [pivot[0], pivot[1], 0], turn: [0, 0, t.angle], by: [t.tx, t.ty, 0] });
     if (placed) {
         const p = placeOfBody(c);
         // Turned about the body's pivot where its in-plane move took it; not turned, no pivot,
@@ -3870,7 +3840,7 @@ function worldPivotOf(d, c, base) {
 }
 
 /// `{ op: "move", ids, pivot, by, turn, axes?, copies? }`: every body of `ids` (a pattern
-/// group: each of its instances) moved about `pivot` -- turned by `turn` (Euler degrees, in
+/// group: each of its instances) moved about `pivot` -- turned by `turn` (Euler radians, in
 /// the world's axes, or with `axes` "object" in the first body's own), then slid by `by` --
 /// its place composed with the move (forge-move.js `composeMove`). With `copies`, the bodies
 /// are duplicated first (`duplicateItems`, one id per body) and the copies moved. Refused in
@@ -4190,7 +4160,7 @@ function sketchCopies(d, cmd, op) {
         if (type === "circular") {
             const count = num(get(cmd, "count")), angle = num(get(cmd, "angle"));
             if (count === undefined || !Number.isInteger(count) || count < 2) fail("sketch_pattern: `count` must be a whole number, 2 or more");
-            if (angle === undefined || !(angle > 0) || angle > 360) fail("sketch_pattern: the angle must be more than 0 and at most 360");
+            if (angle === undefined || !(angle > 0) || angle > TAU + 1e-12) fail("sketch_pattern: the angle must be more than 0 and at most a full turn (360°)");
             const { step } = patternArgs({ kind: "circular", count, angle });
             const centre = get(cmd, "centre");
             call = (m, ents) => {
@@ -4343,7 +4313,7 @@ const messageOf = (e) => (e && e.message) || String(e);
 
 /// An airfoil's controls (the kernel's `naca_spline`: an open clamped cubic on uniform knots,
 /// from the upper trailing edge round the leading edge to the lower), turned by `angle`
-/// degrees and moved to `at`, and the fit's error (the meta's `fit`: `error` is a key the page
+/// radians and moved to `at`, and the fit's error (the meta's `fit`: `error` is a key the page
 /// keeps for its own). A closed trailing edge's last point is its
 /// first, bit for bit: the loop finder takes the ends as they are. Refused in the kernel's
 /// words, as `<op>: ...`.
@@ -4354,7 +4324,7 @@ function airfoilShape(kernel, a, op) {
     } catch (e) {
         fail(`${op}: ${messageOf(e)}`);
     }
-    const t = a.angle * Math.PI / 180, c = Math.cos(t), s = Math.sin(t);
+    const t = a.angle, c = Math.cos(t), s = Math.sin(t);
     const points = [];
     for (let i = 1; i + 1 < out.length; i += 2) points.push([a.at[0] + c * out[i] - s * out[i + 1], a.at[1] + s * out[i] + c * out[i + 1]]);
     if (a.closedTe && points.length) points[points.length - 1] = points[0].slice();

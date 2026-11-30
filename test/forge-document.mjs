@@ -123,18 +123,19 @@ const command = (doc, cmd) => { wasm.cadaclysm_blacksmith_document_evaluate(doc,
 // A body's place: the turns about the world axes round-trip through a quaternion, and a
 // turn composed onto them reads back.
 {
-    for (const turn of [[0, 0, 0], [30, 0, 0], [0, 45, 0], [10, 20, 30], [-60, 15, 100]]) {
+    const rad = (l) => l.map((d) => d * Math.PI / 180);
+    for (const turn of [[0, 0, 0], [30, 0, 0], [0, 45, 0], [10, 20, 30], [-60, 15, 100]].map(rad)) {
         const back = Q.toEuler(Q.fromEuler(turn));
-        assert.ok(back.every((v, i) => Math.abs(v - turn[i]) < 1e-6), `${turn} -> ${back}`);
+        assert.ok(back.every((v, i) => Math.abs(v - turn[i]) < 1e-8), `${turn} -> ${back}`);
     }
     const quarter = Q.toEuler(Q.mul(Q.fromAxisAngle([0, 0, 1], Math.PI / 2), Q.fromEuler([0, 0, 0])));
-    assert.ok(Math.abs(quarter[2] - 90) < 1e-6 && Math.abs(quarter[0]) < 1e-6, `${quarter}`);
+    assert.ok(quarter[2] === Math.PI / 2 && Math.abs(quarter[0]) < 1e-8, `${quarter}`);
 }
 
 // A regular polygon: `sides` vertices on its circle, the first at `angle`, its Béziers
 // the closed polyline of them; it rounds at every corner as a rectangle does.
 {
-    const hex = { cx: 10, cy: -5, r: 20, sides: 6, angle: 30 };
+    const hex = { cx: 10, cy: -5, r: 20, sides: 6, angle: Math.PI / 6 };
     const pts = polygonPoints(hex);
     assert.strictEqual(pts.length, 6);
     for (const [x, y] of pts) assert.ok(Math.abs(Math.hypot(x - 10, y + 5) - 20) < 1e-9, "on the circle");

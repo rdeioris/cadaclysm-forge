@@ -53,6 +53,7 @@ import { AXES3, RINGS3, ARCS3, PLANES3, PLANES2, AXIS_COLOURS, layoutManipulator
 import { createRouter } from "./forge-input.js";
 import { createOrder, deferWhileBusy, createUndoOrder } from "./forge-order.js";
 import { KINDS as SNAP_KINDS, readSettings, writeSettings, viewKinds, bodyAnswer, choose, fresh as freshSnap, glyphOf } from "./forge-snap.js";
+import { angleField, angleUnit, onAngleUnit, toText as angleToText, fromText as angleFromText, RADIANS_PER_DEGREE } from "./angle-field.js";
 
 const statusEl = document.getElementById("status");
 const statsEl = document.getElementById("stats");
@@ -217,7 +218,7 @@ function refuse(text) {
 // opposite corners in any order), "circle" (`{ cx, cy, r }`), "arc" (`{ x0, y0, xm, ym,
 // x1, y1 }`, its start, a point it passes through, and its end), "ellipse" (`{ cx, cy, rx,
 // ry }`, the semi-axes along x and y), "polygon" (`{ cx, cy, r, sides, angle }`, a regular
-// polygon of `sides` vertices on the circle of radius `r`, the first `angle` degrees
+// polygon of `sides` vertices on the circle of radius `r`, the first `angle` radians
 // from x) or "nurbs" (`{ points, weights, degree, closed }`,
 // the control polygon), "polycurve" (`{ pieces, closed, ends }`: other curves' definitions,
 // kind and shape, merged into one curve laid end to end, whether it comes back to its start
@@ -240,7 +241,7 @@ function refuse(text) {
 // holes; an extrusion is one curve, open or closed, swept `height` along Z (below the
 // plane when negative) into a sheet -- a line to a rectangle, a circle to an open tube
 // -- a surface too, never a solid; a solid is a *surface* swept `height` along its normal,
-// caps and walls, the holes bored through; a revolution is one curve swung `angle` degrees about
+// caps and walls, the holes bored through; a revolution is one curve swung `angle` radians about
 // an `axis` in the sketch plane (two points, in the body's own source space, so the
 // transform carries the axis with the curve); a sweep is a surface's loops carried along a
 // path curve (`path`: a copy of the curve's definition, `curve`, and the plane it was drawn
@@ -255,7 +256,7 @@ function refuse(text) {
 // tilt, path }` -- what is made first: a sketch on a plane, the curves drawn on it
 // grouped under it. Its plane is one of three (`mode`): "offset", parallel to an origin
 // plane (`base`: "top", "front" or "right") and `offset` millimetres along its normal;
-// "angle", hinged on a line (`hinge`, a line curve's id) and turned `tilt` degrees about
+// "angle", hinged on a line (`hinge`, a line curve's id) and turned `tilt` radians about
 // it out of that line's own plane, its x along the hinge; "path", square across a curve
 // (`path`, its id) at the curve's start -- the plane a sweep's profile is drawn on, its
 // x the curve's plane's normal, its y the curve's in-plane left normal; "face", on a
@@ -576,12 +577,12 @@ function writeHeld(sketch, model) {
 // (a 1e-9 length is "1e-9", not "0").
 const roundedOrStored = (v) => round(v) === 0 && v !== 0 ? Number(v.toPrecision(3)) : round(v);
 // A stored constraint as the status line names it: "horizontal 3", "length 5 = 40",
-// "angle 6 = 30°" (an angle stored in radians, named in degrees), a driven one marked so
-// with what it measures now.
+// "angle 6 = 30°" (an angle stored in radians, named in the unit the fields show), a driven
+// one marked so with what it measures now.
 function constraintName(sketch, id) {
     const k = sketch.constraints?.find((x) => x.id === id);
     if (!k) return `constraint ${id}`;
-    const value = k.value !== undefined && sk.DIMENSIONS.has(k.kind) ? ` = ${roundedOrStored(shownValue(k))}${k.kind === "angle" ? "°" : ""}${k.driving === false ? " (driven)" : ""}` : "";
+    const value = k.value !== undefined && sk.DIMENSIONS.has(k.kind) ? ` = ${k.kind === "angle" ? angleLabel(shownValue(k), roundedOrStored) : roundedOrStored(shownValue(k))}${k.driving === false ? " (driven)" : ""}` : "";
     const expr = typeof k.expr === "string" && k.driving !== false && sk.DIMENSIONS.has(k.kind) ? ` (${editText(k.expr)})` : "";
     return `${k.kind.replace(/_/g, " ")} ${k.id}${value}${expr}`;
 }
@@ -1393,7 +1394,7 @@ function iconOf(kind, glyph = GLYPHS[kind] ?? "•") {
 }
 const pointed = (c) => c?.kind === "nurbs" || c?.kind === "polyline";
 // A body's place in the world, after its in-plane transform: an offset and turns about the
-// world axes (degrees) about its pivot. The identity for a body without one.
+// world axes (radians, as every angle the page holds) about its pivot. The identity for a body without one.
 const placeOf = (body) => body.place ?? { offset: [0, 0, 0], turn: [0, 0, 0] };
 // A regular polygon's corners, the kernel's (forge-sketch.js).
 const polygonPoints = (s) => kernelPolygonPoints(wasm, s);
@@ -1547,7 +1548,7 @@ function drawMove(w) {
     const s = c.shape, { kind, stage } = drawing;
     if (kind === "line" || kind === "rect") { s.x1 = w[0]; s.y1 = w[1]; }
     else if (kind === "circle") s.r = Math.max(0.5, Math.hypot(w[0] - s.cx, w[1] - s.cy));
-    else if (kind === "polygon") { s.r = Math.max(0.5, Math.hypot(w[0] - s.cx, w[1] - s.cy)); if (s.r > 0.5) s.angle = Math.round(Math.atan2(w[1] - s.cy, w[0] - s.cx) * 180 / Math.PI * 10) / 10; }
+    else if (kind === "polygon") { s.r = Math.max(0.5, Math.hypot(w[0] - s.cx, w[1] - s.cy)); if (s.r > 0.5) s.angle = tenthOfDegree(Math.atan2(w[1] - s.cy, w[0] - s.cx)); }
     else if (kind === "ellipse") { s.rx = Math.max(0.5, Math.abs(w[0] - s.cx)); s.ry = Math.max(0.5, Math.abs(w[1] - s.cy)); }
     else if (kind === "arc") {
         if (stage === 1) {
@@ -2382,6 +2383,7 @@ annotateEl.addEventListener("click", () => {
     newAnnotate();
 });
 pmiItemEl.addEventListener("change", () => { fillPmiTypes(); renderDialog(); });
+pmiTypeEl.addEventListener("change", () => renderDialog());   // an angular dimension's value row names its unit
 pmiAddEl.addEventListener("click", () => addPmi());
 pmiClearEl.addEventListener("click", () => { if (!annotateMode) return; annotateMode.faces = []; annotateMode.edges = []; annotateMode.editing = null; renderDialog(); schedule(); });
 pmiShowEl.addEventListener("change", () => { showPmi = pmiShowEl.checked; schedule(); });
@@ -2432,6 +2434,11 @@ function pmiLine(e) {
     const t = (e.type ?? "").replace(/_/g, " ");
     const lim = (v) => (v === undefined || v === null ? "" : v >= 0 ? `+${v}` : `${v}`);
     if (e.item === "datum") return `datum ${e.label}`;
+    if (e.item === "dimension" && /^angular_/.test(e.type ?? "")) {
+        // an angular one's numbers are radians, said in the unit the fields show
+        const a = (v) => (v === undefined || v === null ? "" : `${v >= 0 ? "+" : ""}${angleLabel(v, round)}`);
+        return `${t} ${angleLabel(e.value, round)}${e.lower !== undefined || e.upper !== undefined ? ` ${a(e.upper)}/${a(e.lower)}` : ""}`;
+    }
     if (e.item === "dimension") return `${t} ${e.value}${e.lower !== undefined || e.upper !== undefined ? ` ${lim(e.upper)}/${lim(e.lower)}` : ""}`;
     if (e.item === "tolerance") return `${t} ${e.value}${e.datums ? ` | ${e.datums}` : ""}${e.modifiers ? ` (${e.modifiers})` : ""}`;
     return `note "${e.text}"`;
@@ -2446,7 +2453,7 @@ function fillPmiTypes() {
 // button, and the entries, each with edit and delete.
 function renderPmiPanel(c) {
     fillPmiTypes();
-    pmiValueLabelEl.textContent = pmiItemEl.value === "tolerance" ? "zone" : "value";
+    pmiValueLabelEl.textContent = pmiItemEl.value === "tolerance" ? "zone" : pmiAngular() ? `value ${angleUnit() === "deg" ? "°" : "rad"}` : "value";
     pmiAddEl.textContent = annotateMode && annotateMode.editing !== null ? "save" : "add";
     pmiAddEl.disabled = !annotateMode;
     const entries = Array.isArray(c.pmi) ? c.pmi : [];
@@ -2477,13 +2484,18 @@ function renderPmiPanel(c) {
     pmiListEl.replaceChildren(...rows);
 }
 // The entry the form and the picks make, or null with the reason said.
+// Whether the form's entry is an angular dimension: its value and limits are angles, typed in
+// the unit the angle fields show (or the one typed after the number) and stored in radians.
+const pmiAngular = () => pmiItemEl.value === "dimension" && /^angular_/.test(pmiTypeEl.value);
 function pmiEntryOfForm() {
     const m = annotateMode;
     const item = pmiItemEl.value;
     const e = { item, faces: m.faces.slice(), edges: m.edges.slice() };
+    const angular = pmiAngular();
     const number = (el, what, optional) => {
         if (el.value.trim() === "") { if (optional) return undefined; say(`the ${what} must be a number`, true); return null; }
-        const v = +el.value;
+        const a = angular ? angleFromText(el.value) : null;
+        const v = angular ? (a.error === undefined && typeof a.value === "number" ? a.value : NaN) : +el.value;
         if (!Number.isFinite(v)) { say(`the ${what} must be a number`, true); return null; }
         return v;
     };
@@ -2565,9 +2577,11 @@ function editPmi(c, i) {
     fillPmiTypes();
     if (e.type) pmiTypeEl.value = e.type;
     pmiLabelEl.value = e.label ?? pmiLabelEl.value;
-    pmiValueEl.value = e.value ?? "";
-    pmiLowerEl.value = e.lower ?? "";
-    pmiUpperEl.value = e.upper ?? "";
+    // an angular dimension's numbers in the unit the angle fields show
+    const shown = (v) => (v === undefined || v === null ? "" : /^angular_/.test(e.type ?? "") && e.item === "dimension" ? angleToText(v) : v);
+    pmiValueEl.value = shown(e.value);
+    pmiLowerEl.value = shown(e.lower);
+    pmiUpperEl.value = shown(e.upper);
     pmiDatumsEl.value = e.datums ?? "";
     pmiModifiersEl.value = e.modifiers ?? "";
     pmiTextEl.value = e.text ?? "";
@@ -2825,10 +2839,10 @@ function armRevolve() {
     openTool(at, drawn.map((c) => c.id), "Revolve", "revolution");
 }
 
-// The angle field in degrees, or a full turn while it is mid-edit or out of range.
+// The angle field (radians), or a full turn while it is mid-edit or out of range.
 function angleOf() {
     const a = fieldNumber(angleEl);
-    return Number.isFinite(a) && a > 0 && a <= 360 ? a : 360;
+    return Number.isFinite(a) && a > 0 && a <= TAU + 1e-12 ? a : TAU;
 }
 
 // A body's source-space point under its in-plane transform (the plane's coordinates), and a
@@ -2858,7 +2872,7 @@ function newSketch(mode = "offset") {
         const from = planeInfo(sketchPlane());
         // Born with constraints (none yet): only a sketch saved before them is migrated.
         const id = nextId;
-        await run({ op: "sketch", id, mode, base: from.base ?? "top", offset: (from.base ? from.offset : 0) + 20, hinge: null, tilt: 30, path: null, face: null, mid: null, points: null, constraints: [] });
+        await run({ op: "sketch", id, mode, base: from.base ?? "top", offset: (from.base ? from.offset : 0) + 20, hinge: null, tilt: 30 * RADIANS_PER_DEGREE, path: null, face: null, mid: null, points: null, constraints: [] });
         select(id);
         if (PICK_OF_MODE[mode]) setPicking(PICK_OF_MODE[mode]);
     });
@@ -3118,11 +3132,11 @@ function heightOf() {
     const h = fieldNumber(heightEl);
     return Number.isFinite(h) && h !== 0 ? h : 20;
 }
-// The draft angle for a solid, degrees: the walls lean out by it as they rise (in
+// The draft angle for a solid, radians: the walls lean out by it as they rise (in
 // when negative); nothing when the field is empty or nonsense.
 function taperOf() {
     const t = fieldNumber(taperEl);
-    return Number.isFinite(t) && Math.abs(t) < 90 ? t : 0;
+    return Number.isFinite(t) && Math.abs(t) < Math.PI / 2 ? t : 0;
 }
 
 // The surface's pivot as it is now: where its transform has taken it.
@@ -3699,6 +3713,7 @@ tiltEl.addEventListener("input", () => {
     runField(c, "tilt", t);   // the rebuild sees the frame change and moves everything on the sketch
 });
 wireExpr(tiltEl, { target: () => { const c = current(); return isSketch(c) && c.mode === "angle" && !copying(c) ? { c, key: "tilt" } : null; } });
+angleInput(tiltEl);
 lookAtEl.addEventListener("click", () => { const c = current(); if (isSketch(c)) lookAt(c); });
 offsetEl.addEventListener("input", () => {
     const c = current();
@@ -3713,11 +3728,12 @@ angleEl.addEventListener("input", () => {
     const c = current();
     if (c?.kind !== "revolution") return;
     const t = liveTyped(angleEl);
-    if (!t || t.value <= 0 || t.value > 360) return;
+    if (!t || t.value <= 0 || t.value > TAU + 1e-12) return;
     runField(c, "angle", t);
     renderList();
 });
 wireExpr(angleEl, { target: () => { const c = current(); return c?.kind === "revolution" ? { c, key: "angle" } : null; } });
+angleInput(angleEl);
 // The height field is the active extrusion's while one is active (a change rebuilds
 // it), and otherwise the height the next extrusion gets.
 heightEl.addEventListener("input", () => {
@@ -3742,11 +3758,12 @@ taperEl.addEventListener("input", () => {
     const c = dialogItem();
     if (c?.kind !== "solid" && c?.kind !== "extrusion") return;
     const t = liveTyped(taperEl);
-    if (!t || Math.abs(t.value) >= 90) return;
+    if (!t || Math.abs(t.value) >= Math.PI / 2) return;
     runField(c, "taper", t);
     renderList();
 });
 wireExpr(taperEl, { target: () => { const c = dialogItem(); return c?.kind === "solid" || c?.kind === "extrusion" ? { c, key: "taper" } : null; } });
+angleInput(taperEl);
 // Join: two or more solids selected join at once; one arms the pick for the rest.
 joinEl.addEventListener("click", () => {
     if (sketchPick?.kind === "join") { pressedAgain(pickReady("join")); return; }
@@ -3913,7 +3930,7 @@ function fieldsOf(c) {
     if (c.kind === "arc") return [n("x0"), n("y0"), n("xm"), n("ym"), n("x1"), n("y1")];
     if (c.kind === "ellipse") return [n("cx"), n("cy"), size("rx"), size("ry")];
     if (c.kind === "polygon") return [n("cx"), n("cy"), size("r"),
-                                      { label: "sides", key: "sides", get: () => s.sides, set: (v) => { s.sides = Math.max(3, Math.min(64, Math.round(v))); } }, n("angle")];
+                                      { label: "sides", key: "sides", get: () => s.sides, set: (v) => { s.sides = Math.max(3, Math.min(64, Math.round(v))); } }, { ...n("angle"), angle: true }];
     if (pointed(c)) {
         if (selectedPoint === null || selectedPoint >= s.points.length) return [];
         const p = s.points[selectedPoint], at = `shape.points.${selectedPoint}`;
@@ -3932,7 +3949,7 @@ function fieldsOf(c) {
             // what a typed value sets -- and its turns about the world axes.
             ...["X", "Y", "Z"].map((a, i) => ({ label: a, key: a, get: () => embed3(c.plane, pivotOf(c))[i] + placeOf(c).offset[i],
                                                 set: (v) => { c.place = placeOf(c); c.place.offset[i] = v - embed3(c.plane, pivotOf(c))[i]; } })),
-            ...["X", "Y", "Z"].map((a, i) => ({ label: `turn ${a}°`, key: `place.turn.${i}`, get: () => placeOf(c).turn[i], set: (v) => { c.place = placeOf(c); c.place.turn[i] = v; } })),
+            ...["X", "Y", "Z"].map((a, i) => ({ label: `turn ${a}`, key: `place.turn.${i}`, angle: true, get: () => placeOf(c).turn[i], set: (v) => { c.place = placeOf(c); c.place.turn[i] = v; } })),
             ...(isMade(c) ? [] : [{ label: "scale", key: "transform.scale", get: () => t.scale, set: (v) => { t.scale = Math.max(0.05, v); } }]),
         ];
     }
@@ -3951,14 +3968,15 @@ function renderProps() {
             label.className = "row";
             const input = document.createElement("input");
             input.type = "text"; input.inputMode = "decimal"; input.dataset.field = i;
-            input.value = round(f.get());
+            if (f.angle) input.dataset.angle = "1";   // an angle field (`angleInput`, below)
+            input.value = numberText(input, f.get());
             input.addEventListener("input", () => {
                 // A body's rows take expressions as they are typed (`typedRow`); a curve's an
                 // expression on Enter (`commitCurveField`, a polygon's sides `commitSides`), and
                 // a number typed over one waits for Enter too.
                 if (isBody(current())) { typedRow(input, i); return; }
-                if (exprField(current(), i) && (parseTyped(input.value).number === undefined || current().exprs?.[fieldsOf(current())[i].key] !== undefined)) return;
-                const v = +input.value;
+                if (exprField(current(), i) && (plainNumber(input) === undefined || current().exprs?.[fieldsOf(current())[i].key] !== undefined)) return;
+                const v = plainNumber(input) ?? NaN;
                 if (input.value === "" || !Number.isFinite(v)) return;
                 const sketch = sketchOf(current());
                 if (sketch) {
@@ -3979,7 +3997,7 @@ function renderProps() {
                 if (input.getAttribute("aria-invalid") !== "true") return;
                 input.removeAttribute("aria-invalid");
                 const g = fieldsOf(current())[i];
-                if (g) input.value = round(g.get());
+                if (g) putNumber(input, g.get());
             });
             label.append(f.label, input);
             if (isBody(c)) {
@@ -3994,6 +4012,7 @@ function renderProps() {
                 input.addEventListener("blur", () => { const k = current(); if (exprField(k, i) && input.getAttribute("aria-invalid") !== "true") showValue(input, fieldsOf(k)[i].get(), exprOf(k)); });
                 input.addEventListener("keydown", (e) => { if (e.key === "Enter") input.blur(); });
             }
+            if (f.angle) angleInput(input, f.get());   // after the row's own listeners: they take what is typed
             return label;
         }), ...(dim ? dimensionRows(dim.sketch, dim.k) : []));
         renderDialog();
@@ -4005,12 +4024,70 @@ function renderProps() {
         const f = fields[+input.dataset.field];
         if (isBody(c)) { if (input.getAttribute("aria-invalid") !== "true") showValue(input, f.get(), c.exprs?.[f.key]); continue; }
         if (exprField(c, +input.dataset.field)) { if (input.getAttribute("aria-invalid") !== "true") showValue(input, f.get(), c.exprs?.[f.key]); continue; }
-        const v = round(f.get());
-        if (input.value !== String(v)) input.value = v;
+        if (input.value !== numberText(input, f.get())) putNumber(input, f.get());
     }
     renderDialog();
 }
 const round = (v) => Math.round(v * 1000) / 1000;
+
+// ------------------------------------------------------------------ angles
+//
+// Every angle the page holds is radians, as the document and the kernel hold them (format
+// version 7). An angle field (`angleInput`, angle-field.js) shows and reads degrees unless
+// its unit button says radians -- one choice for every field, remembered in localStorage
+// (`cadaclysm.angleUnit`) -- and a unit typed after a number wins (`30°`, `30 deg`, `0.5
+// rad`). An expression is the language's whatever the button says: a bare number in it is
+// radians, degrees are `30 deg` or `deg(30)`. What the page writes about an angle (a label,
+// a readout, a tag) follows the same choice (`angleLabel`); a change of unit redraws them.
+const isAngleEl = (el) => el?.dataset?.angle === "1";
+// The text a field shows for number `v`: an angle field's radians in its unit, any other rounded.
+function numberText(el, v) { return isAngleEl(el) ? angleToText(v) : String(round(v)); }
+// Field `el` showing number `v` (`numberText`); an angle field keeps the radians, so a switch
+// of unit shows the same angle.
+function putNumber(el, v) {
+    if (!isAngleEl(el)) { el.value = round(v); return; }
+    el._angleValue = v;
+    el.value = angleToText(v);
+    el._angleField?.refresh();
+}
+// What field `el` holds as a plain number, or undefined (an expression, nothing): an angle
+// field's in the unit it shows (or typed after it), as radians.
+function plainNumber(el) {
+    if (!isAngleEl(el)) return parseTyped(el.value).number;
+    const a = angleFromText(el.value);
+    return a.error === undefined && typeof a.value === "number" ? a.value : undefined;
+}
+// An angle (radians) for a person, in the unit the fields show: `30°`, `0.5236 rad`. `f`
+// writes the degrees (`fmt`, two decimals, by default).
+function angleLabel(rad, f = fmt) {
+    return angleUnit() === "deg" ? `${f(rad / RADIANS_PER_DEGREE)}°` : `${Number(rad.toFixed(4))} rad`;
+}
+// An angle (radians) rounded to a tenth of a degree: what a drawn polygon's turn snaps to.
+function tenthOfDegree(rad) {
+    const r = Math.round(rad / RADIANS_PER_DEGREE * 10) / 10 * RADIANS_PER_DEGREE;
+    return r === 0 ? 0 : r;
+}
+// Text input `el` wired as an angle field (angle-field.js `angleField`): the unit button after
+// it, its number shown in the unit and re-shown when the unit changes. The page's own
+// listeners take what is typed (`typedText`, `plainNumber` read it in the unit): the field's
+// commit only puts back the text as it stands (`get` is what the text says while it is being
+// edited, else the radians last shown; `set` does nothing) -- so it is wired after them.
+// `value`: the radians it shows before anything is put in it (its HTML value, read as degrees).
+function angleInput(el, value) {
+    el._angleValue = value ?? angleFromText(el.getAttribute("value") ?? el.value ?? "0", "deg").value ?? 0;
+    el._angleDefault = el._angleValue;
+    const stored = (text) => { const r = angleFromText(text); return r.error !== undefined ? text : r.value ?? ""; };
+    el._angleField = angleField(el, {
+        get: () => (el.ownerDocument.activeElement === el ? stored(el.value) : el._angleValue),
+        set: () => {},
+    });
+    return el._angleField;
+}
+// The defaults a dialog's field goes back to: an angle field's radians, any other's HTML value.
+const defaultNumber = (el) => (isAngleEl(el) ? el._angleDefault : +el.defaultValue);
+// A switch of unit (here or in another tab of the site): the labels, tags, readouts and the
+// constraint rows say the new one (the fields re-show themselves).
+onAngleUnit(() => { renderList(); renderCons(true); renderDialog(); schedule(); });
 // Whether row `i` of `c`'s fields is a polygon's sides (its `exprs.sides`: the polygon then
 // follows the parameters).
 const sidesField = (c, i) => c?.kind === "polygon" && fieldsOf(c)[i]?.label === "sides";
@@ -4023,10 +4100,10 @@ const exprField = (c, i) => !!c && !isBody(c) && typeof fieldsOf(c)[i]?.key === 
 function commitCurveField(c, f, input) {
     const text = input.value.trim();
     const was = c.exprs?.[f.key];
-    if (parseTyped(text).number !== undefined && was === undefined) return false;
+    if (plainNumber(input) !== undefined && was === undefined) return false;
     const refuse = (why) => { input.setAttribute("aria-invalid", "true"); say(why, true); return true; };
     if (c.local) return refuse(`a curve being drawn takes numbers: type the expression once it is done`);
-    const t = typedText(text);
+    const t = typedText(text, { angle: isAngleEl(input) });
     if (t.empty) return refuse(`${c.name} ${f.label}: a number or an expression`);
     if (t.error !== undefined) return refuse(`${c.name} ${f.label}: ${t.error}`);
     if (t.pending) return refuse(`${c.name} ${f.label}: a sketch's field follows parameters, not a body`);
@@ -4093,8 +4170,16 @@ function evalText(text, extra) {
     return r;
 }
 // A field's text: { value, expr? , define? } (define: { name, value } -- a parameter it
-// makes), { error }, or { empty }. `min` / `max` bound the value.
-function typedText(text, { min, max } = {}) {
+// makes), { error }, or { empty }. `min` / `max` bound the value. `angle` (an angle field's
+// `data-angle`): a number is in the unit the fields show, or the one typed after it (`30°`,
+// `0.5 rad`), and is radians here; `min` / `max` are degrees; an expression is the language's
+// (radians); `name = 30` in degrees makes the parameter `30 deg`.
+function typedText(text, { min, max, angle } = {}) {
+    const bounds = { min, max, angle: angle === true || angle === "1" };
+    if (bounds.angle) {
+        const a = angleFromText(text);
+        if (a.error === undefined && typeof a.value === "number") return bounded(a.value, bounds);
+    }
     const stored = fromShown(text, bodyNames());   // `Top plate.max.z` -> `i12.max.z`
     if (stored.error !== undefined) return { error: stored.error };
     const t = parseTyped(stored.text);
@@ -4105,16 +4190,23 @@ function typedText(text, { min, max } = {}) {
         const why = badName(t.define.name, JSON.parse(docParams()));
         if (why) return { error: why };
         const literal = parseTyped(t.define.expr.slice(1));
-        define = { name: t.define.name, value: literal.number !== undefined ? literal.number : t.define.expr };
+        let value = literal.number !== undefined ? literal.number : t.define.expr;
+        // In an angle field shown in degrees, `a = 30` is 30 degrees: the parameter says so.
+        if (bounds.angle && literal.number !== undefined && angleUnit() === "deg") value = `=${literal.number} deg`;
+        define = { name: t.define.name, value };
         r = evalText(t.expr, { [define.name]: define.value });
     } else r = evalText(t.expr);
     if (r.error !== undefined) return { error: namesIn(r.error, bodyNames()) };
     if (r.pending) return { pending: true, expr: t.expr, ...(define ? { define } : {}) };
-    return bounded(r.value, { min, max }, t.expr, define);
+    return bounded(r.value, bounds, t.expr, define);
 }
-// `value` within `min` / `max`, as a typed field's result.
-function bounded(value, { min, max } = {}, expr, define) {
-    if ((min !== undefined && value < +min) || (max !== undefined && value > +max)) return { error: `${round(value)} is not within ${min ?? "-∞"} .. ${max ?? "∞"}` };
+// `value` within `min` / `max`, as a typed field's result; an angle's (radians) within the
+// degrees `min` / `max` give, said in the unit the fields show.
+function bounded(value, { min, max, angle } = {}, expr, define) {
+    const k = angle ? RADIANS_PER_DEGREE : 1, slack = angle ? 1e-12 : 0;
+    const lo = min === undefined ? undefined : +min * k, hi = max === undefined ? undefined : +max * k;
+    const said = (v) => (angle ? angleLabel(v, round) : round(v));
+    if ((lo !== undefined && value < lo - slack) || (hi !== undefined && value > hi + slack)) return { error: `${said(value)} is not within ${lo === undefined ? "-∞" : said(lo)} .. ${hi === undefined ? "∞" : said(hi)}` };
     return { value, ...(expr ? { expr } : {}), ...(define ? { define } : {}) };
 }
 // `typedText`, a text that reads a body evaluated by the worker: a promise of the same result.
@@ -4134,10 +4226,11 @@ const editText = (expr) => { const shown = toShown(expr, bodyNames()); const bar
 function bodyNames() {
     return new Map(curves.filter((c) => isBody(c) && !c.local).map((c) => [c.id, String(c.name ?? "")]));
 }
-// The field shows `value` (rounded), unless it has focus; ƒx when `expr`.
+// The field shows `value` (rounded; an angle field's in its unit), unless it has focus; ƒx when `expr`.
 function showValue(el, value, expr) {
     el._shown = expr ? { value, expr } : { value };
-    if (el !== document.activeElement) { el.value = round(value); el.removeAttribute("aria-invalid"); }
+    if (isAngleEl(el)) el._angleValue = value;
+    if (el !== document.activeElement) { putNumber(el, value); el.removeAttribute("aria-invalid"); }
     markExpr(el);
 }
 // A field whose item is gone keeps its number, not the item's expression.
@@ -4152,7 +4245,7 @@ function markExpr(el) {
     if (expr) {
         // A reference to a body shows its id too: "Top plate.max.z = 36 (i12.max.z)".
         const shown = editText(expr), stored = parseTyped(expr.slice(1)).expr === expr ? expr.slice(1) : expr;
-        row.title = `${shown} = ${round(el._shown.value)}${toShown(expr, bodyNames()) !== expr ? ` (${stored})` : ""}`;
+        row.title = `${shown} = ${isAngleEl(el) ? angleLabel(el._shown.value, round) : round(el._shown.value)}${toShown(expr, bodyNames()) !== expr ? ` (${stored})` : ""}`;
         row.dataset.exprTitle = "1";
     }
     else if (row.dataset.exprTitle) { row.removeAttribute("title"); delete row.dataset.exprTitle; }
@@ -4161,7 +4254,7 @@ function markExpr(el) {
 // again: the parameters may have changed), or what is typed; value NaN when nothing is.
 function fieldTyped(el) {
     const s = el._shown;
-    if (s && el.value === String(round(s.value)) && el.getAttribute("aria-invalid") !== "true") {
+    if (s && el.value === numberText(el, s.value) && el.getAttribute("aria-invalid") !== "true") {
         if (!s.expr) return s;
         const r = evalText(s.expr);
         return r.error === undefined && !r.pending ? { value: r.value, expr: s.expr } : { value: s.value, expr: s.expr };
@@ -4652,7 +4745,12 @@ function replaceParam(name) {
 function wireExpr(el, { target = null, calc = false, commit = null } = {}) {
     el._expr = { target, calc, commit };   // an expression field: Alt-click a body inserts a reference (`refArmed`)
     el.addEventListener("focus", () => {
-        if (el._shown?.expr && el.value === String(round(el._shown.value))) el.value = editText(el._shown.expr);
+        // An angle field shows the expression with its `=`: the language's, radians, and the
+        // unit button says `fx`.
+        if (el._shown?.expr && el.value === numberText(el, el._shown.value)) {
+            el.value = isAngleEl(el) ? toShown(el._shown.expr, bodyNames()) : editText(el._shown.expr);
+            el._angleField?.refresh();
+        }
         el._at = el.value;
         el._live = false;
     });
@@ -4681,6 +4779,7 @@ function wireExpr(el, { target = null, calc = false, commit = null } = {}) {
             if (!commit(t)) return;
             el.removeAttribute("aria-invalid");
             el._shown = t.expr ? { value: t.value, expr: t.expr } : { value: t.value };
+            if (isAngleEl(el)) el._angleValue = t.value;
             el._at = t.expr ? editText(t.expr) : el.value;
             el._live = false;
             markExpr(el);
@@ -4704,12 +4803,13 @@ function wireExpr(el, { target = null, calc = false, commit = null } = {}) {
         }
         el._at = el._shown.expr ? editText(el._shown.expr) : el.value;
         el._live = false;
+        if (isAngleEl(el)) el._angleValue = t.value;
         markExpr(el);
-        if (calc || el !== document.activeElement) el.value = round(t.value);
+        if (calc || el !== document.activeElement) putNumber(el, t.value);
     };
     el.addEventListener("blur", () => {
         if (el.getAttribute("aria-invalid") === "true" || !el._shown || el._pending !== undefined) return;
-        el.value = round(el._shown.value);
+        putNumber(el, el._shown.value);
     });
     el.addEventListener("keydown", (e) => {
         if (e.key === "Enter") { el.blur(); return; }   // the change, then what Enter does
@@ -4774,7 +4874,7 @@ function typedHeld(c, sketch, set, get = null, label = null) {
         // Solved, but the value typed is not the value that stands: a constraint holds it.
         if (!error && get && typeof typed === "number") {
             let now = get();
-            if (label === "angle") now = typed + ((((now - typed) % 360) + 540) % 360 - 180);   // a turn written back in [0, 360)
+            if (label === "angle") now = typed + ((((now - typed) % TAU) + 3 * Math.PI) % TAU - Math.PI);   // a turn written back in [0, 2 pi)
             if (!(Math.abs(now - typed) <= 1e-9 * Math.max(1, Math.abs(typed)))) error = `${label ?? "the value"} is held by ${holdersOf(sketch, c)}`;
         }
         // The value, or the solve around it, shrank a curve to a point: the kernel would hold
@@ -4793,7 +4893,7 @@ function typedHeld(c, sketch, set, get = null, label = null) {
     if (held) settleRefused(sketch, () => {
         if (!get || typeof typed !== "number" || !byId(c.id)) return true;
         let now = get();
-        if (label === "angle") now = typed + ((((now - typed) % 360) + 540) % 360 - 180);
+        if (label === "angle") now = typed + ((((now - typed) % TAU) + 3 * Math.PI) % TAU - Math.PI);
         return Math.abs(now - typed) <= 1e-9 * Math.max(1, Math.abs(typed));
     });
     const items = changedSince(start);
@@ -5058,7 +5158,7 @@ function renderDialog() {
     if (tool?.rerun) operationEl.value = tool.operation ?? "new";
     if (c && isImage(c)) {
         for (const [el, v] of [[imageWidthEl, c.width], [imageXEl, c.at[0]], [imageYEl, c.at[1]], [imageAngleEl, c.angle], [imageOpacityEl, c.opacity]]) {
-            if (el !== document.activeElement && el.value !== String(round(v))) el.value = round(v);
+            if (el !== document.activeElement && el.value !== numberText(el, v)) putNumber(el, v);
         }
         imageFlipXEl.setAttribute("aria-pressed", String(!!c.flipX));
         imageFlipYEl.setAttribute("aria-pressed", String(!!c.flipY));
@@ -5419,7 +5519,7 @@ function refFrame(item) {
         const s = ref.shape;
         const x = V.unit(V.sub(at([s.x1, s.y1]), at([s.x0, s.y0])));
         if (!x) return null;
-        const p = V.cross(F.z, x), t = item.tilt * Math.PI / 180;
+        const p = V.cross(F.z, x), t = item.tilt;
         const y = V.add(V.mul(p, Math.cos(t)), V.mul(F.z, Math.sin(t)));
         return { origin: at([s.x0, s.y0]), x, y, z: V.cross(x, y) };
     }
@@ -5935,7 +6035,7 @@ function drawMeasures(rects) {
                     const ccw = ((am - a0 + TAU) % TAU) < ((a1 - a0 + TAU) % TAU);
                     const sweep = ccw ? (a1 - a0 + TAU) % TAU : (a0 - a1 + TAU) % TAU;
                     const at = px([ux, uy]);
-                    label(`${fmt(sweep * 180 / Math.PI)}°`, at[0], at[1] + 12, colour);
+                    label(angleLabel(sweep), at[0], at[1] + 12, colour);
                 }
             } else if (c.kind === "polygon") {
                 const [p0, p1] = polygonPoints(s);
@@ -6189,14 +6289,17 @@ function beginManipulator(h, p, size) {
 }
 // A number as the readout shows it: two decimals at most, a true minus.
 const readoutNumber = (v) => fmt(v).replace("-", "\u2212");
-// The readout of a drag's stepped delta on handle `h`: `X 12.5`, `XY 12.5, -3`, `Z 45°`.
+// The readout of a drag's stepped delta on handle `h`: `X 12.5`, `XY 12.5, -3`, `Z 45°` (an
+// angle in the unit the fields show: `Z 0.7854 rad`).
 function readoutOf(h, delta) {
-    if (h.kind === "rotate") return `${h.name} ${readoutNumber(delta.turn * 180 / Math.PI)}°`;
+    if (h.kind === "rotate") return `${h.name} ${angleLabel(delta.turn, readoutNumber).replace("-", "\u2212")}`;
     if (!delta.slide) return null;
     if (h.kind === "plane") return `${h.label} ${readoutNumber(V.dot(delta.slide, h.a))}, ${readoutNumber(V.dot(delta.slide, h.b))}`;
     if (h.kind === "move" && h.axis) return `${h.name} ${readoutNumber(V.dot(delta.slide, h.axis))}`;
     return delta.slide.map(readoutNumber).join(", ");
 }
+// The turn a ring drag steps by while snapping is on: 15 degrees, in radians.
+const TURN_STEP = 15 * RADIANS_PER_DEGREE;
 // A move of the drag: the delta since it began -- a slide (world), a turn (radians
 // about the ring's normal) or a scale (the pointer's distance from the centre on
 // screen, as a ratio) -- put on the steps (`stepDelta`: the snap step, 15 degrees; Shift or
@@ -6207,7 +6310,7 @@ function moveManipulator(h, p, size) {
     const raw = dragDelta({ ...h, pivot: m.pivot }, manipulatorCamera(h.view), p, size);
     if (!raw) return;
     // On the steps: the snap step and 15 degrees while snapping is on; Shift drags free.
-    const delta = stepDelta(raw, h, { step: snapSettings.step, angle: 15, free: !!h.free || !snapSettings.on });
+    const delta = stepDelta(raw, h, { step: snapSettings.step, angle: TURN_STEP, free: !!h.free || !snapSettings.on });
     h.shown = delta;
     h.readout = readoutOf(h, delta);
     const { slide, turn, scale } = delta;
@@ -6263,15 +6366,16 @@ function foldMoveTurn(s, axis, rad) {
     s.turn = eulerOf(s.axes === "object" ? Q.mul(Q.mul(qInverse(s.R), world), s.R) : world);
 }
 // Click to type: a field at pixel `px` (the overlay's) for handle `h` of a Move session's
-// manipulator, labelled with it (`X`, `XY`, `Z°`), empty. Enter adds the number to the
+// manipulator, labelled with it (`X`, `XY`, `Z`), empty. Enter adds the number to the
 // session's -- an arrow's along its axis, a square's two (comma between) along its axes, an
-// arc's degrees composed into the turn -- and runs it again; Esc or a blur closes it with
+// arc's angle (an angle field: degrees unless its unit button says radians) composed into the
+// turn -- and runs it again; Esc or a blur closes it with
 // nothing done. Its keys are its own.
 let moveTyped = null;
 function openMoveTyped(h, px) {
     closeMoveTyped();
     const plane = h.kind === "plane";
-    const label = h.kind === "rotate" ? `${h.name}°` : plane ? h.label : h.name;
+    const label = plane ? h.label : h.name;
     const wrap = document.createElement("label");
     wrap.className = "move-typed";
     wrap.dataset.label = label;
@@ -6280,8 +6384,8 @@ function openMoveTyped(h, px) {
     const name = document.createElement("span");
     name.textContent = label;
     const el = document.createElement("input");
-    el.type = plane ? "text" : "number";   // a square's two numbers take a comma
-    if (!plane) el.step = "any";
+    el.type = plane || h.kind === "rotate" ? "text" : "number";   // a square's two numbers take a comma; a turn its unit
+    if (el.type === "number") el.step = "any";
     el.inputMode = "decimal";
     if (plane) el.placeholder = "a, b";
     el.setAttribute("aria-label", label);
@@ -6298,7 +6402,13 @@ function openMoveTyped(h, px) {
         applyMoveTyped(h, text);
     });
     el.addEventListener("keyup", (e) => e.stopPropagation());
-    el.addEventListener("blur", () => { if (moveTyped?.el === el) closeMoveTyped(); });
+    el.addEventListener("blur", (e) => { if (moveTyped?.el === el && !wrap.contains(e.relatedTarget)) closeMoveTyped(); });
+    if (h.kind === "rotate") {
+        // The unit button beside it: a click switches the unit and gives the field back its focus.
+        const { button } = angleInput(el, null);
+        el.value = "";
+        button.addEventListener("click", () => el.focus());
+    }
     el.focus();
 }
 function closeMoveTyped() {
@@ -6307,7 +6417,9 @@ function closeMoveTyped() {
     t?.wrap.remove();
 }
 function applyMoveTyped(h, text) {
-    const nums = text.split(",").map((t) => t.trim()).filter((t) => t !== "").map(Number);
+    // A turn: one angle, in the unit the fields show (or typed after it), as radians.
+    const turnOf = (t) => { const a = angleFromText(t); return a.error === undefined && typeof a.value === "number" ? a.value : NaN; };
+    const nums = text.split(",").map((t) => t.trim()).filter((t) => t !== "").map(h.kind === "rotate" ? turnOf : Number);
     if (!nums.length || nums.length > (h.kind === "plane" ? 2 : 1) || nums.some((v) => !Number.isFinite(v))) {
         if (text.trim() !== "") say(h.kind === "plane" ? "a square takes two numbers, a comma between" : "the field takes a number", true);
         return;
@@ -6316,7 +6428,7 @@ function applyMoveTyped(h, text) {
     if (h.m.subject === "move") {
         const s = tool?.move;
         if (!s) return;
-        if (h.kind === "rotate") foldMoveTurn(s, h.axis, nums[0] * Math.PI / 180);
+        if (h.kind === "rotate") foldMoveTurn(s, h.axis, nums[0]);
         else if (slide) s.by = V.add(s.by, slide);
         renderDialog();
         rerunMove();
@@ -6353,7 +6465,7 @@ function endManipulator(h) {
         s.live = null;
         if (!h.delta) return;
         s.by2 = [s.by2[0] + h.delta.d[0], s.by2[1] + h.delta.d[1]];
-        s.turn += h.delta.turn * 180 / Math.PI;
+        s.turn += h.delta.turn;
         if (h.held) dropModel(h.held.sketch.id);
         renderDialog();
         rerunSketchMove();
@@ -6486,7 +6598,7 @@ function mappedShape(kind, shape, map, turn, scale) {
     if (kind === "arc") { [s.x0, s.y0] = map([s.x0, s.y0]); [s.xm, s.ym] = map([s.xm, s.ym]); [s.x1, s.y1] = map([s.x1, s.y1]); return { kind, shape: s }; }
     if (kind === "circle") { [s.cx, s.cy] = map([s.cx, s.cy]); s.r = Math.max(0.5, s.r * scale); return { kind, shape: s }; }
     if (kind === "ellipse") { [s.cx, s.cy] = map([s.cx, s.cy]); s.rx = Math.max(0.5, s.rx * scale); s.ry = Math.max(0.5, s.ry * scale); return { kind, shape: s }; }
-    if (kind === "polygon") { [s.cx, s.cy] = map([s.cx, s.cy]); s.r = Math.max(0.5, s.r * scale); s.angle = Math.round((s.angle + turn * 180 / Math.PI) * 10) / 10; return { kind, shape: s }; }
+    if (kind === "polygon") { [s.cx, s.cy] = map([s.cx, s.cy]); s.r = Math.max(0.5, s.r * scale); s.angle = tenthOfDegree(s.angle + turn); return { kind, shape: s }; }
     if (kind === "rect") {
         const corners = [[s.x0, s.y0], [s.x1, s.y0], [s.x1, s.y1], [s.x0, s.y1]].map(map);
         if (Math.abs(Math.sin(turn)) >= 1e-9) return turnedRect(s, map);
@@ -6751,7 +6863,7 @@ function setHandle(c, h, w) {
     } else if (h.kind === "vertex") {
         // The first vertex: the polygon's size and its turn, together.
         s.r = Math.max(0.5, Math.hypot(w[0] - s.cx, w[1] - s.cy));
-        if (s.r > 0.5) s.angle = Math.round(Math.atan2(w[1] - s.cy, w[0] - s.cx) * 180 / Math.PI * 10) / 10;
+        if (s.r > 0.5) s.angle = tenthOfDegree(Math.atan2(w[1] - s.cy, w[0] - s.cx));
     } else {
         s.points[h.index] = [w[0], w[1]];
     }
@@ -7793,7 +7905,7 @@ function pressCopySketch() {
         if (tool) commitTool();
         const session = openTool(headNow(), [src.id], "Copy sketch", "copy-sketch");
         const fields = src.mode === "offset" ? { mode: "offset", base: src.base, offset: src.offset + 20 } : { mode: "offset", base: "top", offset: 20 };
-        fields.tilt = typeof src.tilt === "number" ? src.tilt : 30;
+        fields.tilt = typeof src.tilt === "number" ? src.tilt : 30 * RADIANS_PER_DEGREE;
         session.copy = { sketch: src.id, name: src.name, fields, made: null, pendingMode: null, count: 0, skipped: 0 };
         await runCopySketch(session);
         renderDialog();
@@ -7863,12 +7975,17 @@ function renderCopySketch(s) {
 const AIRFOIL_TEXT = { code: airfoilCodeEl, m: airfoilMEl, p: airfoilPEl, t: airfoilTEl, chord: airfoilChordEl, angle: airfoilAngleEl, controls: airfoilControlsEl };
 function readAirfoilRows() {
     const rows = Object.fromEntries(Object.entries(AIRFOIL_TEXT).map(([k, el]) => [k, el.value]));
+    rows.angle = plainNumber(airfoilAngleEl) ?? rows.angle;   // radians, whichever unit it was typed in
     rows.custom = airfoilCustomEl.checked;
     rows.closed = airfoilClosedEl.checked;
     return rows;
 }
 function writeAirfoilRows(rows) {
-    for (const [k, el] of Object.entries(AIRFOIL_TEXT)) if (el !== document.activeElement && rows[k] !== undefined) el.value = rows[k];
+    for (const [k, el] of Object.entries(AIRFOIL_TEXT)) {
+        if (el === document.activeElement || rows[k] === undefined) continue;
+        if (el === airfoilAngleEl && typeof rows[k] === "number") putNumber(el, rows[k]);
+        else el.value = rows[k];
+    }
     airfoilCustomEl.checked = rows.custom;
     airfoilClosedEl.checked = rows.closed;
 }
@@ -7881,7 +7998,7 @@ function airfoilOf(rows) {
         code = String(rows.code).trim();
         try { naca = Array.from(wasm.cadaclysm_blacksmith_naca_parse(code)); } catch { naca = null; }
     }
-    const a = { naca, chord: Number(rows.chord), angle: Number(rows.angle) || 0, controls: Math.round(Number(rows.controls)), closedTe: rows.closed };
+    const a = { naca, chord: Number(rows.chord), angle: typeof rows.angle === "number" ? rows.angle : 0, controls: Math.round(Number(rows.controls)), closedTe: rows.closed };
     if (code !== undefined) a.code = code;
     return a;
 }
@@ -7889,7 +8006,7 @@ function airfoilOf(rows) {
 function rowsOfMeta(a) {
     const four = a.naca?.[0] === 4;
     return { code: a.code ?? "", custom: a.code === undefined, m: four ? round(a.naca[1] * 100) : undefined, p: four ? round(a.naca[2]) : undefined, t: four ? round(a.naca[3] * 100) : undefined,
-             chord: round(a.chord), angle: round(a.angle), controls: a.controls, closed: a.closedTe !== false };
+             chord: round(a.chord), angle: a.angle ?? 0, controls: a.controls, closed: a.closedTe !== false };
 }
 // The code row red where it does not parse.
 function markAirfoil(rows, bad) {
@@ -7959,6 +8076,7 @@ for (const el of [airfoilCodeEl, airfoilCustomEl, airfoilMEl, airfoilPEl, airfoi
     el.addEventListener("input", () => airfoilChanged(false));
     el.addEventListener("change", () => airfoilChanged(true));
 }
+angleInput(airfoilAngleEl);
 airfoilCustomEl.addEventListener("change", () => renderDialog());
 
 // ------------------------------------------------------------------ the sketch's pattern and mirror
@@ -7993,7 +8111,7 @@ function pressCopies(kind) {
 const PATTERN_DIRS = [...document.querySelectorAll("[data-pattern-dir]")].map((b) => [b, b.getAttribute("aria-pressed")]);
 let copiesType = "circular";
 function plainCopiesFields() {
-    for (const el of [patternCountEl, patternAngleEl, patternCount1El, patternSpacing1El, patternCount2El, patternSpacing2El]) { el.removeAttribute("aria-invalid"); showValue(el, +el.defaultValue); }
+    for (const el of [patternCountEl, patternAngleEl, patternCount1El, patternSpacing1El, patternCount2El, patternSpacing2El]) { el.removeAttribute("aria-invalid"); showValue(el, defaultNumber(el)); }
     for (const [b, pressed] of PATTERN_DIRS) b.setAttribute("aria-pressed", pressed);
 }
 // The session opened over the curves `ids` (and a mirror's `line`), its first run made.
@@ -8108,6 +8226,7 @@ for (const el of [patternCountEl, patternAngleEl, patternCount1El, patternSpacin
     el.addEventListener("input", () => { if (liveTyped(el) && editCopies()) rerunCopies(); });
     wireExpr(el, { calc: el !== patternCountEl && el !== patternCount1El && el !== patternCount2El });
 }
+angleInput(patternAngleEl);
 for (const b of document.querySelectorAll("[data-pattern-dir]")) {
     b.addEventListener("click", () => {
         for (const o of document.querySelectorAll(`[data-pattern-dir="${b.dataset.patternDir}"]`)) o.setAttribute("aria-pressed", String(o === b));
@@ -8337,6 +8456,7 @@ for (const el of [solidCountEl, solidAngleEl, solidCount1El, solidSpacing1El, so
     el.addEventListener("input", () => { if (liveTyped(el) || (el === solidSpacingEl && el.value.trim() === "")) rerunSolid(); });
     wireExpr(el);
 }
+angleInput(solidAngleEl);
 for (const el of [solidSymmetricEl, solidOrientEl, solidOperationEl]) el.addEventListener("change", () => rerunSolid());
 // A pick armed (or put down, pressed again): the next click in a view (or the list) is it.
 function armSolidPick(s, what) {
@@ -8506,7 +8626,7 @@ async function runMove(session) {
 const rerunMove = () => rerunSession("move", runMove);
 // The fields shown as the session has them (the one being typed in left alone).
 function moveFieldsFrom(s) {
-    for (const [els, v] of [[moveByEls, s.by], [moveTurnEls, s.turn]]) els.forEach((el, k) => { if (el !== document.activeElement) el.value = round(v[k]); });
+    for (const [els, v] of [[moveByEls, s.by], [moveTurnEls, s.turn]]) els.forEach((el, k) => { if (el !== document.activeElement) putNumber(el, v[k]); });
 }
 // The dialog's readouts and buttons.
 function renderMove(s) {
@@ -8542,6 +8662,7 @@ const typedOr0 = (el) => { const t = liveTyped(el); return t ? t.value : el.valu
 moveByEls.forEach((el, k) => el.addEventListener("input", () => moveChange((s) => { const v = typedOr0(el); if (v === null) return false; s.by[k] = v; })));
 moveTurnEls.forEach((el, k) => el.addEventListener("input", () => moveChange((s) => { const v = typedOr0(el); if (v === null) return false; s.turn[k] = v; })));
 for (const el of [...moveByEls, ...moveTurnEls]) wireExpr(el, { calc: true });
+for (const el of moveTurnEls) angleInput(el);
 moveCopyEl.addEventListener("change", () => moveChange((s) => { s.copy = moveCopyEl.checked; }));
 for (const b of document.querySelectorAll("[data-move-axes]")) b.addEventListener("click", () => moveChange((s) => { if (s.axes === b.dataset.moveAxes) return false; s.axes = b.dataset.moveAxes; }));
 for (const b of document.querySelectorAll("[data-move-type]")) b.addEventListener("click", () => moveChange((s) => {
@@ -8643,8 +8764,8 @@ function curvesCentre(list) {
     for (const k of list) for (const q of curvePoints(k)) { lo = [Math.min(lo[0], q[0]), Math.min(lo[1], q[1])]; hi = [Math.max(hi[0], q[0]), Math.max(hi[1], q[1])]; }
     return Number.isFinite(lo[0]) ? [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2] : null;
 }
-// A point of the plane turned by `deg` degrees about the origin.
-const turn2 = ([x, y], deg) => { const t = deg * Math.PI / 180, c = Math.cos(t), s = Math.sin(t); return [c * x - s * y, s * x + c * y]; };
+// A point of the plane turned by `t` radians about the origin.
+const turn2 = ([x, y], t) => { const c = Math.cos(t), s = Math.sin(t); return [c * x - s * y, s * x + c * y]; };
 // The session's map of its plane: turned about the pivot, then slid.
 function sketchMoveMap(s) {
     const [px, py] = s.pivot2, [dx, dy] = s.by2;
@@ -8669,7 +8790,7 @@ function pressSketchMove() {
 // The `sketch_move` items that put curves `ids` where the session's map takes them, from where
 // they stand; null where a constrained sketch's solve refuses (it says why).
 function sketchMoveItems(s, ids) {
-    const map = sketchMoveMap(s), turn = s.turn * Math.PI / 180;
+    const map = sketchMoveMap(s), turn = s.turn;
     const list = ids.map(byId).filter((k) => k);
     const sketch = typeof s.plane === "number" ? byIdAs(s.plane, isSketch) : null;
     if (sketch && constrained(sketch)) {
@@ -8714,8 +8835,8 @@ async function runSketchMove(session) {
 const rerunSketchMove = () => rerunSession("sketchMove", runSketchMove);
 function renderSketchMove(s) {
     hintEl.textContent = s.picking ? MOVE_PICK_HINTS.pivot : s.hint ?? "";
-    sketchMoveByEls.forEach((el, k) => { if (el !== document.activeElement) el.value = round(s.by2[k]); });
-    if (sketchMoveAngleEl !== document.activeElement) sketchMoveAngleEl.value = round(s.turn);
+    sketchMoveByEls.forEach((el, k) => { if (el !== document.activeElement) putNumber(el, s.by2[k]); });
+    if (sketchMoveAngleEl !== document.activeElement) putNumber(sketchMoveAngleEl, s.turn);
     sketchMovePivotEl.textContent = s.pivot2.map(round).join(", ");
     sketchMovePivotSetEl.setAttribute("aria-pressed", String(s.picking === "pivot"));
     sketchMoveCopyEl.checked = s.copy;
@@ -8737,6 +8858,7 @@ function repivot2(s, p) {
 sketchMoveByEls.forEach((el, k) => el.addEventListener("input", () => sketchMoveChange((s) => { const v = typedOr0(el); if (v === null) return false; s.by2[k] = v; })));
 sketchMoveAngleEl.addEventListener("input", () => sketchMoveChange((s) => { const v = typedOr0(sketchMoveAngleEl); if (v === null) return false; s.turn = v; }));
 for (const el of [...sketchMoveByEls, sketchMoveAngleEl]) wireExpr(el, { calc: true });
+angleInput(sketchMoveAngleEl);
 sketchMoveCopyEl.addEventListener("change", () => sketchMoveChange((s) => { s.copy = sketchMoveCopyEl.checked; }));
 sketchMovePivotSetEl.addEventListener("click", () => { const s = tool?.sketchMove; if (!s) return; armMovePick(s, s.picking === "pivot" ? null : "pivot"); renderDialog(); });
 sketchMovePivotResetEl.addEventListener("click", () => sketchMoveChange((s) => { armMovePick(s, null); repivot2(s, s.home); }));
@@ -9070,7 +9192,7 @@ function runConstraintTool() {
 // between parallel lines, from a circle's rim to a line or to another rim) as a dimension
 // line, a radius as a leader, a diameter across, an angle as an arc between its lines --
 // with the value it holds, or a driven one's (what it measures now) in parentheses; an
-// angle in degrees (stored in radians). A click on a label selects the dimension (the
+// angle in the unit the fields show (stored in radians). A click on a label selects the dimension (the
 // dialog then edits its value and makes it driving or driven), a double-click types its
 // value over the label.
 const DIMENSION_COLOUR = "#E2DFD6", DRIVEN_COLOUR = "#8E8C85";   // not the handles' colour
@@ -9204,18 +9326,17 @@ function dimensionShape(k) {
     default: return null;
     }
 }
-// A dimension's value as its label shows it: an angle in degrees, a radius with R, a
-// diameter with ⌀, a driven one in parentheses (`v` what it measures now).
-// One that drives and follows an expression is marked ƒx: `ƒx ⌀22`.
+// A dimension's value as its label shows it: an angle in the unit the fields show
+// (`angleLabel`), a radius with R, a diameter with ⌀, a driven one in parentheses (`v` what
+// it measures now). One that drives and follows an expression is marked ƒx: `ƒx ⌀22`.
 function dimensionText(k, v) {
-    const n = k.kind === "angle" ? `${fmt(v * 180 / Math.PI)}°` : k.kind === "radius" ? `R${fmt(v)}` : k.kind === "diameter" ? `⌀${fmt(v)}` : fmt(v);
+    const n = k.kind === "angle" ? angleLabel(v) : k.kind === "radius" ? `R${fmt(v)}` : k.kind === "diameter" ? `⌀${fmt(v)}` : fmt(v);
     return k.driving === false ? `(${n})` : typeof k.expr === "string" ? `ƒx ${n}` : n;
 }
 // The value a dimension shows and is typed in: what it holds (a driven one: what it
-// measures now), an angle in degrees.
+// measures now), an angle in radians (shown in the unit the fields show).
 function shownValue(k) {
-    const v = k.driving === false ? dimensionShape(k)?.now ?? k.value : k.value;
-    return k.kind === "angle" ? v * 180 / Math.PI : v;
+    return k.driving === false ? dimensionShape(k)?.now ?? k.value : k.value;
 }
 function drawDimensionShape(g, text, px, colour) {
     if (g.type === "linear") {
@@ -9321,9 +9442,9 @@ function heldMarks(c) {
         } else if (h.which === "len") {
             g = { type: "linear", a: [s.cx, s.cy], b: h.key === "shape.rx" ? [s.cx + s.rx, s.cy] : [s.cx, s.cy + s.ry] };
         } else if (h.which === "ang") {
-            const t = v * Math.PI / 180, o = [s.cx, s.cy];
+            const t = v, o = [s.cx, s.cy];
             g = { type: "angle", la: [o, [s.cx + s.r, s.cy]], lb: [o, [s.cx + s.r * Math.cos(t), s.cy + s.r * Math.sin(t)]], v: o };
-            text = `ƒx ${fmt(v)}°`;
+            text = `ƒx ${angleLabel(v)}`;
         }
         if (g) out.push({ key: h.key, g, text });
     }
@@ -9628,8 +9749,8 @@ const CONS_GLYPHS = {
     line_distance: "↔", circle_line_distance: "↔", circle_distance: "↔", horizontal_distance: "↔",
     vertical_distance: "↕", length: "↔", angle: "∠", radius: "R", diameter: "⌀", smooth: "S", translated: "→", rotated: "↻",
 };
-// A dimension's value as its row writes it, an angle with °.
-const consNumber = (row) => `${roundedOrStored(row.value)}${row.kind === "angle" ? "°" : ""}`;
+// A dimension's value as its row writes it, an angle in the unit the fields show (`30°`, `0.5236 rad`).
+const consNumber = (row) => (row.kind === "angle" ? angleLabel(row.value, roundedOrStored) : `${roundedOrStored(row.value)}`);
 let consFolded = false;
 let consShown = null;    // what the rows show: sketch, revision, selection
 let consCache = null;    // { sketch, rev, list }: the last list read
@@ -9715,7 +9836,7 @@ function consValue(sketch, row) {
     const input = document.createElement("input");
     input.type = "text"; input.inputMode = "decimal"; input.spellcheck = false;
     const shown = () => (row.driving === false ? `(${consNumber(row)}) driven` : row.expr ? `${editText(row.expr)} = ${consNumber(row)}` : consNumber(row));
-    const typed = () => (row.expr ? editText(row.expr) : String(roundedOrStored(row.value)));
+    const typed = () => (row.expr ? editText(row.expr) : row.kind === "angle" ? angleToText(row.value) : String(roundedOrStored(row.value)));
     input.value = shown();
     input.disabled = row.driving === false;
     input.title = row.driving === false ? "driven: it reports the geometry -- make it driving in the dialog to set it" : "a number or =expression; Enter sets it";
@@ -9811,8 +9932,8 @@ function sayDof(builtText) {
     else if (line && line !== dofSaid && !statusEl.classList.contains("error")) { say([line, pendingNotice].filter(Boolean).join(" · ")); pendingNotice = null; }   // a carried notice stays beside it
     dofSaid = line;
 }
-// The selected dimension's rows in the dialog: its value (an angle's in degrees; a driven
-// one's shown, not typed) and a driving / driven toggle.
+// The selected dimension's rows in the dialog: its value (an angle's an angle field, its unit
+// button beside it; a driven one's shown, not typed) and a driving / driven toggle.
 function dimensionRows(sketch, k) {
     const head = document.createElement("div");
     head.className = "row wide";
@@ -9823,13 +9944,15 @@ function dimensionRows(sketch, k) {
     const input = document.createElement("input");
     input.type = "text"; input.inputMode = "decimal"; input.spellcheck = false; input.dataset.dim = "value";
     input.disabled = k.driving === false;
+    if (k.kind === "angle") input.dataset.angle = "1";
     const fresh = () => sketch.constraints?.find((x) => x.id === k.id);
     // A number, an expression or `name = value`, as a field takes them (`wireExpr`); the
     // dimension set and solved (`typedDimension`), or the row kept red with the reason said.
     wireExpr(input, { commit: () => (fresh() ? typedDimension(sketch.id, k.id, input.value) : false) });
     input._expr.resolved = () => fieldName(sketch, `dim:${k.id}`);   // forge-resolved: follows no body
-    row.append(k.kind === "angle" ? "angle°" : "value", input);
+    row.append(k.kind === "angle" ? "angle" : "value", input);
     showValue(input, shownValue(k), k.driving === false ? undefined : k.expr);
+    if (k.kind === "angle") angleInput(input, shownValue(k));
     const toggle = document.createElement("div");
     toggle.className = "row buttons";
     for (const [text, driving] of [["driving", true], ["driven", false]]) {
@@ -9999,14 +10122,14 @@ function editDimension(sketchId, id, change) {
     if (followed) noticeNext(`${constraintName(sketch, id)} · no longer follows ${editText(followed)}`);
     return true;
 }
-// A value typed for a dimension (an angle's in degrees), with the expression it came from
+// A value typed for a dimension (an angle's in radians), with the expression it came from
 // (`expr`: null for a plain number, which unlinks it) and the parameter the text makes
 // (`define`). A driven one is not typed: it reports the geometry.
 function setDimensionValue(sketchId, id, typed, { expr, define } = {}) {
     const sketch = byId(sketchId), k = sketch?.constraints?.find((x) => x.id === id);
     if (!k) return false;
     if (k.driving === false) { say(`${constraintName(sketch, id)} is driven -- it reports the geometry; make it driving to set it`, true); return false; }
-    const change = { value: sk.dimensionValue(k.kind, typed) };   // an angle in degrees taken in (-180, 180], stored in radians
+    const change = { value: sk.dimensionValue(k.kind, typed) };   // an angle (radians) taken in (-pi, pi]
     if (expr !== undefined) change.expr = expr;
     if (define) change.define = define;
     return editDimension(sketchId, id, change);
@@ -10019,7 +10142,7 @@ function typedDimension(sketchId, id, text) {
     const sketch = byId(sketchId), k = sketch?.constraints?.find((x) => x.id === id);
     if (!k) return false;
     if (k.driving === false) { say(`${constraintName(sketch, id)} is driven -- it reports the geometry; make it driving to set it`, true); return false; }
-    const t = typedText(text);
+    const t = typedText(text, { angle: k.kind === "angle" });
     if (t.empty) { say("a dimension takes a number or an expression", true); return false; }
     if (t.error !== undefined) { say(t.error, true); return false; }
     if (t.pending) { say(followsNoBody(fieldName(sketch, `dim:${id}`), t.expr), true); return false; }
@@ -10047,7 +10170,8 @@ function openDimensionEditor(hit) {
     if (k.driving === false) { say(`${constraintName(sketch, k.id)} is driven -- it reports the geometry; make it driving (in the dialog) to type its value`, true); return; }
     const el = document.createElement("input");
     el.type = "text"; el.inputMode = "decimal"; el.spellcheck = false; el.className = "dim-edit";
-    el.value = k.expr ? editText(k.expr) : round(shownValue(k));
+    el.value = k.expr ? editText(k.expr) : k.kind === "angle" ? angleToText(shownValue(k)) : round(shownValue(k));
+    if (k.kind === "angle") el.title = `an angle in ${angleUnit() === "deg" ? "degrees" : "radians"} (30°, 0.5 rad), or =expression (radians: 30 deg)`;
     const [x, y, w] = hit.rect;
     el.style.left = `${Math.round(x + w / 2 - 38)}px`;
     el.style.top = `${Math.round(y - 1)}px`;
@@ -10056,9 +10180,9 @@ function openDimensionEditor(hit) {
     el._expr = { resolved: () => fieldName(sketch, `dim:${k.id}`) };   // forge-resolved: follows no body
     // What is typed, evaluated as it is typed: red with the kernel's words, or "= 22" -- nothing committed.
     el.addEventListener("input", () => {
-        const t = typedText(el.value);
+        const t = typedText(el.value, { angle: k.kind === "angle" });
         if (t.error !== undefined) { el.setAttribute("aria-invalid", "true"); el.title = t.error; }
-        else { el.removeAttribute("aria-invalid"); el.title = t.value !== undefined ? `= ${round(t.value)}` : ""; }
+        else { el.removeAttribute("aria-invalid"); el.title = t.value !== undefined ? `= ${k.kind === "angle" ? angleLabel(t.value, round) : round(t.value)}` : ""; }
     });
     el.addEventListener("keydown", (e) => {
         e.stopPropagation();   // the page's keys (WASD, Delete, Enter, Esc) are not this field's
@@ -10628,7 +10752,7 @@ function decodeImage(id, src) {
 // picture is read: on its plane, about its place, turned by its angle.
 function imageQuad(c) {
     const w = c.width / 2, h = c.width / c.aspect / 2;
-    const a = c.angle * Math.PI / 180, ca = Math.cos(a), sa = Math.sin(a);
+    const a = c.angle, ca = Math.cos(a), sa = Math.sin(a);
     return [[-w, h], [w, h], [w, -h], [-w, -h]].map(([u, v]) => [c.at[0] + u * ca - v * sa, c.at[1] + u * sa + v * ca]);
 }
 function imageCorners(c) {
@@ -10654,7 +10778,8 @@ const number = (el) => { const v = +el.value; return el.value === "" || !Number.
 imageWidthEl.addEventListener("input", () => imageField("width", (el) => { const v = number(el); return v === null || v <= 0 ? null : v; })(imageWidthEl));
 imageXEl.addEventListener("input", () => imageField("at", (el) => { const v = number(el); return v === null ? null : [v, current().at[1]]; })(imageXEl));
 imageYEl.addEventListener("input", () => imageField("at", (el) => { const v = number(el); return v === null ? null : [current().at[0], v]; })(imageYEl));
-imageAngleEl.addEventListener("input", () => imageField("angle", number)(imageAngleEl));
+imageAngleEl.addEventListener("input", () => imageField("angle", (el) => plainNumber(el) ?? null)(imageAngleEl));
+angleInput(imageAngleEl);
 imageOpacityEl.addEventListener("input", () => imageField("opacity", number)(imageOpacityEl));
 imageFlipXEl.addEventListener("click", () => { const c = current(); if (c && isImage(c)) run({ op: "set", id: c.id, flipX: !c.flipX }); });
 imageFlipYEl.addEventListener("click", () => { const c = current(); if (c && isImage(c)) run({ op: "set", id: c.id, flipY: !c.flipY }); });
@@ -11239,7 +11364,7 @@ function tagOf(c) {
         if (c.mode === "face") return `on ${ref(c.face.body)} · face ${c.face.index + 1}`;
         if (c.mode === "mid") return `between ${c.mid.map((r) => typeof r === "object" ? `${ref(r.body)} · face ${r.index + 1}` : PLANES[r]?.name ?? ref(r)).join(" and ")}`;
         if (c.mode === "points") return `through ${c.points.map((e) => `${ref(e.curve)} ${e.end ? "end" : "start"}`).join(", ")}`;
-        return c.mode === "angle" ? `on ${ref(c.hinge)} · ${c.tilt}°` : `across ${ref(c.path)}`;
+        return c.mode === "angle" ? `on ${ref(c.hinge)} · ${angleLabel(c.tilt)}` : `across ${ref(c.path)}`;
     }
     return tagText(c);
 }
@@ -11248,8 +11373,8 @@ function tagText(c) {
     if (isSketchPattern(c)) return (c.type === "rectangular" ? ["count", "count2"] : ["count"]).filter((k) => c.exprs?.[k]).map((k) => `${k} = ${editText(c.exprs[k])}`).join(" · ");
     if (isBody(c)) {
         const bits = [];
-        if (c.kind === "extrusion" || c.kind === "solid" || c.kind === "prism" || c.kind === "press") bits.push(`h ${c.height}${c.taper ? ` · ${c.taper}°` : ""}`);
-        if (c.kind === "revolution") bits.push(`${c.angle}°`);
+        if (c.kind === "extrusion" || c.kind === "solid" || c.kind === "prism" || c.kind === "press") bits.push(`h ${c.height}${c.taper ? ` · ${angleLabel(c.taper)}` : ""}`);
+        if (c.kind === "revolution") bits.push(angleLabel(c.angle));
         if (c.kind === "sweep") bits.push(`along ${byId(c.path)?.name ?? "?"}`);
         if (c.kind === "loft") bits.push(`${c.via?.length ? `through ${c.via.map((v) => v.name).join(", ")} ` : ""}to ${c.to.name}`);
         if ((c.source && !c.loops && c.kind !== "instance") || c.parts?.some((p) => typeof p === "object")) bits.push("frozen");   // an instance's `source` is the body it copies   // a version-1 body: its sources baked, following nothing

@@ -11,10 +11,11 @@
 // refuses: what the kernel refuses, the kernel says when the text is evaluated.
 
 /// The expression language's words, copied from the kernel: `FUNCTIONS` and `KEYWORDS` in
-/// crates/cadaclysm-blacksmith-document/src/expr.rs (`pi` is the keyword phase 1 adds), the
+/// crates/cadaclysm-expr/src/lib.rs (`pi` is the keyword phase 1 adds; `deg(x)` turns degrees into
+/// the radians every angle is, as `30 deg` does), the
 /// units `Units::parse` takes in src/units.rs and the two angle units `lex` reads.
 export const WORDS = Object.freeze({
-    functions: Object.freeze(["min", "max", "clamp", "abs", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "round", "floor",
+    functions: Object.freeze(["min", "max", "clamp", "abs", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "deg", "round", "floor",
         "ceil", "range", "repeat", "item", "slice", "merge", "flatten", "reverse", "len", "polar", "if", "zip",
         "text", "sum", "column"]),
     keywords: Object.freeze(["and", "or", "not", "true", "false", "pi"]),
@@ -164,7 +165,7 @@ function message(e) {
 /// (`document_eval`): its parameters from their literals with `overrides` (`{ name: literal,
 /// "=expr", or null to take one away }`) laid over them, a node read as the last evaluate
 /// left it, and only while it is current. `{ value: number }` -- a length in the document's
-/// units, an angle in degrees -- or `{ error }` in the kernel's words. Changes nothing.
+/// units, an angle in radians -- or `{ error }` in the kernel's words. Changes nothing.
 export function evalOn(kernel, doc, text, overrides) {
     const params = overrides && Object.keys(overrides).length ? JSON.stringify(overrides) : undefined;
     let v;
@@ -304,4 +305,64 @@ export function namesIn(text, names) {
         if (name === undefined) return all;
         return role ? `${name} (${role})` : name;
     });
+}
+
+/// `expr` (an "=expression" or its text) as it reads with angles in radians, for a forge field
+/// saved when the expression language read angles in degrees (a document before format
+/// version 7): every argument of `sin`, `cos` and `tan` wrapped in `deg(...)`, and, when
+/// `angle` (the text fills an angle), the whole text too; a bare number right beside an angle
+/// literal or an inverse function's call across `+`, `-` or a comparison gets ` deg`. The
+/// kernel's own rewrite of a node's fields (`cadaclysm_expr::degrees_to_radians`), ported for
+/// the texts only the forge keeps (`meta.forge`): the same text gives the same result. Anything
+/// that is not a text is given back as it is.
+export function degreesToRadians(expr, angle = false) {
+    if (typeof expr !== "string") return expr;
+    const lead = expr.startsWith("=") ? "=" : "";
+    const text = expr.slice(lead.length);
+    const toks = lex(text);
+    const inserts = [];
+    const is = (k, s) => toks[k]?.t === "op" && toks[k].s === s;
+    // The token that closes the call opened at `k + 1`.
+    const close = (k) => {
+        let depth = 0;
+        for (let j = k + 1; j < toks.length; j++) {
+            if (is(j, "(")) depth++;
+            else if (is(j, ")") && --depth === 0) return j;
+        }
+        return undefined;
+    };
+    for (let k = 0; k < toks.length; k++) {
+        if (toks[k].t !== "id" || !["sin", "cos", "tan"].includes(toks[k].s) || !is(k + 1, "(")) continue;
+        const j = close(k);
+        if (j === undefined) continue;
+        inserts.push([toks[k + 1].end, "deg("], [toks[j].at, ")"]);
+    }
+    // Bare degrees beside an angle (`bare_degrees` in the kernel).
+    const UNIT = /[A-Za-z]+$/;
+    const unitOf = (k) => (toks[k]?.t === "num" ? (UNIT.exec(toks[k].s)?.[0] ?? null) : undefined);
+    const op = (k) => toks[k]?.t === "op" && ["+", "-", "<", ">", "<=", ">=", "==", "!="].includes(toks[k].s);
+    const tight = (k) => is(k, "*") || is(k, "/") || is(k, "^");
+    const inverse = (k) => toks[k]?.t === "id" && ["asin", "acos", "atan", "atan2"].includes(toks[k].s) && is(k + 1, "(");
+    const literal = (k) => unitOf(k) === "deg" || unitOf(k) === "rad";
+    const endsAngle = (k) => {
+        if (literal(k)) return k;
+        if (is(k, ")")) for (let s = k - 1; s >= 0; s--) if (inverse(s) && close(s) === k) return s;
+        return undefined;
+    };
+    const startsAngle = (k) => (literal(k) ? k : inverse(k) ? close(k) : undefined);
+    toks.forEach((t, i) => {
+        if (t.t !== "num" || unitOf(i) !== null || Number(t.s) === 0) return;
+        if ((i > 0 && tight(i - 1)) || tight(i + 1) || is(i + 1, "(")) return;
+        const s = i >= 2 && op(i - 1) ? endsAngle(i - 2) : undefined;
+        const left = s !== undefined && (s === 0 || !(is(s - 1, "/") || is(s - 1, "^")));
+        const e = op(i + 1) ? startsAngle(i + 2) : undefined;
+        const right = e !== undefined && !is(e + 1, "^");
+        if (left || right) inserts.push([t.end, " deg"]);
+    });
+    // Back to front; at one place a closing `)` first, then an opening `deg(`, then a unit.
+    const rank = (x) => (x === ")" ? 0 : x === "deg(" ? 1 : 2);
+    inserts.sort((a, b) => b[0] - a[0] || rank(a[1]) - rank(b[1]));
+    let out = text;
+    for (const [at, x] of inserts) out = out.slice(0, at) + x + out.slice(at);
+    return lead + (angle ? `deg(${out})` : out);
 }

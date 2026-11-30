@@ -176,6 +176,14 @@
     #dialog input[type=range] { width: 100%; }
     #dialog input[type=text] { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 2px 5px; font: inherit; }
     #dialog input[aria-invalid="true"] { border-color: var(--error); outline: 1px solid var(--error); }
+    /* An angle field (angle-field.js): its unit button after it -- `°` or `rad`, degrees by
+       default, one choice for every angle field; `fx` (off) while it holds an =expression,
+       which is the language's, radians. Its value is stored in radians. The `value`,
+       `data-min` and `data-max` written on an angle field here are degrees. */
+    #dialog .row:has(> .angle-unit) { grid-template-columns: 5.5em 1fr 2.8em; }
+    #dialog button.angle-unit { padding: 2px 0; text-align: center; }
+    #dialog button.angle-unit:disabled { color: var(--blue); font-style: italic; opacity: 1; }
+    #dialog .row.expr:has(> .angle-unit)::after { right: calc(2.8em + 14px); }
     /* A field holding an expression shows its value, marked ƒx (its text in the row's tooltip);
        focus shows the expression. */
     #dialog .row.expr { position: relative; }
@@ -276,6 +284,7 @@
     #overlay { cursor: default; touch-action: none; }
     /* A dimension's value typed over its label on a double-click. */
     #views .move-typed { position: absolute; z-index: 3; display: flex; align-items: center; gap: 4px; background: var(--bg); color: var(--fg); border: 1px solid var(--blue); padding: 0 0 0 5px; height: 18px; box-sizing: border-box; font: 11px system-ui, sans-serif; }
+    #views .move-typed .angle-unit { background: var(--bg); color: var(--fg); border: 0; border-left: 1px solid var(--edge); padding: 0 4px; height: 16px; font: inherit; cursor: pointer; }
     #views .move-typed input { width: 72px; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 0; border-left: 1px solid var(--edge); border-radius: 0; padding: 0 4px; height: 16px; font: inherit; }
     #views input.dim-edit { position: absolute; z-index: 3; width: 76px; box-sizing: border-box; background: var(--bg); color: var(--fg); border: 1px solid var(--blue); border-radius: 0; padding: 0 4px; height: 18px; font: 11px system-ui, sans-serif; }
     #views input.dim-edit[aria-invalid="true"] { border-color: var(--error); }
@@ -635,7 +644,7 @@
                 <label class="row" data-for="airfoil-custom">position <input type="number" id="airfoil-p" value="0.4" min="0.05" max="0.95" step="0.05" title="where the camber is greatest, a fraction of the chord"></label>
                 <label class="row" data-for="airfoil-custom">thickness % <input type="number" id="airfoil-t" value="12" min="1" max="40" step="1"></label>
                 <label class="row" data-for="airfoil">chord <input type="number" id="airfoil-chord" value="50" min="0.1" max="5000" step="1"></label>
-                <label class="row" data-for="airfoil">angle° <input type="number" id="airfoil-angle" value="0" min="-360" max="360" step="5" title="the chord's direction in the sketch, counter-clockwise from x"></label>
+                <label class="row" data-for="airfoil">angle <input type="text" inputmode="decimal" id="airfoil-angle" value="0" title="the chord's direction in the sketch, counter-clockwise from x"></label>
                 <label class="row" data-for="airfoil">controls <input type="number" id="airfoil-controls" value="32" min="8" max="200" step="1" title="the spline's control points: more fit the exact section closer"></label>
                 <label class="row" data-for="airfoil">closed TE <input type="checkbox" id="airfoil-closed" checked title="a sharp trailing edge; off, the classic open edge, closed by a line held to both ends"></label>
                 <div class="row" data-for="airfoil">fit <span id="airfoil-fit" title="the spline's largest distance from the exact section"></span></div>
@@ -646,24 +655,24 @@
                 <label class="row" data-for="image">width <input type="number" id="image-width" value="100" min="0.1" step="1"></label>
                 <label class="row" data-for="image">x <input type="number" id="image-x" value="0" step="1"></label>
                 <label class="row" data-for="image">y <input type="number" id="image-y" value="0" step="1"></label>
-                <label class="row" data-for="image">angle° <input type="number" id="image-angle" value="0" step="1"></label>
+                <label class="row" data-for="image">angle <input type="text" inputmode="decimal" id="image-angle" value="0"></label>
                 <label class="row" data-for="image">opacity <input type="range" id="image-opacity" min="0.05" max="1" step="0.05" value="0.6"></label>
                 <div class="row buttons" data-for="image">
                     <button id="image-flip-x" title="mirror left to right">flip ↔</button>
                     <button id="image-flip-y" title="mirror top to bottom">flip ↕</button>
                 </div>
                 <label class="row" data-for="extrusion solid prism press">distance <input type="text" inputmode="decimal" id="height" value="20" data-min="-500" data-max="500"></label>
-                <label class="row" data-for="extrusion solid">taper° <input type="text" inputmode="decimal" id="taper" value="0" data-min="-89" data-max="89"></label>
-                <label class="row" data-for="revolution axis">angle° <input type="text" inputmode="decimal" id="angle" value="360" data-min="1" data-max="360"></label>
+                <label class="row" data-for="extrusion solid">taper <input type="text" inputmode="decimal" id="taper" value="0" data-min="-89" data-max="89"></label>
+                <label class="row" data-for="revolution axis">angle <input type="text" inputmode="decimal" id="angle" value="360" data-min="1" data-max="360"></label>
                 <label class="row" data-for="shell shellmode thicken">thickness <input type="text" inputmode="decimal" id="thickness" value="2" data-min="-500" data-max="500"></label>
                 <label class="row" data-for="fillet refillet rechamfer"><span id="radius-label">radius</span> <input type="text" inputmode="decimal" id="radius" value="2" data-min="0.01" data-max="500"></label>
                 <div class="row" data-for="picks"><span id="picks-label">picked</span><span id="picks"></span></div>
                 <label class="row" data-for="annotate">item <select id="pmi-item"><option value="datum">datum</option><option value="dimension">dimension</option><option value="tolerance">tolerance</option><option value="note">note</option></select></label>
                 <label class="row" data-for="pmi-datum">label <input id="pmi-label" value="A" maxlength="3"></label>
                 <label class="row" data-for="pmi-dimension pmi-tolerance">type <select id="pmi-type"></select></label>
-                <label class="row" data-for="pmi-dimension pmi-tolerance"><span id="pmi-value-label">value</span> <input type="number" id="pmi-value" step="any"></label>
-                <label class="row" data-for="pmi-dimension">upper <input type="number" id="pmi-upper" step="any" placeholder="+0.1"></label>
-                <label class="row" data-for="pmi-dimension">lower <input type="number" id="pmi-lower" step="any" placeholder="-0.1"></label>
+                <label class="row" data-for="pmi-dimension pmi-tolerance"><span id="pmi-value-label">value</span> <input type="text" inputmode="decimal" id="pmi-value"></label>
+                <label class="row" data-for="pmi-dimension">upper <input type="text" inputmode="decimal" id="pmi-upper" placeholder="+0.1"></label>
+                <label class="row" data-for="pmi-dimension">lower <input type="text" inputmode="decimal" id="pmi-lower" placeholder="-0.1"></label>
                 <label class="row" data-for="pmi-tolerance">datums <input id="pmi-datums" placeholder="A, B"></label>
                 <label class="row" data-for="pmi-tolerance">modifiers <input id="pmi-modifiers" placeholder="M"></label>
                 <label class="row" data-for="pmi-note">text <input id="pmi-text"></label>
@@ -680,7 +689,7 @@
                     <button id="pattern-rectangular" aria-pressed="false" title="copies along one or two directions">rectangular</button>
                 </div>
                 <label class="row" data-for="pattern-circular">count <input type="text" inputmode="decimal" id="pattern-count" value="6" data-min="2" data-max="500" title="a whole number, or an expression of the parameters (=holes): the copies follow it"></label>
-                <label class="row" data-for="pattern-circular">angle° <input type="text" inputmode="decimal" id="pattern-angle" value="360" data-min="1" data-max="360"></label>
+                <label class="row" data-for="pattern-circular">angle <input type="text" inputmode="decimal" id="pattern-angle" value="360" data-min="1" data-max="360"></label>
                 <div class="row" data-for="pattern-circular">centre <span style="display:flex;gap:6px;align-items:center"><button id="pattern-centre-origin" aria-pressed="true" title="the sketch's origin">origin</button><button id="pattern-centre-pick" aria-pressed="false" title="then click a point of the sketch: an end, a corner, a vertex or a centre">pick</button><span id="pattern-centre"></span></span></div>
                 <div class="row" data-for="pattern-rectangular">direction 1 <span style="display:flex;gap:6px;align-items:center"><button data-pattern-dir="1" data-axis="x" aria-pressed="true">x</button><button data-pattern-dir="1" data-axis="y" aria-pressed="false">y</button></span></div>
                 <label class="row" data-for="pattern-rectangular">count 1 <input type="text" inputmode="decimal" id="pattern-count1" value="3" data-min="1" data-max="500" title="a whole number, or an expression of the parameters (=holes): the copies follow it"></label>
@@ -690,7 +699,7 @@
                 <label class="row" data-for="pattern-rectangular">spacing 2 <input type="text" inputmode="decimal" id="pattern-spacing2" value="10" data-min="-500" data-max="500"></label>
                 <label class="row" data-for="sketch-move">x <input type="text" inputmode="decimal" id="sketch-move-x" value="0" data-min="-5000" data-max="5000"></label>
                 <label class="row" data-for="sketch-move">y <input type="text" inputmode="decimal" id="sketch-move-y" value="0" data-min="-5000" data-max="5000"></label>
-                <label class="row" data-for="sketch-move">angle° <input type="text" inputmode="decimal" id="sketch-move-angle" value="0" data-min="-360" data-max="360"></label>
+                <label class="row" data-for="sketch-move">angle <input type="text" inputmode="decimal" id="sketch-move-angle" value="0" data-min="-360" data-max="360"></label>
                 <div class="row" data-for="sketch-move">pivot <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span id="sketch-move-pivot"></span><button id="sketch-move-pivot-set" aria-pressed="false" title="then click where the pivot goes: it snaps (Alt: no snap) -- or Ctrl-click the manipulator's centre">set</button><button id="sketch-move-pivot-reset" title="the middle of the curves' box">reset</button></span></div>
                 <label class="row" data-for="sketch-move">copy <input type="checkbox" id="sketch-move-copy" title="move copies of the curves, the curves left where they are"></label>
                 <div class="row" data-for="sketch-move">moving <span id="sketch-move-what"></span></div>
@@ -707,7 +716,7 @@
                 </div>
                 <div class="row" data-for="solid-circular">axis <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button data-solid-axis="x" aria-pressed="false">X</button><button data-solid-axis="y" aria-pressed="false">Y</button><button data-solid-axis="z" aria-pressed="true">Z</button><button id="solid-axis-pick" aria-pressed="false" title="then click a sketch line or a straight edge of a body">pick</button><span id="solid-axis"></span></span></div>
                 <label class="row" data-for="solid-circular solid-along">count <input type="text" inputmode="decimal" id="solid-count" value="6" data-min="2" data-max="500"></label>
-                <label class="row" data-for="solid-circular">angle° <input type="text" inputmode="decimal" id="solid-angle" value="360" data-min="1" data-max="360"></label>
+                <label class="row" data-for="solid-circular">angle <input type="text" inputmode="decimal" id="solid-angle" value="360" data-min="1" data-max="360"></label>
                 <label class="row" data-for="solid-circular">symmetric <input type="checkbox" id="solid-symmetric" title="the angle spread to both sides of the source"></label>
                 <div class="row" data-for="solid-rectangular">direction 1 <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><button data-solid-dir="1" data-axis="x" aria-pressed="true">X</button><button data-solid-dir="1" data-axis="y" aria-pressed="false">Y</button><button data-solid-dir="1" data-axis="z" aria-pressed="false">Z</button></span></div>
                 <label class="row" data-for="solid-rectangular">count 1 <input type="text" inputmode="decimal" id="solid-count1" value="3" data-min="1" data-max="500"></label>
@@ -730,9 +739,9 @@
                 <label class="row" data-for="move-t">X <input type="text" inputmode="decimal" id="move-x" value="0" data-min="-5000" data-max="5000"></label>
                 <label class="row" data-for="move-t">Y <input type="text" inputmode="decimal" id="move-y" value="0" data-min="-5000" data-max="5000"></label>
                 <label class="row" data-for="move-t">Z <input type="text" inputmode="decimal" id="move-z" value="0" data-min="-5000" data-max="5000"></label>
-                <label class="row" data-for="move-r">X° <input type="text" inputmode="decimal" id="move-rx" value="0" data-min="-360" data-max="360"></label>
-                <label class="row" data-for="move-r">Y° <input type="text" inputmode="decimal" id="move-ry" value="0" data-min="-360" data-max="360"></label>
-                <label class="row" data-for="move-r">Z° <input type="text" inputmode="decimal" id="move-rz" value="0" data-min="-360" data-max="360"></label>
+                <label class="row" data-for="move-r">turn X <input type="text" inputmode="decimal" id="move-rx" value="0" data-min="-360" data-max="360"></label>
+                <label class="row" data-for="move-r">turn Y <input type="text" inputmode="decimal" id="move-ry" value="0" data-min="-360" data-max="360"></label>
+                <label class="row" data-for="move-r">turn Z <input type="text" inputmode="decimal" id="move-rz" value="0" data-min="-360" data-max="360"></label>
                 <div class="row" data-for="move-r">axes <span style="display:flex;gap:6px;align-items:center"><button data-move-axes="world" aria-pressed="true" title="the angles about the world's X, Y, Z">world</button><button data-move-axes="object" aria-pressed="false" title="the angles about the first body's own axes">object</button></span></div>
                 <div class="row" data-for="move">pivot <span style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span id="move-pivot"></span><button id="move-pivot-set" aria-pressed="false" title="then click where the pivot goes: it snaps (Alt: no snap) -- or Ctrl-click the manipulator's centre">set</button><button id="move-pivot-reset" title="the middle of the bodies' box">reset</button></span></div>
                 <label class="row" data-for="move">copy <input type="checkbox" id="move-copy" title="move copies of the bodies, the bodies left where they are"></label>
@@ -743,7 +752,7 @@
                     <label class="row">plane <select id="mode"><option value="offset">offset</option><option value="angle">at angle</option><option value="path">along path</option><option value="face">on face</option><option value="mid">midplane</option><option value="points">3 points</option></select></label>
                     <label class="row" id="base-field">from <select id="base"><option value="top">Top</option><option value="front">Front</option><option value="right">Right</option></select></label>
                     <label class="row" id="offset-field">offset <input type="text" inputmode="decimal" id="offset" value="0" data-min="-500" data-max="500"></label>
-                    <label class="row" id="tilt-field">tilt° <input type="text" inputmode="decimal" id="tilt" value="0" data-min="-180" data-max="180"></label>
+                    <label class="row" id="tilt-field">tilt <input type="text" inputmode="decimal" id="tilt" value="0" data-min="-180" data-max="180"></label>
                     <div class="row buttons three">
                         <button id="pick-hinge" aria-pressed="false">hinge</button>
                         <button id="pick-path" aria-pressed="false">path</button>

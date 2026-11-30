@@ -684,13 +684,14 @@ function stackLinear(anchors) {
     }
 }
 
-// dimensionValue: an angle typed or evaluated in degrees, taken in (-180, 180] and stored in
-// radians; any other kind as it is (the kernel decides on a sign).
+// dimensionValue: an angle (radians, as typed through the angle field or evaluated) taken
+// in (-pi, pi], one already there bit for bit; any other kind as it is (the kernel decides on
+// a sign).
 {
     const nearly = (a, b) => Math.abs(a - b) <= 1e-15 * Math.max(1, Math.abs(b));
-    assert.ok(nearly(dimensionValue("angle", 30), Math.PI / 6));
-    assert.ok(nearly(dimensionValue("angle", 190), -170 * Math.PI / 180));
-    assert.ok(nearly(dimensionValue("angle", -180), Math.PI));
+    assert.strictEqual(dimensionValue("angle", Math.PI / 6), Math.PI / 6);
+    assert.ok(nearly(dimensionValue("angle", 190 * Math.PI / 180), -170 * Math.PI / 180));
+    assert.ok(nearly(dimensionValue("angle", -Math.PI), Math.PI));
     assert.equal(dimensionValue("length", -3), -3);
     assert.equal(dimensionValue("diameter", 22), 22);
 }
@@ -1029,7 +1030,7 @@ const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} vs
 // A circular pattern of 6 about the origin: 5 copies, copy k's centre at 60 degrees times k.
 {
     const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 })];
-    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 6, angle: 360 }];
+    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 6, angle: 2 * Math.PI }];
     const m = buildModel(w, sketch([]), cs, { features });
     try {
         const f = m.features.get(9);
@@ -1125,7 +1126,7 @@ const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-9, `${what}: ${a} vs
 // A count of 1 is refused in the kernel's words, named by the feature.
 {
     const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 })];
-    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 1, angle: 360 }];
+    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 1, angle: 2 * Math.PI }];
     assert.throws(() => buildModel(w, sketch([]), cs, { features }), /^circular 9: /);
 }
 
@@ -1183,7 +1184,7 @@ const nearXY = ([x, y], t, what) => assert.ok(Math.abs(x - 10 * Math.cos(t)) < 1
 {
     const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 })];
     const records = [{ id: 1, kind: "fix", refs: [{ curve: 2, at: "centre" }], driving: true }];
-    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 6, angle: 360 }];
+    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 6, angle: 2 * Math.PI }];
     const m = buildModel(w, sketch(records), cs, { features });
     let t;
     try {
@@ -1210,7 +1211,7 @@ const nearXY = ([x, y], t, what) => assert.ok(Math.abs(x - 10 * Math.cos(t)) < 1
 {
     const cs = [curve(2, "circle", { cx: 10, cy: 0, r: 3 }), curve(3, "rect", { x0: 30, y0: 0, x1: 34, y1: 2 })];
     const records = [{ id: 1, kind: "diameter", refs: [{ curve: 2, at: "curve" }], value: 6, driving: true, expr: "=2 * r" }];
-    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 6, angle: 360 }];
+    const features = [{ item: 9, kind: "circular", sources: [2], centre: null, count: 6, angle: 2 * Math.PI }];
     const m = buildModel(w, sketch(records), cs, { features });
     try {
         const lists = sketchLists(m, cs, records, { w, exprs: new Map() });
@@ -1295,10 +1296,10 @@ const nearXY = ([x, y], t, what) => assert.ok(Math.abs(x - 10 * Math.cos(t)) < 1
     // a record on a curve that is gone is not applied
     l = listOf([...base, { id: 7, kind: "fix", refs: [{ curve: 9, at: "start" }] }]);
     assert.deepEqual([l.notApplied, l.rows[5].state, l.rows[5].names, l.rows[5].why], [[7], "not applied", ["a curve that is gone"], "a spot it binds is gone"]);
-    // an angle reads in degrees
+    // an angle reads in radians (the page shows it in the angle unit)
     const lines = [curve(2, "line", { x0: 0, y0: 0, x1: 10, y1: 0 }), curve(3, "line", { x0: 0, y0: 0, x1: 0, y1: 10 })];
     const ang = [{ id: 1, kind: "angle", refs: [{ curve: 2, at: "curve" }, { curve: 3, at: "curve" }], value: Math.PI / 2, driving: true }];
     const m = buildModel(w, sketch(ang), lines);
-    try { assert.ok(Math.abs(constraintRows(w, m, ang, byId(lines)).rows[0].value - 90) < 1e-9); } finally { freeModel(w, m); }
+    try { assert.ok(Math.abs(constraintRows(w, m, ang, byId(lines)).rows[0].value - Math.PI / 2) < 1e-9); } finally { freeModel(w, m); }
 }
 console.log("forge-constraints.mjs: ok");

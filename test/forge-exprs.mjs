@@ -79,7 +79,7 @@ assert.ok(WORDS.functions.includes("atan2"));
 assert.ok(WORDS.units.includes("ft"));
 
 /// evalOn / evalAll: a text on a document (`document_eval`), its parameters laid under
-// `overrides`; a quantity in document units, an angle in degrees, an error in the kernel's
+// `overrides`; a quantity in document units, an angle in radians, an error in the kernel's
 // words (the `document_eval: ` prefix off).
 {
     const doc = docWith({ w: 10, plate_t: 2.5, top_z: 36 });
@@ -94,8 +94,9 @@ assert.ok(WORDS.units.includes("ft"));
     const one = (params, text, d = empty) => evalAll(wasm, d, [text], params)[0];
     assert.deepStrictEqual(one({}, "=4.5 in"), { value: 114.3 });
     assert.deepStrictEqual(one({}, "=25.4 mm", inches), { value: 1 });
-    assert.deepStrictEqual(one({}, "=atan(1)"), { value: 45 });
-    assert.deepStrictEqual(one({}, "=1 rad"), { value: 180 / Math.PI });
+    assert.deepStrictEqual(one({}, "=atan(1)"), { value: Math.atan(1) });
+    assert.ok(Math.abs(one({}, "=30 deg").value - Math.PI / 6) < 1e-15);
+    assert.deepStrictEqual(one({}, "=1 rad"), { value: 1 });
     assert.deepStrictEqual(one({}, "=2 * 3"), { value: 6 });
     assert.deepStrictEqual(one({}, "2.5"), { value: 2.5 });
     assert.deepStrictEqual(one({}, 7), { value: 7 });
@@ -185,7 +186,7 @@ assert.ok(WORDS.units.includes("ft"));
     };
     walk(fileURLToPath(new URL("./fixtures/golden", import.meta.url)));
     collect(readFileSync(new URL("./forge-commands.mjs", import.meta.url), "utf8"));
-    for (const t of ["=top_z - plate_t", "=top_z / 2 + plate_t / 2", "=arm_r", "=tube_r", "=-min(atan(pitch / (2 * pi * r)), 34)", "=4.5 in", "=44 mm",
+    for (const t of ["=top_z - plate_t", "=top_z / 2 + plate_t / 2", "=arm_r", "=tube_r", "=-min(atan(pitch / (2 * pi * r)), 34 deg)", "=4.5 in", "=44 mm",
         "=plate_r", "=hole_d", "=hole_ring", "=plate_t", "=i12.min.z - i10.max.z", "=a + ab + a.b + max(a, 1)", "=\"a\" + a", "={a: a}.a", "=a[0] * 2", "=  a*2  "]) texts.add(t);
     let compared = 0, skipped = 0;
     for (const text of texts) {

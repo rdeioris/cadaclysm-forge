@@ -9,6 +9,19 @@
 // keeps `curveOf` (every kernel entity -> its curve) and `withheld` (the curves the last
 // `writeBack` refused to write, `{ id, error }`).
 import { regularPolygonPoints } from "./forge-sketch.js";
+import { RADIANS_PER_DEGREE } from "./forge-curves.js";
+
+// Angles are radians everywhere here: a polygon's `angle`, an angle dimension's `value`, a
+// circular pattern's `angle` -- as the document and the session hold them.
+const TAU = 2 * Math.PI;
+// Whether `a` (radians) is a full turn: 360 degrees typed, `deg(360)` or `2 * pi`.
+export const fullTurn = (a) => Math.abs(a - TAU) <= 1e-12;
+// An angle (radians) as an expression's text: `deg(<degrees>)` where its degrees are a short
+// number that gives the same radians back, else its radians as they are.
+export function angleText(rad) {
+    const d = Math.round(rad / RADIANS_PER_DEGREE * 1e6) / 1e6;
+    return d * RADIANS_PER_DEGREE === rad ? `deg(${d})` : String(rad);
+}
 
 // The constraint kinds in the C ABI's code order (index = the code).
 export const KINDS = Object.freeze([
@@ -226,14 +239,14 @@ export function curveEntities(w, c) {
             for (const p of v) inner("point_on_circle", [p, ring]);
             for (let i = 1; i < n; i++) inner("equal_length", [sides[0], sides[i]]);
             // a held angle: the spoke to its first corner at that angle to a level axis
-            // (`value` radians, as the session takes it; the node's number is degrees)
+            // (`value` radians, as the session and the node take it)
             if (heldFields(c).some((h) => h.spot === "spoke")) {
                 const end = own("axis:end", { point: [s.cx + s.r, s.cy] });
                 const axis = own("axis", { line: [o, end], construction: true });
                 const spoke = own("spoke", { line: [o, v[0]], construction: true });
                 inner("horizontal", [o, end]);
                 inner("distance", [o, end], { value: s.r });
-                inner("angle", [axis, spoke], { value: (s.angle ?? 0) * Math.PI / 180, hold: "shape.angle" });
+                inner("angle", [axis, spoke], { value: s.angle ?? 0, hold: "shape.angle" });
             }
             break;
         }
@@ -320,7 +333,7 @@ export function recordConstraint(k, spotId) {
 // session holds (positions from the curves' shapes, as `curveEntities` described them for the
 // build), each curve entity `"construction": true` (the node makes no profiles: a forge sketch
 // branches, and its loops are its own nodes); the internal constraints curve by curve, then
-// the records the session applied, in record order (an angle literal in degrees, an
+// the records the session applied, in record order (an angle literal in radians, an
 // expression as its text, `driving` only where false). `from[i]` says where constraint `i`
 // came from: { curve } or { record }. Throws where the records the session applied are not
 // the ones it holds. A session with live features (`model.features`) is written by
@@ -390,7 +403,7 @@ export function heldSlots(c) {
 const heldValue = (c, k) => {
     const t = k.hold === undefined ? undefined : c.exprs?.[k.hold];
     if (typeof t === "string" && t.startsWith("=")) return k.negate ? `=-(${t.slice(1)})` : t;
-    return k.kind === "angle" ? k.value * 180 / Math.PI : k.value;
+    return k.value;
 };
 // Curve `c`'s held fields: `[{ key, spot, which, text }]`, each an `exprs` key `heldSlots`
 // knows holding an "=text".
@@ -482,7 +495,7 @@ function writtenRecord(model, k, spotId) {
     const r = recordConstraint(k, spotId);
     if (r.stale || r.error) throw new Error(`sketch ${model.sketchId}: ${r.error}`);
     const out = { kind: r.kind, ...fields(r.kind, r.refs) };
-    if (r.value !== undefined) out.value = r.kind === "angle" && typeof r.value === "number" ? r.value * 180 / Math.PI : r.value;
+    if (r.value !== undefined) out.value = r.value;
     if (r.driving === false) out.driving = false;
     if (r.sense) out.sense = r.sense;
     if (r.end) out.end = r.end;
@@ -579,11 +592,12 @@ export function featureLists(w, model, curves, records, exprs = new Map()) {
         const count = f.kind === "polygon" ? e.sides : e.count;
         if (typeof count === "string") out.count = count;
         // a circular count that moves takes its step angle with it: the angle dimension is
-        // the total angle over the count (360) or over the gaps (less), as `patternArgs`
+        // the total angle over the count (a full turn) or over the gaps (less), as
+        // `patternArgs` -- an expression in the language's radians (`=2 * pi / n`)
         if (f.kind === "pattern_circular" && typeof count === "string") {
             const total = model.features.get(itemOf.get(fids[j])).angle;
             const n = /^\s*[A-Za-z_]\w*\s*$/.test(count.slice(1)) ? count.slice(1).trim() : `(${count.slice(1)})`;
-            constraints[out.angle] = { ...constraints[out.angle], value: total === 360 ? `=${total} / ${n}` : `=${total} / (${n} - 1)` };
+            constraints[out.angle] = { ...constraints[out.angle], value: fullTurn(total) ? `=2 * pi / ${n}` : `=${angleText(total)} / (${n} - 1)` };
         }
         if (f.kind === "pattern_rectangular" && typeof e.count2 === "string") out.count2 = e.count2;
         return out;
@@ -864,9 +878,9 @@ function solvedShape(w, model, c) {
             return { ...s, points: s.points.map((_, i) => at(`vertex:${i}`)) };
         case "polygon": {
             const [cx, cy] = at("centre"), [vx, vy] = at("vertex:0");
-            let angle = Math.atan2(vy - cy, vx - cx) * 180 / Math.PI;
-            if (angle < 0) angle += 360;
-            if (angle >= 360) angle -= 360;
+            let angle = Math.atan2(vy - cy, vx - cx);
+            if (angle < 0) angle += TAU;
+            if (angle >= TAU) angle -= TAU;
             return { ...s, cx, cy, r: Math.hypot(vx - cx, vy - cy), angle };
         }
         case "ellipse": {
@@ -1190,7 +1204,7 @@ export function spotName(curve, at) {
 // A record the session did not apply keeps its stored kind and spots. `diagnosis` is
 // `diagnoseModel`'s (diagnosed here when not given).
 //   -> { rows: [{ id, kind, refs: [{ curve, at }], names: [text], applied,
-//                 value?, driving?, expr?,       // a dimension: an angle's value in degrees
+//                 value?, driving?, expr?,       // a dimension: an angle's value in radians
 //                 state: "ok" | "redundant" | "conflicting" | "not applied", why? }],
 //        count, free, state: "under" | "full" | "over", conflicting: [id], redundant: [id],
 //        notApplied: [id] }
@@ -1213,11 +1227,11 @@ export function constraintRows(w, model, records, curvesById, diagnosis = diagno
             if (DIMENSIONS.has(row.kind)) {
                 row.driving = w.cadaclysm_blacksmith_sketch_constraint_driving(model.h, kid);
                 const v = row.driving ? w.cadaclysm_blacksmith_sketch_constraint_value(model.h, kid) : w.cadaclysm_blacksmith_sketch_measure(model.h, kid);
-                row.value = row.kind === "angle" ? v * 180 / Math.PI : v;
+                row.value = v;
             }
         } else if (DIMENSIONS.has(k.kind)) {
             row.driving = k.driving !== false;
-            row.value = k.kind === "angle" ? (k.value ?? 0) * 180 / Math.PI : (k.value ?? 0);
+            row.value = k.value ?? 0;
         }
         if (DIMENSIONS.has(row.kind) && row.driving && typeof k.expr === "string") row.expr = k.expr;
         row.names = row.refs.map((r) => {
@@ -1246,12 +1260,13 @@ export function constraintRows(w, model, records, curvesById, diagnosis = diagno
 
 // ---- dimensions set from values ----
 
-// A value as a dimension's record stores it: an angle typed or evaluated in degrees, taken in
-// (-180, 180] and stored in radians; any other kind as it is (the kernel decides on a sign).
+// A value as a dimension's record stores it: an angle (radians, typed or evaluated) taken in
+// (-pi, pi], as it is where it is already there; any other kind as it is (the kernel decides
+// on a sign).
 export function dimensionValue(kind, v) {
-    if (kind !== "angle") return v;
-    const t = ((v % 360) + 360) % 360;
-    return (t > 180 ? t - 360 : t) * Math.PI / 180;
+    if (kind !== "angle" || (v > -Math.PI && v <= Math.PI)) return v;
+    const t = ((v % TAU) + TAU) % TAU;
+    return t > Math.PI ? t - TAU : t;
 }
 
 // A record as a message names it: "diameter 3".
@@ -1285,14 +1300,13 @@ export function nextConstraintId(sketch) {
 const FIX = code("fix");
 
 // A pattern's call arguments from its plain numbers: a circular pattern's `count` and `step`
-// (radians, from `angle` in degrees: 360 spreads the count round the circle, less spans the
-// first instance to the last), a rectangular one's two steps `a`, `b`, each `[dx, dy, n]`
+// (radians, from `angle` in radians: a full turn spreads the count round the circle, less
+// spans the first instance to the last), a rectangular one's two steps `a`, `b`, each `[dx, dy, n]`
 // (`d<k>` scaled to `spacing<k>`; an axis of `count<k>` 1 or none is `[1, 0, 1]`). No
 // checks: those are the caller's, or the kernel's.
 export function patternArgs(c) {
     if (c.kind === "circular") {
-        const deg = c.angle === 360 ? c.angle / c.count : c.angle / (c.count - 1);
-        return { count: c.count, step: deg * Math.PI / 180 };
+        return { count: c.count, step: fullTurn(c.angle) ? c.angle / c.count : c.angle / (c.count - 1) };
     }
     const axis = (k) => {
         const n = c[`count${k}`] ?? 1, sp = c[`spacing${k}`] ?? 0, d = c[`d${k}`];
@@ -1348,7 +1362,7 @@ export function copyCurve(m, c, copyOf, n, { turned, mirror }) {
 // go into `model.entity` and `model.owner` under the copy item's keys, so a record on a copy
 // binds; `model.placeOf` maps each copy entity to its source's and its index, and the node
 // names a copy entity by its session id all the same, `featureLists`)
-// counts as numbers, `angle` in degrees, `d<k>` an [x, y] direction. A polygon's curve
+// counts as numbers, `angle` in radians, `d<k>` an [x, y] direction. A polygon's curve
 // (left out of the curve build) is the kernel's polygon, corner 0 at the curve's `angle` on
 // its ring; its spots (`centre`, `ring`, `vertex:k`, `side:k`) go into `model.entity` and
 // `model.parts` under the curve's own keys, so records on it bind as before. A pattern runs
@@ -1359,7 +1373,7 @@ export function copyCurve(m, c, copyOf, n, { turned, mirror }) {
 // a polygon's `[feature, centre, circumcircle, incircle, corners..., sides...]`), each
 // copy `copyCurve`'s form (index from 1, the source's spots mapped to the copy's kernel
 // ids), `origin` the point a null centre made and `originFix` the fix on it; a circular
-// pattern's `angle` is its total angle in degrees. Throws "<kind> <item>: <kernel words>".
+// pattern's `angle` is its total angle in radians. Throws "<kind> <item>: <kernel words>".
 export function addFeatures(w, model, features) {
     for (const f of features) {
         let got;
@@ -1398,7 +1412,7 @@ export function featureCopies(w, model, item) {
 function addPolygonFeature(w, model, f) {
     const c = model.curvesById.get(f.curve);
     if (!c || c.kind !== "polygon") throw `#${f.curve} is not a polygon on the sketch`;
-    const s = c.shape, t = (s.angle ?? 0) * (Math.PI / 180);
+    const s = c.shape, t = s.angle ?? 0;
     const list = Array.from(w.cadaclysm_blacksmith_sketch_add_polygon_at_expr(model.h, s.cx, s.cy, s.cx + s.r * Math.cos(t), s.cy + s.r * Math.sin(t), f.sides, null));
     const n = (list.length - 4) / 2;
     const spots = { centre: list[1], ring: list[2] };

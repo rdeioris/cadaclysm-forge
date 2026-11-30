@@ -390,13 +390,13 @@ export function dragDelta(d, cam, p, size) {
 
 /** `delta` (`dragDelta`'s) of a drag on handle `h` (`{ kind, axis }`, and a square's `a` and
  *  `b`) put on the steps: an arrow's slide to a whole number of `step`s along its axis, a
- *  square's to whole steps along its `a` and `b`, a turn to whole `angle`s (degrees). `free`
+ *  square's to whole steps along its `a` and `b`, a turn to whole `angle`s (radians). `free`
  *  (Shift, or no snapping) leaves it as it is, as does a missing step or angle; the centre's
  *  free move is never stepped (it follows the pointer: its snaps are the page's). */
 export function stepDelta(delta, h, { step = 0, angle = 0, free = false } = {}) {
     if (!delta || free) return delta;
     const on = (v, k) => Math.round(v / k) * k;
-    if (h.kind === "rotate" && angle > 0) return { ...delta, turn: on(delta.turn, angle * Math.PI / 180) };
+    if (h.kind === "rotate" && angle > 0) return { ...delta, turn: on(delta.turn, angle) };
     if (!delta.slide || !(step > 0)) return delta;
     if (h.kind === "move" && h.axis) return { ...delta, slide: mul(h.axis, on(dot(delta.slide, h.axis), step)) };
     if (h.kind === "plane" && h.a && h.b) return { ...delta, slide: add(mul(h.a, on(dot(delta.slide, h.a), step)), mul(h.b, on(dot(delta.slide, h.b), step))) };

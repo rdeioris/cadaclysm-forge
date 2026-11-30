@@ -601,7 +601,7 @@ async function checkSketchCopy(cdp, base, { webgl2, out }) {
             await evaluate(`window.__forgeTest.run({ op: "sketch", id: ${P}, mode: "offset", base: "top", offset: 0 })`);
             await evaluate(`window.__forgeTest.run({ op: "add", id: ${P + 1}, kind: "polygon", plane: ${P}, shape: { cx: 0, cy: 0, r: 104, sides: 6, angle: 0 } })`);
             await evaluate(`window.__forgeTest.run({ op: "add", id: ${P + 2}, kind: "circle", plane: ${P}, shape: { cx: 80, cy: 0, r: 11 } })`);
-            await evaluate(`window.__forgeTest.run({ op: "sketch_pattern", sketch: ${P}, ids: [${P + 2}], type: "circular", centre: null, count: 6, angle: 360, copies: [${[3, 4, 5, 6, 7, 8, 9].map((k) => P + k).join(", ")}] })`);
+            await evaluate(`window.__forgeTest.run({ op: "sketch_pattern", sketch: ${P}, ids: [${P + 2}], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies: [${[3, 4, 5, 6, 7, 8, 9].map((k) => P + k).join(", ")}] })`);
             await evaluate(`window.__forgeTest.run({ op: "add", id: ${P + 10}, kind: "rect", plane: ${P}, shape: { x0: -20, y0: -10, x1: 20, y1: 10 } })`);
             await settled();
             await evaluate(`document.querySelector('#viewbar [data-view="1"]').click()`);
@@ -1722,7 +1722,7 @@ async function checkParamHistory(cdp, base, { webgl2 }) {
         await run({ op: "primitive", id: S, kind: "box", plane: "top", dims: [4, 4, 4] });
         await run({ op: "set", id: S, place: { offset: [20, 0, 0], turn: [0, 0, 0] } });
         const P = await evaluate("window.__forgeTest.nextId()");
-        await run({ op: "pattern", id: P, sources: [S], type: "circular", axis: "z", count: 4, angle: 360, instances: [P + 1, P + 2, P + 3], exprs: { count: "=n" } });
+        await run({ op: "pattern", id: P, sources: [S], type: "circular", axis: "z", count: 4, angle: 2 * Math.PI, instances: [P + 1, P + 2, P + 3], exprs: { count: "=n" } });
         // The coils' wires, the duplicate's exprs, the pattern's count and instances, the
         // instance items (id, index), and whether every instance built.
         const state = async () => {
@@ -2373,7 +2373,7 @@ async function checkSketchExpressions(cdp, base, { webgl2, out }) {
                 { id: 3, kind: "diameter", refs: [{ curve: H2, at: "curve" }], value: 22, driving: true, expr: "=hole_d" },
                 { id: 4, kind: "distance", refs: [{ curve: P2, at: "centre" }, { curve: H2, at: "centre" }], value: 80, driving: true, expr: "=hole_ring" }] }] });
             const copies = Array.from({ length: 7 }, (_, k) => H2 + 1 + k);
-            await run2({ op: "sketch_pattern", sketch: S2, ids: [H2], type: "circular", centre: null, count: 6, angle: 360, copies });
+            await run2({ op: "sketch_pattern", sketch: S2, ids: [H2], type: "circular", centre: null, count: 6, angle: 2 * Math.PI, copies });
             const holes2 = (await T2("items()")).filter((c) => c.plane === S2 && c.kind === "circle").map((c) => c.id);
             if (holes2.length !== 6) throw new Error(`the pattern leaves ${holes2.length} holes`);
             const F = H2 + 8, B = F + 1;

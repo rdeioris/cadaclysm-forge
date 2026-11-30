@@ -2,8 +2,8 @@
 // of a selection's boxes, and a typed turn read in the world's axes or the first body's own.
 // Pure: no DOM, no document. The page's session and the `move` op (forge-commands.js) share it.
 //
-// A body's place `{ offset, turn }` (turn: Euler degrees, X then Y then Z, as `Q.fromEuler`
-// reads them) is applied by its `_placed` `solid.transform` as
+// A body's place `{ offset, turn }` (turn: Euler radians, X then Y then Z, as `Q.fromEuler`
+// reads them and the document's `solid.transform` holds them) is applied by its `_placed` `solid.transform` as
 //
 //     x  ->  R(turn) · (x − pv) + pv + offset
 //
@@ -13,7 +13,7 @@
 //
 //     turn'   = q · R(turn)
 //     offset' = q · (pv + offset − P) + P + by − pv
-import { V, Q } from "./forge-curves.js";
+import { V, Q, RADIANS_PER_DEGREE } from "./forge-curves.js";
 
 /// Vector `v` turned by quaternion `q` (`[x, y, z, w]`).
 export function rotate(q, v) {
@@ -23,15 +23,18 @@ export function rotate(q, v) {
     return V.add(V.add(v, V.mul(t, w)), V.cross(u, t));
 }
 
-/// The X-then-Y-then-Z Euler degrees of `q`, as `Q.toEuler` reads them, unrounded but for an
-/// angle within 1e-9 of a millionth of a degree, which is taken as that (a quarter turn is
-/// 90, not 90.00000000000001).
+/// The X-then-Y-then-Z Euler radians of `q`, as `Q.toEuler` reads them, unrounded but for an
+/// angle within 1e-9 degrees of a millionth of a degree, which is taken as that (a quarter
+/// turn is `90 * RADIANS_PER_DEGREE`, what a typed 90° stores, not a few ulps off it).
 export function eulerOf(q) {
     const [x, y, z, w] = q;
-    const d = 180 / Math.PI;
     const sy = Math.max(-1, Math.min(1, 2 * (w * y - z * x)));
-    const out = [Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * d, Math.asin(sy) * d, Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * d];
-    return out.map((v) => { const r = Math.round(v * 1e6) / 1e6; const o = Math.abs(v - r) < 1e-9 ? r : v; return o === 0 ? 0 : o; });
+    const out = [Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)), Math.asin(sy), Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))];
+    return out.map((v) => {
+        const deg = v / RADIANS_PER_DEGREE, r = Math.round(deg * 1e6) / 1e6;
+        const o = Math.abs(deg - r) < 1e-9 ? r * RADIANS_PER_DEGREE : v;
+        return o === 0 ? 0 : o;
+    });
 }
 
 /// Where point `x` of a body lands under its place (`pv` its world pivot without the offset).
@@ -59,7 +62,7 @@ export function boxCentre(boxes) {
     return [0, 1, 2].map((k) => (lo[k] + hi[k]) / 2);
 }
 
-/// A typed turn (Euler degrees `[rx, ry, rz]`) as a quaternion: about the world's axes, or --
+/// A typed turn (Euler radians `[rx, ry, rz]`) as a quaternion: about the world's axes, or --
 /// `axes` "object" -- about the axes of a body turned by `R` (a quaternion): `R · Q · R⁻¹`.
 export function turnOf(euler, axes, R = [0, 0, 0, 1]) {
     const q = Q.fromEuler(euler);

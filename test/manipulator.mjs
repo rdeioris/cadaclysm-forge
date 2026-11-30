@@ -15,6 +15,8 @@ import { AXES3, RINGS3, COLOURS, AXIS_COLOURS, GIZMO3_PX, MIN_SCALE, ARCS3, PLAN
 const near = (a, b, tol, what) => { assert.equal(a.length, b.length, what); for (let k = 0; k < a.length; k++) assert.ok(Math.abs(a[k] - b[k]) <= tol, `${what}: ${a} vs ${b}`); };
 const apply = (m, p) => [0, 1, 2].map((r) => m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r]);
 const SIZE = [800, 600];
+// The turn step, radians (15 degrees): every angle the forge holds is radians.
+const D15 = 15 * Math.PI / 180;
 let checks = 0;
 const check = (name, f) => { f(); checks++; console.log(`ok ${name}`); };
 
@@ -293,8 +295,8 @@ check("f3_a_plane_drag_reads_the_ray_met_with_the_plane", () => {
 
 check("f3_steps_on_the_grid_and_at_15_degrees", () => {
     const X = { kind: "move", name: "X", axis: [1, 0, 0] };
-    near(stepDelta({ slide: [12.7, 0, 0], turn: 0, scale: 1 }, X, { step: 10, angle: 15 }).slide, [10, 0, 0], 1e-12, "12.7 by tens: 10");
-    near(stepDelta({ slide: [12.7, 0, 0], turn: 0, scale: 1 }, X, { step: 5, angle: 15 }).slide, [15, 0, 0], 1e-12, "by fives: 15");
+    near(stepDelta({ slide: [12.7, 0, 0], turn: 0, scale: 1 }, X, { step: 10, angle: D15 }).slide, [10, 0, 0], 1e-12, "12.7 by tens: 10");
+    near(stepDelta({ slide: [12.7, 0, 0], turn: 0, scale: 1 }, X, { step: 5, angle: D15 }).slide, [15, 0, 0], 1e-12, "by fives: 15");
     near(stepDelta({ slide: [-12.7, 0, 0], turn: 0, scale: 1 }, X, { step: 5 }).slide, [-15, 0, 0], 1e-12, "backwards too");
     // Along an axis that is not the world's: the distance along it, stepped.
     const s = Math.SQRT1_2, D = { kind: "move", name: "X", axis: [s, s, 0] };
@@ -306,18 +308,18 @@ check("f3_steps_on_the_grid_and_at_15_degrees", () => {
     near(stepDelta({ slide: [7.4, 0, 2.6], turn: 0, scale: 1 }, Y, { step: 5 }).slide, [5, 0, 5], 1e-12, "Z and X by fives");
     // A turn by 15 degrees.
     const R = { kind: "rotate", name: "Z", axis: [0, 0, 1] };
-    assert.ok(Math.abs(stepDelta({ slide: null, turn: 0.30, scale: 1 }, R, { step: 10, angle: 15 }).turn - 0.2618) < 1e-4, "0.30 rad: 15 degrees");
-    assert.ok(Math.abs(stepDelta({ slide: null, turn: 0.40, scale: 1 }, R, { step: 10, angle: 15 }).turn - Math.PI / 6) < 1e-12, "0.40 rad: 30 degrees");
-    assert.ok(Math.abs(stepDelta({ slide: null, turn: -0.40, scale: 1 }, R, { angle: 15 }).turn + Math.PI / 6) < 1e-12, "-0.40 rad: -30 degrees");
+    assert.ok(Math.abs(stepDelta({ slide: null, turn: 0.30, scale: 1 }, R, { step: 10, angle: D15 }).turn - 0.2618) < 1e-4, "0.30 rad: 15 degrees");
+    assert.ok(Math.abs(stepDelta({ slide: null, turn: 0.40, scale: 1 }, R, { step: 10, angle: D15 }).turn - Math.PI / 6) < 1e-12, "0.40 rad: 30 degrees");
+    assert.ok(Math.abs(stepDelta({ slide: null, turn: -0.40, scale: 1 }, R, { angle: D15 }).turn + Math.PI / 6) < 1e-12, "-0.40 rad: -30 degrees");
     // Free: as it came.
     const raw = { slide: [12.7, 0, 0], turn: 0, scale: 1 };
-    assert.deepEqual(stepDelta(raw, X, { step: 10, angle: 15, free: true }), raw, "Shift: free");
-    assert.deepEqual(stepDelta({ slide: null, turn: 0.3, scale: 1 }, R, { step: 10, angle: 15, free: true }).turn, 0.3);
+    assert.deepEqual(stepDelta(raw, X, { step: 10, angle: D15, free: true }), raw, "Shift: free");
+    assert.deepEqual(stepDelta({ slide: null, turn: 0.3, scale: 1 }, R, { step: 10, angle: D15, free: true }).turn, 0.3);
     // The centre's free move follows the pointer: its snaps are the page's.
     const free = { slide: [12.7, 3.3, 1.1], turn: 0, scale: 1 };
-    assert.deepEqual(stepDelta(free, { kind: "move", name: null, axis: null }, { step: 10, angle: 15 }), free, "the centre: not stepped");
+    assert.deepEqual(stepDelta(free, { kind: "move", name: null, axis: null }, { step: 10, angle: D15 }), free, "the centre: not stepped");
     // No step given: nothing stepped; a delta of nothing is nothing.
-    assert.deepEqual(stepDelta(raw, X, { angle: 15 }), raw);
+    assert.deepEqual(stepDelta(raw, X, { angle: D15 }), raw);
     assert.equal(stepDelta(null, X, { step: 10 }), null);
 });
 

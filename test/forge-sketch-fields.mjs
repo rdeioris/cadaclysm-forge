@@ -119,15 +119,15 @@ for (const k of KINDS) {
     t.free();
 }
 
-// A polygon's angle holds the spoke to its first corner at that angle (degrees) to a level
+// A polygon's angle holds the spoke to its first corner at that angle (radians) to a level
 // axis; its sides then take a number, and its angle a number while its sides follow one.
 {
     const t = withCurve({ a: 2, n: 5 }, "polygon", { cx: 0, cy: 0, r: 10, sides: 6, angle: 0 });
-    t.run({ op: "set", id: 2, exprs: { "shape.angle": "=a * 5" } });
-    near(t.item(2).shape.angle, 10, "angle");
-    assert.deepStrictEqual(t.node("i1").constraints.filter((k) => k.kind === "angle").map((k) => k.value), ["=a * 5"]);
+    t.run({ op: "set", id: 2, exprs: { "shape.angle": "=a * 5 deg" } });
+    near(t.item(2).shape.angle, 10 * Math.PI / 180, "angle");
+    assert.deepStrictEqual(t.node("i1").constraints.filter((k) => k.kind === "angle").map((k) => k.value), ["=a * 5 deg"]);
     t.run({ op: "params", set: { a: 3 } });
-    near(t.item(2).shape.angle, 15, "angle after the change");
+    near(t.item(2).shape.angle, 15 * Math.PI / 180, "angle after the change");
     allOk(t);
     refused(t, { op: "set", id: 2, exprs: { sides: "=n" } }, /^set: Polygon 1 sides take a number while its angle follows a parameter$/);
     t.free();
@@ -157,8 +157,8 @@ for (const k of KINDS) {
     assert.deepStrictEqual(t.item(2).exprs, { "shape.cx": "=width / 2", "shape.r": "=1 in" });
     assert.deepStrictEqual(entity(t, "2:centre").point, ["=width / 2", 0]);
     refused(t, { op: "params", set: { width: null } }, /width is used by Circle 1|unknown name `width`/);
-    t.run({ op: "set", id: 2, exprs: { "shape.cy": "=sin(30) * width" } });
-    near(t.item(2).shape.cy, 20, "sin(30) * width");
+    t.run({ op: "set", id: 2, exprs: { "shape.cy": "=sin(30 deg) * width" } });
+    near(t.item(2).shape.cy, 20, "sin(30 deg) * width");
     allOk(t);
     t.free();
 }

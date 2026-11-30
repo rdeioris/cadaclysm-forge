@@ -10,8 +10,8 @@
 //                                         numbers: origin, x, y, z). Empty while it has nothing
 //                                         to draw (a NURBS or a polyline of one point).
 //   polygonPoints(kernel, shape)          a regular polygon's corners `[[x, y], ...]`, the first
-//                                         at `angle` degrees (`profile_regular_polygon`)
-//   regularPolygonPoints(kernel, cx, cy, r, sides, angleDegrees)   the same, flat `x y` pairs
+//                                         at `angle` radians (`profile_regular_polygon`)
+//   regularPolygonPoints(kernel, cx, cy, r, sides, angle)   the same, flat `x y` pairs
 //   chainOf(kernel, pieces)               polycurve pieces (the page's `{ kind, shape }`) put in
 //                                         chain order and joined (`profile_from_pieces`):
 //                                         `{ beziers, closed }`; refused as the page words it
@@ -64,9 +64,9 @@ export function curveBeziers(kernel, c, frame = null) {
 }
 
 /// A regular polygon's corners, flat `x y` pairs (at least three corners).
-export function regularPolygonPoints(kernel, cx, cy, r, sides, angleDegrees) {
+export function regularPolygonPoints(kernel, cx, cy, r, sides, angle) {
     const n = Math.max(sides >>> 0, 3);
-    return withProfile(kernel, () => call(kernel, "cadaclysm_blacksmith_profile_regular_polygon", cx, cy, r, n, angleDegrees * (Math.PI / 180)), (h) => {
+    return withProfile(kernel, () => call(kernel, "cadaclysm_blacksmith_profile_regular_polygon", cx, cy, r, n, angle), (h) => {
         const pieces = JSON.parse(call(kernel, "cadaclysm_blacksmith_profile_pieces_json", h));
         return Float64Array.from(pieces.flatMap((p) => [p.x0, p.y0]));
     });

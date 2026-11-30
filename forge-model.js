@@ -27,7 +27,7 @@
 //     the verb node `i<n>_inner` (or `i<n>` itself when nothing follows it)
 //     -> `solid.merge_flush` `i<n>_flush`                      when the body is flush
 //     -> in-plane `solid.transform` `i<n>_moved`               when not the identity:
-//          `{ frame: <the sketch's frame node>, pivot, turn: [0, 0, deg], by: [tx, ty, 0] }`
+//          `{ frame: <the sketch's frame node>, pivot, turn: [0, 0, rad], by: [tx, ty, 0] }`
 //     -> world `solid.transform` as `i<n>`
 //          `{ pivot, turn_in: "world", turn: [rx, ry, rz], by_in: "world", by: offset }`
 //   or, when a step is not needed, the last step written is `i<n>`. No casts: a transform
@@ -58,7 +58,10 @@
 // - A linked part `<c>` (forge-links.js) is a document component, a `component.derive` node
 //   `p_<c>` (no item: not held) and a `value` node `p_<c>__<key>` per body with `meta.show`
 //   true -- held bodies as above, adopted and placed as any.
-// - Units: every forge document is "mm".
+// - Units: every forge document is "mm". Every angle -- a node's field, a page field in
+//   `meta.forge`, an expression's value -- is radians (document format version 7). A file
+//   before 7 held degrees: the kernel rewrites its nodes as it loads it, and `openDocument`
+//   first rewrites what only the forge keeps (`anglesToRadians`).
 //
 // # Here
 //
@@ -94,7 +97,14 @@
 //   openDocument(kernel, text)   a document handle off a file's text: a cadaclysm-blacksmith
 //                                document, else refused as not one (naming the format it
 //                                gives); one the kernel cannot load (a 0.14 forge file's
-//                                `forge.*` nodes) refused in the kernel's words
+//                                `forge.*` nodes) refused in the kernel's words. A file of
+//                                format version 6 or before has its forge-only angles
+//                                rewritten in radians first (`anglesToRadians`)
+//   anglesToRadians(lit)         a parsed file of version 6 or before (angles in degrees):
+//                                what the kernel's own migration does not reach -- each
+//                                node's `meta.forge` page fields and expressions, a sketch's
+//                                `forge_constraints` angle expressions -- rewritten in
+//                                radians, in place. Returns `lit`
 //   bumpId(meta, n)              `meta.nextId` raised past item `n` (forge.js `bump`)
 //   takeId(meta)                 the next free id, `meta.nextId` moved past it
 //   metaOp(meta)                 `{ op: "meta", app: "forge", value: meta }`
@@ -105,8 +115,14 @@
 //   isSketchPattern / isPatternCopy(item)   a live sketch pattern's group / one of its copies
 //   isBodyKind / isMadeKind / isQuickKind(kind), label(kind), CURVE_KINDS, COUNTERS, UNITS
 
+import { degreesToRadians } from "./forge-exprs.js";
+
 /// The units of every forge document.
 export const UNITS = "mm";
+
+/// The document format version from which angles are radians: a file before it is migrated
+/// as it loads (the kernel's nodes, `anglesToRadians` the forge's own fields).
+export const RADIANS_VERSION = 7;
 
 /// The largest id (a `u32` in the kernel).
 const U32_MAX = 4294967295;
@@ -439,9 +455,89 @@ export function openDocument(kernel, text) {
     if (f !== "cadaclysm-blacksmith") throw new Error(typeof f === "string" ? `${NOT}: its format is "${f}"` : `${NOT}: it names no format`);
     const load = kernel?.cadaclysm_blacksmith_document_load;
     if (typeof load !== "function") throw new Error("the kernel has no `cadaclysm_blacksmith_document_load`");
+    if (typeof lit.version === "number" && lit.version < RADIANS_VERSION) text = JSON.stringify(anglesToRadians(lit));
     try {
         return load(text);
     } catch (e) {
         throw new Error(String(e?.message ?? e).replace(/^document_load: /, ""));
     }
+}
+
+// ---------------------------------------------------------------------------------
+// Angles: a file written while angles were degrees (format version 6 and before).
+//
+// The kernel rewrites a node's angle fields, the trig in every expression the document holds
+// and a sketch's angle constraints as it loads such a file. What only the forge reads it
+// cannot know: the page fields a head's `meta.forge` keeps (a number still riding beside a
+// field's expression, a stand-in's fields, a pattern copy's last shape, an airfoil's turn, an annotation's angular dimensions),
+// the expressions `meta.forge.exprs` keeps, and the angle records' expressions in a sketch's
+// `forge_constraints` (the forge's JSON: the kernel wraps their trig, not their angle).
+// `meta.forge.transform.angle` (an in-plane turn) was always radians and is left alone.
+
+/// The page fields of `meta.forge` that are angles (degrees in an old file).
+const META_ANGLES = ["angle", "taper", "tilt"];
+/// The `exprs` keys whose field is an angle: its text is wrapped in `deg(...)`.
+const angleKey = (key) => META_ANGLES.includes(key) || key === "shape.angle" || /^place\.turn\.[0-2]$/.test(key);
+/// The angle fields of the nodes the forge writes, for a stand-in's `meta.forge.was`.
+const NODE_ANGLES = {
+    "curve.polygon": ["angle"], "frame.tilted": ["tilt"], "solid.extrude_tapered": ["taper"], "solid.extrude_open_tapered": ["taper"],
+    "solid.revolve_in_plane": ["angle"], "solid.revolve_open_in_plane": ["angle"], "solid.revolve": ["angle"], "solid.revolve_open": ["angle"],
+    "solid.transform": ["turn"], "profile.from_curves": ["turn"], "placements.circular": ["angle"], "profile.regular_polygon": ["angle"],
+};
+const RPD = 0.017453292519943295;   // the kernel's RADIANS_PER_DEGREE
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+/// A degrees value as radians: a number scaled, an "=expression" read as degrees, a list item by item.
+function angleValue(v) {
+    if (typeof v === "number") return v * RPD;
+    if (typeof v === "string" && v.startsWith("=")) return degreesToRadians(v, true);
+    if (Array.isArray(v)) return v.map(angleValue);
+    return v;
+}
+function migrateForgeMeta(mf) {
+    for (const k of META_ANGLES) if (Object.hasOwn(mf, k)) mf[k] = angleValue(mf[k]);
+    if (isObj(mf.place) && Array.isArray(mf.place.turn)) mf.place.turn = angleValue(mf.place.turn);
+    if (isObj(mf.shape) && typeof mf.shape.angle === "number") mf.shape.angle *= RPD;
+    if (isObj(mf.airfoil) && typeof mf.airfoil.angle === "number") mf.airfoil.angle *= RPD;
+    if (isObj(mf.exprs)) for (const [k, t] of Object.entries(mf.exprs)) mf.exprs[k] = degreesToRadians(t, angleKey(k));
+    if (Array.isArray(mf.constraints)) migrateRecords(mf.constraints, true);
+    // an annotation's angular dimensions (`solid.pmi`, whose node the kernel migrates; the page's list rides here)
+    if (Array.isArray(mf.pmi)) {
+        for (const e of mf.pmi) {
+            if (!isObj(e) || e.item !== "dimension" || typeof e.type !== "string" || !e.type.trim().startsWith("angular_")) continue;
+            for (const k of ["value", "lower", "upper"]) if (typeof e[k] === "number") e[k] *= RPD;
+        }
+    }
+    if (isObj(mf.was) && typeof mf.was.kind === "string") {
+        for (const k of NODE_ANGLES[mf.was.kind] ?? []) if (Object.hasOwn(mf.was, k)) mf.was[k] = angleValue(mf.was[k]);
+    }
+}
+/// A sketch's records: an angle record's expression read as degrees. `trig`: its trig wrapped
+/// too (a record in `meta.forge`, which the kernel does not read); `forge_constraints` is a
+/// node field, whose trig the kernel wraps itself.
+function migrateRecords(list, trig) {
+    for (const k of list) {
+        if (!isObj(k)) continue;
+        for (const f of ["expr", "value"]) {
+            const t = k[f];
+            if (typeof t !== "string" || !t.startsWith("=")) continue;
+            if (trig) k[f] = degreesToRadians(t, k.kind === "angle");
+            else if (k.kind === "angle") k[f] = `=deg(${t.slice(1)})`;
+        }
+    }
+}
+/// The forge-only angles of `lit` (a parsed file of version 6 or before) in radians, in place:
+/// over every object it holds -- its nodes, its history's ops and their inverses -- each
+/// `meta.forge` of an item (one with a `kind`) and each `forge_constraints` list. Returns `lit`.
+export function anglesToRadians(lit) {
+    const seen = new Set();
+    const walk = (v) => {
+        if (Array.isArray(v)) { v.forEach(walk); return; }
+        if (!isObj(v) || seen.has(v)) return;
+        seen.add(v);
+        if (isObj(v.meta) && isObj(v.meta.forge) && typeof v.meta.forge.kind === "string") migrateForgeMeta(v.meta.forge);
+        if (Array.isArray(v.forge_constraints)) migrateRecords(v.forge_constraints, false);
+        for (const [k, x] of Object.entries(v)) if (k !== "meta") walk(x);
+    };
+    walk(lit);
+    return lit;
 }
