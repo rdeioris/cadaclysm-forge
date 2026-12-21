@@ -32,7 +32,9 @@ let cadaclysmLine = null;
 const cadaclysm = () => cadaclysmLine ??= (() => {
     if (typeof wasm.cadaclysm_blacksmith_build !== "function") return `cadaclysm ${version()}`;
     const b = JSON.parse(wasm.cadaclysm_blacksmith_build());
-    return `cadaclysm ${b.version} · ${b.branch} ${b.commit} · ${b.time.replace("T", " ").replace(/Z$/, " UTC")}`;
+    // A package built outside a checkout knows neither its branch nor its commit.
+    const from = [b.branch, b.commit].filter((x) => x && x !== "unknown").join(" ");
+    return `cadaclysm ${b.version}${from ? ` · ${from}` : ""} · ${b.time.replace("T", " ").replace(/Z$/, " UTC")}`;
 })();
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
 import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry, geometryOf, toShown, fromShown, namesIn } from "./forge-exprs.js";

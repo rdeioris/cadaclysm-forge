@@ -938,8 +938,8 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
 }
 
 // A loft through sections outputs a body; a verb that wants a solid takes it (the reader
-// checks what it got): a fillet and a shell on a solid loft build, no cast between. (A
-// fillet of one of its spline edges is the kernel's to refuse, past the type check.)
+// checks what it got): a fillet and a shell on a solid loft build, no cast between. So does a
+// fillet of one of its spline edges alone, which the kernel refused before 0.17.
 {
     const t = fresh();
     t.run({ op: "add", id: 1, kind: "rect", plane: "top", shape: { x0: -10, y0: -10, x1: 10, y1: 10 } });
@@ -967,7 +967,17 @@ const LATER = { 16: { faces: 4, edges: 12, area: 320.22897163819675 } };
     for (const id of ["i9", "i10", "i11"]) assert.deepStrictEqual([id, t.statusOf(id).state, wasm[K + "document_result_kind"](t.doc, id)], [id, "ok", "solid"]);
     assert.ok(faces("i11") > faces("i9"));
     t.run({ op: "set", id: 10, edges: [0] });
-    assert.match(t.statusOf("i10").error, /^fillet: a spline edge ending at a corner/);
+    assert.deepStrictEqual([t.statusOf("i10").state, faces("i10")], ["ok", faces("i9") + 1]);
+    {
+        const s = wasm[K + "document_result_solid"](t.doc, "i10");
+        try {
+            const row = Array.from(wasm[K + "manifold"](s));
+            assert.strictEqual(row[7], 1, "the fillet closes");
+            assert.strictEqual(row[0] - row[1] + row[2], 2, "V - E + F");
+        } finally {
+            wasm[K + "solid_free"](s);
+        }
+    }
     t.free();
 }
 

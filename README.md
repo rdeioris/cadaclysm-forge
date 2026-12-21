@@ -14,7 +14,7 @@ Bodies can carry PMI (GD&T): the Annotate tool puts datums, dimensions (a value 
 limits), geometric tolerances (a class, a zone, datum references) and notes on a solid's
 faces and edges. They are drawn in the view, stay on their faces through later features
 such as a cut or a fillet, are saved in the document, and the STEP export writes them as
-AP242 semantic PMI. Annotate shows only on a web package that has PMI (newer than 0.16.0); on an older one it is hidden.
+AP242 semantic PMI.
 
 **Linked parts** bring another document's bodies in, linked to its file. **insert part** (Solid
 tab, `parts`) picks a cadaclysm-blacksmith document. You then choose which bodies, the
@@ -24,8 +24,7 @@ was taken. **check** reads the files, **update** takes a changed file's new copy
 step, and **relink**, **break**, **edit** and **remove** do what they say. A part marked **auto**
 is updated by itself when the document opens. Opening a document never reads a part file on its
 own: the copy kept in the document is what builds until you update it. Link paths are relative
-to the **parts folder**, the document's own folder, which the list asks for once. Linked parts
-need a web package with document links (newer than 0.16.0); on an older one they are hidden.
+to the **parts folder**, the document's own folder, which the list asks for once.
 
 The forge is open source under the Apache License 2.0. It runs on the cadaclysm web
 package, the kernel and its 3D view compiled to WebAssembly. That package is the
@@ -383,7 +382,7 @@ WebAssembly module (the kernel and the View), its loader (`index.js`) and `view.
 holds the page modules that go with the View, which the forge imports from there instead of
 keeping copies: `viewer-host.js` and `viewer-client.js` (a View in a worker, drawing a
 canvas the page hands over) and `view-canvas.js` (the canvas's capped drawing size). The
-forge needs the SDK's web package 0.15 or later (setup fetches 0.16.0), which has the
+forge needs the SDK's web package 0.17 or later (setup fetches 0.17.1), which has the
 document calls the node layer reads with (`document_nodes`, `document_revision`,
 `document_probe`, `document_meta`, ...), the profile calls the sketch tools use
 (`profile_from_pieces`, `profile_fillet_corner`, ...) and the `solid.transform` and

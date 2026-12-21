@@ -176,6 +176,41 @@ step given on; the pins (`test/fixtures/forge-pins.json`) hold the 0.16 figures.
   and `forge-scene.mjs` pin bodies 7 and 8; `golden.mjs`: `edges`, `vertices`, `mass`, and
   `area` for the face.
 
+## The 0.17 kernel
+
+Where the 0.17.1 kernel answers otherwise than the 0.16 one did (the forge moved to it on
+2026-12-21), each traced to its commit in the kernel by building the commit and its parent.
+The pins (`test/fixtures/forge-pins.json`) hold the 0.17.1 figures.
+
+- **A straight edge between a plane and a cylinder is rounded.** `forge-kinds-made.json` step
+  98 ("Fillet 3", edges 0 and 14 of a box less a cylinder), refused before ("a straight edge to
+  round must lie between two planes"), builds: 9 faces, 21 edges, 14 vertices (V - E + F = 2),
+  closed, volume 7748.342 off 7748.673. The kernel rolls a ball along any pair of faces since
+  2026-12-02 (`f91073a5a0`, `93792f1467`). `golden.mjs`: `allow: "builds"`, `as` its counts.
+- **One edge of a loft is rounded alone.** `forge-kinds-sweeps.json` step 118 ("Fillet 1"),
+  refused before ("a spline edge ending at a corner is rounded only with every shared edge into
+  the corner"), builds by the same commits: 8 faces, 18 edges, 12 vertices, closed, volume
+  3946.413 off 3946.667. `test/forge-commands.mjs`'s loft through three sections the same.
+- **Two spline prisms' common measures 6e-8 lower.** `kinds-v2-spline-fillet.json`'s
+  "Intersect 1" keeps its 8 faces, 18 edges and 12 vertices, and reads volume 986.0415467
+  (986.0416030 before), area 593.1909019 (593.1909419); its fillet "Fillet 1" 985.2041798
+  (985.2042151) and 588.9300989 (588.9301236). The kernel says of either figure that it did not
+  reach the accuracy asked (volume within 0.027): the solid is the same, its cut edges are
+  sampled otherwise. Two commits: the edges of a cut are named from the mesh's crossings
+  (`0d39355a52`, 2026-12-07; with `645e19e9ac`'s exact edge curves, 986.0415747), and a
+  measure thins a cut edge's points to its curve (`b839a7c6d6`, 2026-12-18, for speed). It is
+  no closer an answer: the prisms cross at right angles, so the volume is one integral,
+  986.0416478, 4.5e-8 relative from the old figure and 1.0e-7 from the new.
+- **A prism's box, read off its mesh.** `forge-kinds-v2-spline-fillet.json`'s "Solid 2"
+  (`bounds[3]` 25.791257 for 25.792725) and "Face 1" (steps 43 to 50, `bounds[1]` 1.673900 for
+  1.673706): since `62567659ad` (2026-11-26) a prism's wall is meshed as a strip between its
+  rims, so other points of the curve are the mesh's. The box is asked to 0.01; both kernels go
+  to 25.792764 as the tolerance shrinks. `golden.mjs`: the key `bounds`, held to 0.01.
+- **A press of a sweep's wall counts one more edge.** `forge-kinds-sweeps.json` step 148,
+  "Press Pull 1": 25 edges and 71 vertices, not 24 and 70 (`edges`, `vertices`), by
+  `0d39355a52` again. Closed and with nothing found by the kernel's check, on both; neither
+  kernel can measure it ("face 4 is the likeliest reversed"), as 0.14 could not.
+
 ## Kernel follow-ups
 
 - **A trim's split direction.** On a kernel whose `sheet.split_by_curve` takes `along`

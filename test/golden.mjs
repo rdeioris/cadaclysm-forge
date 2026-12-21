@@ -12,11 +12,6 @@
 //     node test/golden.mjs            # every sequence
 //     node test/golden.mjs a-rect     # those whose file name contains a word, each listed
 //     GOLDEN_VERBOSE=1 node test/golden.mjs   # every sequence listed: how far it replays
-//
-// Known red on a package newer than the last release (the parameters branch's): only
-// forge-kinds-v2-spline-fillet.json moves, Solid 2 bounds[3] 25.79126 for 25.79272 and Face 1
-// bounds[1] 1.67390 for 1.67371 (`GOLDEN_ALL=1` lists them). Kernel drift since that release,
-// to be judged before the next one: not re-pinned here.
 import assert from "node:assert";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -114,9 +109,9 @@ const near = (a, b) => a === b || Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a)
 
 // The differences ACCEPTED.md lists, by sequence: from step `from` on (to `to`, when
 // given), body `body` may differ as `allow` says -- "builds" (it builds where the 0.14 layer
-// failed), "placed" (only where it is: its counts, closure, area and volume still hold),
+// failed; `as`, when given, is what it builds as), "placed" (only where it is: its counts, closure, area and volume still hold),
 // "fails" (it fails where the 0.14 layer built: the 0.15 kernel refuses it, the 0.14 layer
-// on the 0.15 package too) or "kernel" (its `keys` differ: the 0.15 or 0.16 kernel answers
+// on the 0.15 package too) or "kernel" (its `keys` differ: the 0.15, 0.16 or 0.17 kernel answers
 // otherwise, the 0.14 layer on the 0.15 package the same; `mass` lets it measure where the
 // recording could not) or "differs" (its `keys` differ:
 // the node layer builds it otherwise, the 0.14 layer on the 0.15 package as recorded); where
@@ -174,6 +169,8 @@ const ACCEPTED = {
         { from: 0, body: "Refillet 1", allow: "kernel", keys: ["edges"] },
         { from: 0, body: "Fillet 3", allow: "kernel", keys: ["edges"] },
         { from: 0, body: "Refillet 2", allow: "kernel", keys: ["edges"] },
+        // The 0.17 kernel: a straight edge between a plane and a cylinder is rounded.
+        { from: 98, to: 98, body: "Fillet 3", allow: "builds", as: { kind: "solid", faces: 9, edges: 21, vertices: 14, closed: true } },
         // A trim by a closed curve: its edge has one vertex; the prism of it three faces.
         { from: 0, body: "Trim 1", allow: "differs", keys: ["vertices"] },
         { from: 0, body: "Solid 1", allow: "differs", keys: ["faces", "edges", "volume"] },
@@ -203,16 +200,26 @@ const ACCEPTED = {
     "forge-kinds-sweeps.json": [{ from: 115, to: 115, body: "Shell 1", allow: "kernel", keys: ["edges", "vertices"] }],
     // The 0.15 kernel: a press of a cone's face counts 28 vertices.
     "forge-kinds-quick.json": [{ from: 96, to: 96, body: "Press Pull 1", allow: "kernel", keys: ["vertices"] }],
-    // The 0.16 kernel: a shelled loft's flat walls offset to planes, its trims exact.
-    "forge-kinds-sweeps.json": [{ from: 115, to: 115, body: "Shell 1", allow: "kernel", keys: ["edges", "vertices"] }],
+    // The 0.16 kernel: a shelled loft's flat walls offset to planes, its trims exact. The 0.17
+    // kernel: one edge of a loft is rounded alone; a press of a sweep's wall counts one more
+    // edge and vertex.
+    "forge-kinds-sweeps.json": [
+        { from: 115, to: 115, body: "Shell 1", allow: "kernel", keys: ["edges", "vertices"] },
+        { from: 118, to: 118, body: "Fillet 1", allow: "builds", as: { kind: "solid", faces: 8, edges: 18, vertices: 12, closed: true } },
+        { from: 148, to: 148, body: "Press Pull 1", allow: "kernel", keys: ["edges", "vertices"] },
+    ],
     // The 0.16 kernel: two spline prisms' common closes along the curve where their walls
-    // meet, and measures (key "mass": the 0.15 recording could not); so does its fillet.
+    // meet, and measures (key "mass": the 0.15 recording could not); so does its fillet. The
+    // 0.17 kernel samples a prism's rims once for both faces: the mesh's box ("Solid 2",
+    // "Face 1") moves within the 0.01 it is read to.
     "forge-kinds-v2-spline-fillet.json": [
+        { from: 0, body: "Solid 2", allow: "kernel", keys: ["bounds"] },
+        { from: 43, to: 50, body: "Face 1", allow: "kernel", keys: ["bounds"] },
         { from: 0, body: "Intersect 1", allow: "kernel", keys: ["edges", "vertices", "mass"] },
         { from: 0, body: "Fillet 1", allow: "kernel", keys: ["edges", "vertices", "mass"] },
         { from: 65, to: 65, body: "Fillet 2", allow: "kernel", keys: ["edges", "vertices", "mass"] },
         { from: 91, to: 91, body: "Fillet 2", allow: "kernel", keys: ["edges", "vertices", "mass"] },
-        { from: 69, to: 76, body: "Face 1", allow: "kernel", keys: ["edges", "vertices", "area"] },
+        { from: 69, to: 76, body: "Face 1", allow: "kernel", keys: ["edges", "vertices", "area", "bounds"] },
     ],
     // A trim by a closed curve: its edge has one vertex.
     "forge-sheet-trim.json": [
@@ -256,6 +263,7 @@ function differences(got, want, allow = () => undefined, lacking = []) {
         const free = (k) => (ok === "kernel" || ok === "differs") && a.keys.includes(k);
         if (w.error !== undefined) {
             if (ok !== "builds") check(g.error !== undefined, `${name} must fail (${w.error}), it builds`);
+            else for (const [k, v] of Object.entries(a.as ?? {})) check(g[k] === v, `${name}: ${k} ${g[k]} != ${v}`);
             continue;
         }
         if (g.error !== undefined) {
@@ -268,7 +276,9 @@ function differences(got, want, allow = () => undefined, lacking = []) {
         for (const k of ["area", "volume"]) if (w[k] !== undefined && !free(k)) check(near(g[k], w[k]), `${name}: ${k} ${g[k]} != ${w[k]}`);
         if (ok === "placed") continue;
         check(g.bounds.length === w.bounds.length, `${name}: bounds`);
-        g.bounds.forEach((v, i) => check(near(v, w.bounds[i]), `${name}: bounds[${i}] ${v} != ${w.bounds[i]}`));
+        // Freed, a box still holds to the tolerance it is read to.
+        const close = free("bounds") ? (x, y) => Math.abs(x - y) <= 0.01 : near;
+        g.bounds.forEach((v, i) => check(close(v, w.bounds[i]), `${name}: bounds[${i}] ${v} != ${w.bounds[i]}`));
     }
     return out;
 }
