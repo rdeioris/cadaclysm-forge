@@ -11,7 +11,9 @@
 // Then the linked-parts check (on a package with document links; skipped on one without):
 // a part file brought in, its body built and cut from a box, the linked-parts list showing
 // it, an update to the part file's new version moving the body and the cut (undone and
-// redone), and a STEP export of them.
+// redone), and a STEP export of them. Then the Annotate check (on a package with PMI): a
+// box's top face clicked, a datum and a flatness put on it with the dialog, kept through a cut
+// and an undo, and written to a STEP file as AP242.
 //
 //     npm run test:browser                          # examples/box-fillet.json, the default backend
 //     node test/browser.mjs --webgl2                # the WebGL2 fallback (?backend=webgl2)
@@ -39,6 +41,7 @@
 //     node test/browser.mjs --no-references         # no Alt-click reference to a body check
 //     node test/browser.mjs --shots <dir>           # the references check also saves screenshots there
 //     node test/browser.mjs --no-links              # nor the linked-parts check
+//     node test/browser.mjs --no-annotate           # nor the Annotate (PMI) check
 //
 // Needs `npm run setup` first. Exits 1 on the first example that fails.
 import { spawn } from "node:child_process";
@@ -1863,6 +1866,8 @@ async function checkReferences(cdp, base, { webgl2, shots }) {
         // Front: the top plate's front face; the chooser opens with min.y, the field keeps focus.
         await focusRow("height");
         await altClick(await at(2, [200, -30, 39]));
+        // The worker answers the pick, the first after a build in a second or more.
+        await until("the chooser", chooser, 20000);
         let a = await active(), list = await chooser();
         if (a.tag !== "INPUT" || a.row !== "height") throw new Error(`the Alt-click took the focus: ${JSON.stringify(a)}`);
         if (!list || list.length !== 9) throw new Error(`no chooser: ${JSON.stringify(list)} (status ${JSON.stringify(await status())})`);
@@ -1880,6 +1885,7 @@ async function checkReferences(cdp, base, { webgl2, shots }) {
         if (a.value !== "Top plate.min.z - " || await chooser() !== null) throw new Error(`typing took the row as ${JSON.stringify(a)}`);
         // Top: the bottom plate's top face, beside the top plate: max.z.
         await altClick(await at(0, [150, 0, 2.5]));
+        await until("the chooser on the bottom plate", chooser, 20000);
         list = await chooser();
         if (list?.find((o) => o.selected)?.text !== "Bottom plate.max.z") throw new Error(`the bottom plate's top preselects ${JSON.stringify(list?.find((o) => o.selected))}`);
         await key("Enter", "Enter", 13);
@@ -1915,6 +1921,7 @@ async function checkReferences(cdp, base, { webgl2, shots }) {
 
         // The standoff itself: refused.
         await altClick(await at(2, [245, -3, 20]));
+        await until("the standoff's refusal", async () => (await status()).error, 20000);
         let said = await status();
         if (!said.error || !said.text.includes("Standoff cannot follow itself")) throw new Error(`Alt-click on the standoff says ${JSON.stringify(said)}`);
         if (await chooser() !== null) throw new Error("the chooser opened on the standoff itself");
@@ -1942,6 +1949,7 @@ async function checkReferences(cdp, base, { webgl2, shots }) {
         if (!(await evaluate(`(() => { const el = document.querySelector('input[data-dim="value"]'); if (!el) return false; el.focus(); return true; })()`))) throw new Error("no dimension row");
         const sketchName = (await item(K)).name;
         await altClick(await at(0, [150, 0, 2.5]));
+        await until("the dimension's refusal", async () => (await status()).error, 20000);
         said = await status();
         if (!said.error || said.text !== `${sketchName} › diameter 1 follows parameters, not a body (Bottom plate.max.z)`) throw new Error(`Alt-click with a dimension focused says ${JSON.stringify(said)}`);
         await evaluate("document.activeElement?.blur()");
@@ -2674,6 +2682,94 @@ async function checkLinks(cdp, base, { webgl2, out }) {
     }
 }
 
+// ---- Annotate: PMI on a face, by the button, a click and the dialog ----------------------
+// A box alone on the Solid tab, Annotate pressed, its top clicked in Top: a datum, then a
+// flatness, each added with the dialog's button. The items stay on the box through a cut, one
+// undo takes the flatness back, and the STEP export writes them as AP242.
+async function checkAnnotate(cdp, base, { webgl2, out }) {
+    const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    const frame = () => evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))");
+    try {
+        if (await evaluate(`document.getElementById("annotate").hidden`)) {
+            console.log("ok - annotate: skipped (this package has no PMI: the button hides)");
+            return;
+        }
+        const run = async (cmd) => {
+            const ok = await evaluate(`Promise.resolve(window.__forgeTest.run(${JSON.stringify(cmd)}))`);
+            await settled();
+            if (ok === false) throw new Error(`${cmd.op} was refused`);
+        };
+        const entries = (id) => evaluate(`(window.__forgeTest.items().find((c) => c.id === ${id})?.pmi ?? []).map((e) => [e.item, e.faces.length, e.label ?? e.type])`);
+        const box = await evaluate("window.__forgeTest.nextId()");
+        await run({ op: "primitive", id: box, kind: "box", plane: "top", dims: [30, 30, 40] });
+        await evaluate(`window.__forgeTest.select([${box}])`);
+        await evaluate(`document.getElementById("tab-solid").click()`);
+        await frame();
+        const button = await evaluate(`(() => { const b = document.getElementById("annotate"), r = b.getBoundingClientRect(); return { off: b.disabled, w: r.width }; })()`);
+        if (button.off || !(button.w > 0)) throw new Error(`the Annotate button with a solid selected: ${JSON.stringify(button)}`);
+        const id = await evaluate("window.__forgeTest.nextId()");
+        await evaluate(`document.getElementById("annotate").click()`);
+        await until("the Annotations item", () => evaluate(`window.__forgeTest.items().some((c) => c.id === ${id} && c.kind === "annotate")`), 20000);
+        await settled();
+        // The top face in Top (a selected solid shows in Perspective), clicked off its middle.
+        await evaluate(`document.querySelector('#viewbar [data-view="0"]').click()`);
+        await frame(); await sleep(500); await frame();
+        const origin = await evaluate(`(() => { const r = document.getElementById("overlay").getBoundingClientRect(); return [r.left, r.top]; })()`);
+        const clickTop = async () => {
+            const q = await evaluate("window.__forgeTest.screenOf(0, [6, 6, 40])");
+            const [x, y] = [origin[0] + q[0], origin[1] + q[1]];
+            const mouse = (type, px, py) => send("Input.dispatchMouseEvent", { type, x: px, y: py, button: type === "mouseMoved" ? "none" : "left",
+                buttons: type === "mousePressed" ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1, pointerType: "mouse" });
+            await mouse("mouseMoved", x - 6, y - 6);
+            await mouse("mouseMoved", x, y);
+            await sleep(250);
+            await mouse("mousePressed", x, y);
+            await mouse("mouseReleased", x, y);
+            await until("the picked face in the dialog", () => evaluate(`/face/.test(document.getElementById("picks").textContent)`), 10000);
+        };
+        const add = async (item, fields, count) => {
+            await clickTop();
+            await evaluate(`(() => { const e = document.getElementById("pmi-item"); e.value = ${JSON.stringify(item)}; e.dispatchEvent(new Event("input", { bubbles: true })); e.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+            await frame();
+            await evaluate(`(() => { for (const [k, v] of Object.entries(${JSON.stringify(fields)})) document.getElementById(k).value = v; document.getElementById("pmi-add").click(); })()`);
+            await until(`item ${count}`, async () => (await entries(id)).length === count, 20000);
+            await settled();
+        };
+        await add("datum", { "pmi-label": "A" }, 1);
+        await add("tolerance", { "pmi-type": "flatness", "pmi-value": "0.05", "pmi-datums": "" }, 2);
+        const want = JSON.stringify([["datum", 1, "A"], ["tolerance", 1, "flatness"]]);
+        if (JSON.stringify(await entries(id)) !== want) throw new Error(`the items: ${JSON.stringify(await entries(id))}`);
+        const rows = await evaluate(`[...document.querySelectorAll("#pmi-list .pmi-entry span")].map((e) => e.textContent)`);
+        if (JSON.stringify(rows) !== JSON.stringify(["1. datum A", "2. flatness 0.05"])) throw new Error(`the dialog lists ${JSON.stringify(rows)}`);
+        if (out) {
+            mkdirSync(out, { recursive: true });
+            await sleep(500);
+            const shot = await send("Page.captureScreenshot", { format: "png" });
+            writeFileSync(join(out, `annotate${webgl2 ? "-webgl2" : ""}.png`), Buffer.from(shot.data, "base64"));
+        }
+        // One undo takes the flatness back, redo returns it.
+        await evaluate("window.__forgeTest.undo()"); await settled();
+        if ((await entries(id)).length !== 1) throw new Error(`undo left ${JSON.stringify(await entries(id))}`);
+        await evaluate("window.__forgeTest.redo()"); await settled();
+        const pin = await evaluate("window.__forgeTest.nextId()");
+        await run({ op: "primitive", id: pin, kind: "cylinder", plane: "top", dims: [3, 60] });
+        const cut = await evaluate("window.__forgeTest.nextId()");
+        await run({ op: "cut", id: cut, parts: [id, pin] });
+        const bad = (await evaluate("window.__forgeTest.figures()")).filter((f) => f.error);
+        if (bad.length) throw new Error(`bodies in error: ${bad.map((f) => `${f.id}: ${f.error}`).join("; ")}`);
+        await evaluate(`window.__forgeTest.select([${cut}])`);
+        const step = await evaluate(`window.__forgeTest.exportBase64("step")`);
+        const text = Buffer.from(step?.base64 ?? "", "base64").toString("latin1");
+        for (const word of ["AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF", "FLATNESS_TOLERANCE", "DATUM_FEATURE"])
+            if (!text.includes(word)) throw new Error(`the STEP export of the cut has no ${word}`);
+        if (errors.length) throw new Error(`the page logged errors:\n  ${errors.join("\n  ")}`);
+        console.log("ok - annotate: a click on a box's top takes datum A and a flatness of 0.05, listed in the dialog, undone and redone; kept through a cut and written to STEP as AP242");
+    } finally {
+        await close();
+    }
+}
+
 // ---- a click in a sketch selects curves only -------------------------------------------
 // box-fillet in Top: a line drawn over the box is selected, so the page is in its sketch.
 // A click on empty sketch space over the box (plain, then Ctrl) leaves the selection as it
@@ -2948,6 +3044,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - links: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-annotate")) {
+            try {
+                await checkAnnotate(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2"), out });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - annotate: ${e.message}`);
             }
         }
     } finally {
