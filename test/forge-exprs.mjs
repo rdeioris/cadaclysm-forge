@@ -46,6 +46,11 @@ assert.deepStrictEqual(references("=2 * pi * r"), ["r"]);
 assert.deepStrictEqual(references("=mm + 3mm + 4.5 in + 1 deg"), []);
 assert.deepStrictEqual(references("=a + a * 'a' + {a: b}.a"), ["a", "b"]);
 assert.deepStrictEqual(references("=if(x > 1, true, not y)"), ["x", "y"]);
+// A unit after a number is the number's; the same word alone is a parameter's name.
+assert.deepStrictEqual(references("=5 km + 2 kg / (1 kg) * a + 3h + 1 N"), ["a"]);
+assert.deepStrictEqual(references("=h * t + 3 h"), ["h", "t"]);
+// A function the kernel does not reserve: a call where `(` follows, a name elsewhere.
+assert.deepStrictEqual(references("=mod(log, 2) * mod"), ["log", "mod"]);
 assert.deepStrictEqual(references("=1e-3 * e"), ["e"]);
 assert.deepStrictEqual(references("top_z - plate_t"), ["top_z", "plate_t"]);
 assert.deepStrictEqual(references(""), []);
@@ -58,6 +63,7 @@ assert.strictEqual(renameIn("=a + ab + a.b + f(a)", "a", "z"), "=z + ab + a.b + 
 assert.strictEqual(renameIn("=a[0] + i3.a", "a", "z"), "=z[0] + i3.a");
 assert.strictEqual(renameIn("=a + 'a' + \"a\" + {a: a}", "a", "z"), "=z + 'a' + \"a\" + {a: z}");
 assert.strictEqual(renameIn("=b", "a", "z"), "=b");
+assert.strictEqual(renameIn("=3 h / (1 h) * h", "h", "z"), "=3 h / (1 h) * z");
 
 // badName: units, functions, keywords, the forge's node ids, taken names.
 for (const bad of ["in", "mm", "deg", "rad", "pi", "true", "and", "max", "atan2", "i12", "i3_frame", "2x", "a-b", "", "a b"]) {
@@ -129,7 +135,7 @@ assert.ok(WORDS.units.includes("ft"));
 }
 
 // WORDS against the kernel. The authoritative lists are `FUNCTIONS` and `KEYWORDS` in
-// crates/cadaclysm-blacksmith-document/src/expr.rs (the monorepo); node cannot read Rust, so
+// crates/cadaclysm-expr/src/lib.rs, `WORDS` in its units.rs (the monorepo); node cannot read Rust, so
 // the kernel is asked: every function the table names is one it calls (`<name>(1)` is never
 // "unknown function"), every keyword is one it does not take as a name, and every function
 // and keyword is a name it refuses for a parameter (a `param` op), while a plain name is not.
@@ -163,7 +169,21 @@ assert.ok(WORDS.units.includes("ft"));
         assert.ok(!/unknown name/.test(r.error ?? ""), `${k}: ${r.error}`);
         assert.ok(!takes(k), `the kernel takes \`${k}\` as a parameter's name`);
     }
-    for (const u of WORDS.units) assert.strictEqual(one(`=1 ${u}`).error, undefined, u);
+    for (const u of WORDS.units) {
+        assert.strictEqual(one(`=1 ${u}`).error, undefined, u);
+        assert.ok(!takes(u), `the kernel takes \`${u}\` as a parameter's name`);
+    }
+    for (const u of WORDS.moreUnits) {
+        assert.strictEqual(one(`=1 ${u}`).error, undefined, u);
+        if (u === "min") continue;   // a function too, so no parameter's name
+        assert.ok(takes(u), `the kernel refuses \`${u}\` as a parameter's name`);
+        assert.strictEqual(badName(u), null, u);
+    }
+    // The functions the kernel added without reserving their names (not in the table).
+    for (const f of ["mod", "sign", "pow", "gyroid", "schwarz_p", "diamond", "smin", "smax", "metaballs", "exp", "ln", "log", "filter"]) {
+        assert.ok(!/unknown function/.test(one(`=${f}(1)`).error ?? ""), f);
+        assert.ok(takes(f) && badName(f) === null, `${f}: a parameter's name too`);
+    }
     // pi: the double nearest pi, dimensionless.
     assert.deepStrictEqual(one("=pi"), { value: Math.PI });
     assert.deepStrictEqual(one("=2 * pi * 3"), { value: 2 * Math.PI * 3 });

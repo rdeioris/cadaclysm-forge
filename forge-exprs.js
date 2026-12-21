@@ -5,21 +5,26 @@
 // the document (`document_eval`), and references to bodies shown by their page names. No
 // DOM: the page and the node tests share it.
 //
-// The lexer mirrors the blacksmith document's (`crates/cadaclysm-blacksmith-document/src/
-// expr.rs`, `lex`): numbers with an exponent and a unit written after them, identifiers
+// The lexer mirrors the blacksmith document's (`crates/cadaclysm-expr/src/lib.rs`,
+// `lex`): numbers with an exponent and a unit written after them, identifiers
 // `[A-Za-z_][A-Za-z0-9_]*`, text in `"` or `'` (with `\` escapes), operators. It never
 // refuses: what the kernel refuses, the kernel says when the text is evaluated.
 
 /// The expression language's words, copied from the kernel: `FUNCTIONS` and `KEYWORDS` in
 /// crates/cadaclysm-expr/src/lib.rs (`pi` is the keyword phase 1 adds; `deg(x)` turns degrees into
 /// the radians every angle is, as `30 deg` does), the
-/// units `Units::parse` takes in src/units.rs and the two angle units `lex` reads.
+/// units it reserves (`UNIT_WORDS`), and in `moreUnits` the rest of `WORDS` in its src/units.rs:
+/// units after a number, but names a parameter may have (`h`, `t`). The functions it added
+/// without reserving their names (`mod`, `pow`, `log`, ...: `SOFT_FUNCTIONS`) are not listed:
+/// a parameter may be called so, and a call is told by its `(`.
 export const WORDS = Object.freeze({
     functions: Object.freeze(["min", "max", "clamp", "abs", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "deg", "round", "floor",
         "ceil", "range", "repeat", "item", "slice", "merge", "flatten", "reverse", "len", "polar", "if", "zip",
         "text", "sum", "column"]),
     keywords: Object.freeze(["and", "or", "not", "true", "false", "pi"]),
     units: Object.freeze(["mm", "cm", "m", "in", "ft", "deg", "rad"]),
+    moreUnits: Object.freeze(["um", "km", "yd", "mg", "g", "kg", "t", "lb", "oz", "ms", "s", "min", "h", "N", "kN", "lbf",
+        "Pa", "kPa", "MPa", "GPa", "bar", "psi", "J", "kJ", "W", "kW"]),
 });
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -56,7 +61,8 @@ function lex(text) {
             while (j < text.length && /\s/.test(text[j])) j++;
             let k = j;
             while (isWord(text[k])) k++;
-            if (WORDS.units.includes(text.slice(j, k))) i = k;
+            const word = text.slice(j, k);
+            if (WORDS.units.includes(word) || WORDS.moreUnits.includes(word)) i = k;
             out.push({ t: "num", s: text.slice(at, i), at, end: i });
         } else if (/[A-Za-z_]/.test(ch)) {
             const at = i;
