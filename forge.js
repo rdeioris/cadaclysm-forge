@@ -11844,6 +11844,8 @@ function installTestHook() {
         // The named View call refuses from now on, as a value it will not take would.
         refuse: (name) => testOp("refuse", name),
         stats: () => statsEl.textContent,
+        // The linked-parts list's files (`{ path: text }`, as picked with no folder), its check and its update.
+        links: { provide: (texts) => linksPanel?.provide(texts), check: () => linksPanel?.check(), update: (keys) => linksPanel?.update(keys) },
         // Loads a document's text and resolves once every body has been answered for.
         async load(text, { upgrade = true } = {}) { await loadDocument(text, { upgrade }); await window.__forgeTest.settled(); },
         // Resolves when no body is out in the worker, no command or action is in flight and

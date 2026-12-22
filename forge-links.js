@@ -16,20 +16,46 @@
 // A body key is the part's `part.body` name or, in a part with none (a forge file), a
 // visible body item's head id (`i3`). Keys are read with `.`, so they must be names.
 //
+// # Nested parts
+//
+// A part file may hold linked parts of its own (its `components`, each with its link): the
+// kernel evaluates them inside the part's copy. `check_links_from` lists them after their host
+// with `at` (the path of names from the top, `["asm", "pin"]`) and `resolved` (the link's path
+// against the host's file's folder, relative to the parts folder: what is read for it). A row's
+// key is `at` joined with `/` (`asm/pin`), a top row's its name; its source's key is `resolved`,
+// a top row's its path. An update is deep: a part's copy is replaced by its file, then the
+// parts inside it by theirs, bottom up, and the new copy goes in by `part_update` as any. Only
+// the document's own parts are relinked, broken, edited or removed: a nested part is changed
+// in its host's file (refused here, naming the host). A file that includes itself, at any
+// depth, is refused when it is inserted or relinked to, and reads as `unreadable` in a check.
+//
 // # Here
 //
 //   hasLinks(kernel)                  the package has the link calls (else the UI hides)
 //   nameOf(text)                      a component name off a file's stem: "puck (2).json" -> "puck_2"
 //   isKey(s)                          a body key the derive can be read with: an identifier
-//   partInfo(kernel, text)            `{ bodies: [{ key, name, ok, why? }], params: {name: value},
+//   partInfo(kernel, text, path?)     `{ bodies: [{ key, name, ok, why? }], params: {name: value},
 //                                     configurations: [names], units }` of a part file's text;
-//                                     refused (Error) for one that is not a document or holds
-//                                     components
-//   componentInfo(kernel, doc, name)  `partInfo` of linked part `name`'s embedded copy (the
-//                                     list's edit, with no file at hand)
-//   linkRows(kernel, doc, sources?)   `check_links_from`'s rows (sources `{ path: text|null }`;
-//                                     none: every row `missing`, which is how the page lists
-//                                     the links without reading a file)
+//                                     refused (Error) for one that is not a document, or, given
+//                                     the path it is linked at, one that includes itself
+//   cycleOf(kernel, text, path)       the kernel's words when the part file `text`, linked at
+//                                     `path`, includes itself at any depth; else null
+//   componentInfo(kernel, doc, key)   `partInfo` of linked part `key`'s embedded copy (the
+//                                     list's edit, with no file at hand); `a/b` a nested one
+//   linkRows(kernel, doc, sources?)   `check_links_from`'s rows (sources `{ path: text|null }`,
+//                                     nested rows' by their `resolved`; none: every row
+//                                     `missing`, which is how the page lists the links without
+//                                     reading a file), nested ones after their host
+//   rowKey(row), sourceOf(row)        a row's key (`asm/pin`) and its source's key (see above)
+//   isNested(row)                     the row is a part inside a part
+//   deepUpdate(kernel, doc, jobs, autoOnly?)
+//                                     the deep update on a scratch copy of `doc`: `jobs`
+//                                     `[{ sources }]`, each run in turn over every part
+//                                     (`update_links_deep_from`), a part whose source is not
+//                                     among a job's left as it is (so a job's sources pick
+//                                     which parts it updates). Returns
+//                                     `{ parts: { name: copy }, rows }`: the top parts whose copy
+//                                     moved, for `part_update`, and the kernel's report rows
 //   components(kernel, doc)           the document's component names (`document_save`'s
 //                                     `components` keys), in name order
 //   partOf(model, name)               `{ derive, bodies: [keys], configuration, params, file }`
@@ -38,7 +64,10 @@
 //                                     (`part`, `part_edit`, `part_update`, `relink`, `unlink`,
 //                                     `part_remove`); false for any other command. `drop(ids)`
 //                                     takes nodes out as the forge's delete does (the items
-//                                     they are, their readers made stand-ins)
+//                                     they are, their readers made stand-ins). `part` refuses a
+//                                     file that includes itself (with `d.kernel`); `part_update`
+//                                     takes a file's text or a copy (`deepUpdate`'s); relink,
+//                                     unlink, edit and remove refuse a nested key
 //   deriveId(c), bodyId(c, key)       the node ids
 
 const K = "cadaclysm_blacksmith_";
@@ -67,12 +96,39 @@ function call(kernel, name, ...args) {
     return fn(...args);
 }
 
+/// A row's key: `at` joined with `/` for a nested part, else its name.
+export const rowKey = (r) => (Array.isArray(r?.at) && r.at.length ? r.at.join("/") : r?.name);
+/// The key a row's source is handed in by: `resolved` for a nested part, else its path.
+export const sourceOf = (r) => (typeof r?.resolved === "string" ? r.resolved : r?.path);
+export const isNested = (r) => Array.isArray(r?.at) && r.at.length > 1;
+
+const SELF = /includes itself/;
+
+/// The kernel's words when part file `text`, linked at `path`, includes itself (see the
+/// header); else null. Its copies' links are what is followed: the files they name are not read.
+export function cycleOf(kernel, text, path) {
+    if (!hasLinks(kernel) || typeof path !== "string" || !path) return null;
+    const scratch = call(kernel, "document_new", "mm");
+    try {
+        try {
+            call(kernel, "document_apply", scratch, JSON.stringify({ op: "component", name: "part", document: text, link: { path } }), undefined);
+        } catch {
+            return null;   // not a document: partInfo says so
+        }
+        const hit = linkRows(kernel, scratch, { [path]: text }).find((r) => r.status === "unreadable" && SELF.test(r.message ?? ""));
+        return hit ? hit.message.replace(/`/g, "") : null;
+    } finally {
+        call(kernel, "document_free", scratch);
+    }
+}
+
 /// What a part file offers (see the header).
-export function partInfo(kernel, text) {
+export function partInfo(kernel, text, path) {
     let lit;
     try { lit = JSON.parse(text); } catch { throw new Error("not a cadaclysm-blacksmith document (it is not JSON)"); }
     if (lit?.format !== "cadaclysm-blacksmith") throw new Error("not a cadaclysm-blacksmith document");
-    if (lit.components && Object.keys(lit.components).length) throw new Error("the part holds parts of its own: a linked part cannot (components do not nest)");
+    const self = path ? cycleOf(kernel, text, path) : null;
+    if (self) throw new Error(`the part includes itself: ${self}`);
     let doc;
     try { doc = call(kernel, "document_load", text); } catch (e) { throw new Error(String(e?.message ?? e).replace(/^document_load: /, "")); }
     try {
@@ -82,16 +138,19 @@ export function partInfo(kernel, text) {
     }
 }
 
-/// `partInfo` of linked part `name`'s embedded copy in `doc` (its file not read): the copy's
-/// state built again in a scratch document, its parameters and nodes added in order.
-export function componentInfo(kernel, doc, name) {
+/// `partInfo` of linked part `key`'s embedded copy in `doc` (its file not read): the copy's
+/// state built again in a scratch document, its parameters, its own parts (with their links)
+/// and its nodes added in order. `key` `a/b` is part `b` inside part `a`.
+export function componentInfo(kernel, doc, key) {
     const saved = JSON.parse(call(kernel, "document_save", doc));
-    const st = saved.components?.[name]?.document;
-    if (!st) throw new Error(`no part \`${name}\``);
+    let st = saved;
+    for (const n of String(key).split("/")) st = st?.components?.[n]?.document;
+    if (!st || typeof st !== "object") throw new Error(`no part \`${key}\``);
     const scratch = call(kernel, "document_new", st.units ?? "mm");
     try {
         const apply = (op) => call(kernel, "document_apply", scratch, JSON.stringify(op), undefined);
         for (const [n, v] of Object.entries(st.params ?? {})) apply({ op: "param", name: n, value: v });
+        for (const [n, c] of Object.entries(st.components ?? {})) apply({ op: "component", name: n, document: c.document, ...(c.link ? { link: c.link } : {}) });
         for (const node of st.nodes ?? []) apply({ op: "add", node });
         const info = infoOf(kernel, scratch, st);
         const named = st.configurations && typeof st.configurations === "object" ? Object.keys(st.configurations) : [];
@@ -145,6 +204,29 @@ export function linkRows(kernel, doc, sources = {}) {
     return JSON.parse(call(kernel, "document_check_links_from", doc, JSON.stringify(sources)));
 }
 
+/// The deep update on a scratch copy of `doc` (see the header). A job's sources not handed in
+/// read as missing, and those parts are left as they are.
+export function deepUpdate(kernel, doc, jobs, autoOnly = false) {
+    const text = call(kernel, "document_save", doc);
+    const was = JSON.parse(text).components ?? {};
+    const scratch = call(kernel, "document_load", text);
+    try {
+        const rows = [];
+        for (const { sources = {} } of jobs) {
+            // No name: a named part whose own file is not handed in is refused, and a nested
+            // part's update hands in only its own files.
+            const got = JSON.parse(call(kernel, "document_update_links_deep_from", scratch, JSON.stringify(sources), null, autoOnly, true, "update links"));
+            rows.push(...(got.links ?? []));
+        }
+        const now = JSON.parse(call(kernel, "document_save", scratch)).components ?? {};
+        const parts = {};
+        for (const [n, c] of Object.entries(now)) if (was[n] && was[n].hash !== c.hash) parts[n] = c.document;
+        return { parts, rows };
+    } finally {
+        call(kernel, "document_free", scratch);
+    }
+}
+
 /// The document's component names, in name order.
 export function components(kernel, doc) {
     const saved = JSON.parse(call(kernel, "document_save", doc));
@@ -168,6 +250,13 @@ const fail = (m) => { throw new Error(m); };
 
 function checkName(op, name) {
     if (!isKey(name)) fail(`${op}: \`${name}\` is not a part name (letters, digits and _)`);
+}
+
+// A nested key (`asm/pin`) refused: that part is its host's file's to change.
+function topOnly(op, name) {
+    if (typeof name !== "string" || !name.includes("/")) return;
+    const at = name.split("/");
+    fail(`${op}: \`${at[at.length - 1]}\` is a part inside \`${at.slice(0, -1).join("/")}\`: change it in that part's file, then update \`${at[0]}\``);
 }
 
 // The derive node's fields from a command's.
@@ -206,6 +295,8 @@ export function partOps(d, cmd, drop) {
             checkName(op, c);
             if (d.has(deriveId(c))) fail(`part: there is a part \`${c}\` already`);
             if (typeof cmd.text !== "string") fail("part: no part file");
+            const self = d.kernel && typeof cmd.path === "string" ? cycleOf(d.kernel, cmd.text, cmd.path) : null;
+            if (self) fail(`part: the part includes itself: ${self}`);
             const keys = keysOf(op, cmd.bodies);
             const labels = labelsOf(cmd.bodies);
             const link = typeof cmd.path === "string" && cmd.path ? { path: cmd.path, ...(cmd.auto ? { auto_update: true } : {}) } : undefined;
@@ -216,6 +307,7 @@ export function partOps(d, cmd, drop) {
         }
         case "part_edit": {
             const c = cmd.name;
+            topOnly(op, c);
             const derive = d.node(deriveId(c)) ?? fail(`part_edit: no part \`${c}\``);
             const keys = keysOf(op, cmd.bodies);
             const labels = labelsOf(cmd.bodies);
@@ -237,23 +329,28 @@ export function partOps(d, cmd, drop) {
             const names = Object.keys(parts).sort();
             if (!names.length) fail("part_update: nothing to update");
             for (const c of names) {
-                if (typeof parts[c] !== "string") fail(`part_update: no file for \`${c}\``);
+                topOnly(op, c);
+                const v = parts[c];
+                if (typeof v !== "string" && (v === null || typeof v !== "object" || Array.isArray(v))) fail(`part_update: no file for \`${c}\``);
                 d.raw({ op: "component", name: c, document: parts[c] });
             }
             return true;
         }
         case "relink": {
             const c = cmd.name;
+            topOnly(op, c);
             if (typeof cmd.path !== "string" || !cmd.path) fail("relink: no path");
             d.raw({ op: "link", name: c, path: cmd.path, auto_update: Boolean(cmd.auto) });
             return true;
         }
         case "unlink": {
+            topOnly(op, cmd.name);
             d.raw({ op: "link", name: cmd.name, path: null });
             return true;
         }
         case "part_remove": {
             const c = cmd.name;
+            topOnly(op, c);
             const derive = d.node(deriveId(c));
             if (derive) drop([...(Array.isArray(derive.bodies) ? derive.bodies : []).map((k) => bodyId(c, k)).filter((id) => d.has(id)), deriveId(c)]);
             d.raw({ op: "component", name: c, document: null });

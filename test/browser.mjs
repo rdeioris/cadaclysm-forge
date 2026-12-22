@@ -11,7 +11,8 @@
 // Then the linked-parts check (on a package with document links; skipped on one without):
 // a part file brought in, its body built and cut from a box, the linked-parts list showing
 // it, an update to the part file's new version moving the body and the cut (undone and
-// redone), and a STEP export of them. Then the Annotate check (on a package with PMI): a
+// redone), and a STEP export of them; then a part holding a linked part of its own, its pin
+// listed under it, checked and updated deep (undone), and a part that includes itself refused. Then the Annotate check (on a package with PMI): a
 // box's top face clicked, a datum and a flatness put on it with the dialog, kept through a cut
 // and an undo, and written to a STEP file as AP242.
 //
@@ -2670,13 +2671,61 @@ async function checkLinks(cdp, base, { webgl2, out }) {
         const text = Buffer.from(step?.base64 ?? "", "base64").toString("latin1");
         const solids = (text.match(/MANIFOLD_SOLID_BREP/g) ?? []).length;
         if (solids < 1) throw new Error("the STEP export holds no solid");
+        // Nested: asm, a part holding the pin as a linked part of its own, inserted; the list
+        // shows its pin under it, read at parts/pin.json; a check finds that file changed (v2),
+        // the pin's update takes it into asm's copy in one commit (undone), the nested row's
+        // relink says it is asm's file's; a part that includes itself is refused.
+        const asm = readFileSync(join(root, "test", "fixtures", "links-asm.json"), "utf8");
+        const loop = readFileSync(join(root, "test", "fixtures", "links-loop.json"), "utf8");
+        await run({ op: "part", name: "asm", path: "parts/asm.json", text: asm, bodies: ["plate", "pin"] });
+        const asmPin = (await evaluate("window.__forgeTest.items()")).find((c) => c.kind === "held" && c.name === "asm pin");
+        if (!asmPin) throw new Error("no held body \"asm pin\"");
+        const pinVolume = async () => {
+            const f = (await evaluate("window.__forgeTest.figures()")).find((x) => x.id === asmPin.id);
+            if (!f || f.error || !(f.volume > 0)) throw new Error(`asm's pin: ${JSON.stringify(f)}`);
+            return f.volume;
+        };
+        const rowsOf = () => evaluate(`[...document.querySelectorAll("#links-list li")].map((li) => ({ text: li.textContent, nested: li.classList.contains("nested"),
+            chip: li.querySelector(".chip")?.textContent, path: li.querySelector(".path")?.textContent,
+            buttons: Object.fromEntries([...li.querySelectorAll("button")].map((b) => [b.textContent, { disabled: b.disabled, title: b.title }])) }))`);
+        const nestedRow = async () => {
+            const r = (await rowsOf()).find((x) => x.nested);
+            if (!r || !r.text.includes("asm \u203a pin") || r.path !== "parts/pin.json") throw new Error(`the nested row: ${JSON.stringify(await rowsOf())}`);
+            return r;
+        };
+        await nestedRow();
+        const pinBefore = await pinVolume();
+        await evaluate(`window.__forgeTest.links.provide(${JSON.stringify({ "parts/asm.json": asm, "parts/pin.json": v1 })})`);
+        await evaluate("window.__forgeTest.links.check()");
+        if ((await nestedRow()).chip !== "up to date") throw new Error(`against v1 the pin reads ${(await nestedRow()).chip}`);
+        await evaluate(`window.__forgeTest.links.provide(${JSON.stringify({ "parts/pin.json": v2 })})`);
+        await evaluate("window.__forgeTest.links.check()");
+        let row = await nestedRow();
+        if (row.chip !== "changed" || row.buttons.update?.disabled !== false) throw new Error(`against v2 the pin: ${JSON.stringify(row)}`);
+        if (!row.buttons.relink?.disabled || !/pin is a part inside asm/.test(row.buttons.relink.title) || row.buttons.remove) throw new Error(`the nested row's relink: ${JSON.stringify(row.buttons)}`);
+        const headBefore = await evaluate("window.__forgeTest.headCount()");
+        if (await evaluate(`window.__forgeTest.links.update(["asm/pin"])`) === false) throw new Error("the nested update was refused");
+        await evaluate("window.__forgeTest.settled()");
+        const pinAfter = await pinVolume();
+        if (!(pinAfter > pinBefore + 1)) throw new Error(`the nested update moved nothing: ${pinBefore} -> ${pinAfter}`);
+        if (await evaluate("window.__forgeTest.headCount()") !== headBefore + 1) throw new Error("the nested update is not one commit");
+        row = await nestedRow();
+        if (row.chip !== "up to date") throw new Error(`after the update the pin reads ${row.chip}`);
+        await evaluate("window.__forgeTest.undo()"); await evaluate("window.__forgeTest.settled()");
+        if (Math.abs(await pinVolume() - pinBefore) > 1e-6 * pinBefore) throw new Error("undo does not put asm's pin back");
+        await evaluate("window.__forgeTest.redo()"); await evaluate("window.__forgeTest.settled()");
+        const refused = await evaluate(`Promise.resolve(window.__forgeTest.run(${JSON.stringify({ op: "part", name: "loop", path: "parts/loop.json", text: loop, bodies: ["plate"] })}))`);
+        await evaluate("window.__forgeTest.settled()");
+        if (refused !== false) throw new Error("a part that includes itself was taken in");
+        if ((await evaluate("window.__forgeTest.items()")).some((c) => c.name === "loop plate")) throw new Error("the refused part left a body");
         if (out) {
             mkdirSync(out, { recursive: true });
             const shot = await send("Page.captureScreenshot", { format: "png" });
             writeFileSync(join(out, `links${webgl2 ? "-webgl2" : ""}.png`), Buffer.from(shot.data, "base64"));
         }
         if (errors.length) throw new Error(`the page logged errors:\n  ${errors.join("\n  ")}`);
-        console.log(`ok - links: a linked pin cut from a box (${before.cut.toFixed(1)} mm3), updated (${after.cut.toFixed(1)} mm3), undone and redone; STEP with ${solids} solid${solids === 1 ? "" : "s"}`);
+        console.log(`ok - links: a linked pin cut from a box (${before.cut.toFixed(1)} mm3), updated (${after.cut.toFixed(1)} mm3), undone and redone; STEP with ${solids} solid${solids === 1 ? "" : "s"}; `
+            + `nested: asm's own pin listed under it at parts/pin.json, checked changed, updated deep in one commit (${pinBefore.toFixed(1)} -> ${pinAfter.toFixed(1)} mm3) and undone, its relink refused naming asm; a part that includes itself refused`);
     } finally {
         await close();
     }

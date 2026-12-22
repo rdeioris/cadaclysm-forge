@@ -1,0 +1,26 @@
+{
+  "format": "cadaclysm-blacksmith",
+  "version": 7,
+  "units": "mm",
+  "params": {},
+  "components": {"pin": {"hash": "sha256:babd8200b9e0411abdb6378b11a6af85d419388f9698f66e30dbeac3a3b2d43c", "document": {"units": "mm", "params": {"r": 3}, "nodes": [{"id": "shank", "kind": "solid.cylinder", "r": "=r", "h": 10}, {"id": "head", "kind": "solid.cylinder", "r": "=r + 2", "h": 2}, {"id": "pin_solid", "kind": "solid.join", "solids": ["shank", "head"]}, {"id": "body", "kind": "part.body", "body": "pin", "solids": ["pin_solid"]}]}, "link": {"path": "pin.json"}}},
+  "nodes": [
+    {"id": "pin_part", "kind": "component.derive", "component": "pin", "bodies": ["pin"]},
+    {"id": "pin_solid", "kind": "value", "value": "=pin_part.bodies.pin"},
+    {"id": "plate_solid", "kind": "solid.cuboid", "x": 30, "y": 30, "z": 2},
+    {"id": "plate", "kind": "part.body", "body": "plate", "solids": ["plate_solid"]},
+    {"id": "body", "kind": "part.body", "body": "pin", "solids": ["pin_solid"]}
+  ],
+  "commits": [
+    {"id": "c0", "parents": [], "ops": [], "inverses": []},
+    {"id": "c1", "parents": ["c0"], "ops": [{"op": "batch", "ops": [{"op": "component", "name": "pin", "document": {"units": "mm", "params": {"r": 3}, "nodes": [{"id": "shank", "kind": "solid.cylinder", "r": "=r", "h": 10}, {"id": "head", "kind": "solid.cylinder", "r": "=r + 2", "h": 2}, {"id": "pin_solid", "kind": "solid.join", "solids": ["shank", "head"]}, {"id": "body", "kind": "part.body", "body": "pin", "solids": ["pin_solid"]}]}}, {"op": "link", "name": "pin", "path": "pin.json"}]}], "inverses": [{"op": "batch", "ops": [{"op": "link", "name": "pin", "path": null}, {"op": "component", "name": "pin", "document": null}]}]},
+    {"id": "c2", "parents": ["c1"], "ops": [{"op": "add", "node": {"id": "pin_part", "kind": "component.derive", "component": "pin", "bodies": ["pin"]}}], "inverses": [{"op": "remove", "id": "pin_part"}]},
+    {"id": "c3", "parents": ["c2"], "ops": [{"op": "add", "node": {"id": "pin_solid", "kind": "value", "value": "=pin_part.bodies.pin"}}], "inverses": [{"op": "remove", "id": "pin_solid"}]},
+    {"id": "c4", "parents": ["c3"], "ops": [{"op": "add", "node": {"id": "plate_solid", "kind": "solid.cuboid", "x": 30, "y": 30, "z": 2}}], "inverses": [{"op": "remove", "id": "plate_solid"}]},
+    {"id": "c5", "parents": ["c4"], "ops": [{"op": "add", "node": {"id": "plate", "kind": "part.body", "body": "plate", "solids": ["plate_solid"]}}], "inverses": [{"op": "remove", "id": "plate"}]},
+    {"id": "c6", "parents": ["c5"], "ops": [{"op": "add", "node": {"id": "body", "kind": "part.body", "body": "pin", "solids": ["pin_solid"]}}], "inverses": [{"op": "remove", "id": "body"}]}
+  ],
+  "branches": {"main": "c6"},
+  "branch": "main",
+  "head": "c6"
+}

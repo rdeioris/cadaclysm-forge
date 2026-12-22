@@ -23,8 +23,19 @@
 //     .opened()      after a document is opened: names its linked parts, and checks them when
 //                    a parts folder is held (then takes the auto ones in)
 //     .available     the package has the link calls (else every control stays hidden)
+//     .provide(texts) `{ path: text }` taken as picked files (what a check reads with no
+//                    folder held): the browser check's files
+//     .check(), .update(keys)   the list's check (no folder asked for) and update
+//
+// # Nested parts
+//
+// A part's own linked parts are listed under it (`asm › pin`, the path its file is read at),
+// checked with it, and updated deep (forge-links.js `deepUpdate`): a part's update takes its
+// file and then its parts' files in, a nested part's update its own file and those under it,
+// either as one `part_update` of the top part's copy. A nested part has no relink, break,
+// edit or remove: they are its host's file's to change, and the buttons say so.
 
-import { hasLinks, partInfo, componentInfo, linkRows, partOf, nameOf, isKey } from "./forge-links.js";
+import { hasLinks, partInfo, componentInfo, linkRows, partOf, nameOf, isKey, rowKey, sourceOf, isNested, deepUpdate } from "./forge-links.js";
 
 const $ = (id) => document.getElementById(id);
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -35,6 +46,9 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
         available,
         refresh() {},
         opened() {},
+        provide() {},
+        check: async () => null,
+        update: async () => false,
     };
     if (!available) return panel;
 
@@ -126,27 +140,40 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
 
     // ---- what the document holds
 
-    // `name -> { status, hash, text?, message? }` from the last check, `hash` the copy's then.
+    // `key -> { status, hash, message? }` from the last check, `hash` the copy's then; `read_`
+    // the sources it read, by their key (a nested part's `resolved`).
     const checked = new Map();
+    let read_ = {};
 
-    // Every part: the linked ones (`check_links_from`, nothing read) and the embedded ones (a
-    // derive node, no link), in name order.
+    // Every part: the linked ones (`check_links_from`, nothing read) -- a nested one under its
+    // host, `at` its names from the top -- and the embedded ones (a derive node, no link), the
+    // top ones in name order. `key` `asm/pin` for a nested part, else its name.
     function parts() {
         const rows = linkRows(wasm, doc());
-        const out = new Map(rows.map((r) => [r.name, { name: r.name, path: r.path, auto: r.auto_update, hash: r.hash, linked: true }]));
+        const out = new Map();
+        for (const r of rows) {
+            const key = rowKey(r);
+            out.set(key, { key, name: r.name, at: Array.isArray(r.at) && r.at.length ? r.at : [r.name], nested: isNested(r), path: r.path, source: sourceOf(r), auto: r.auto_update, hash: r.hash, linked: true });
+        }
         for (const n of model().nodes()) {
             if (n.kind !== "component.derive" || !n.id.startsWith("p_")) continue;
             const c = n.component;
-            if (typeof c === "string" && !out.has(c)) out.set(c, { name: c, path: null, auto: false, hash: null, linked: false });
+            if (typeof c === "string" && !out.has(c)) out.set(c, { key: c, name: c, at: [c], nested: false, path: null, source: null, auto: false, hash: null, linked: false });
         }
-        return [...out.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        // A part's own parts after it, at any depth; parts unlinked themselves but holding
+        // linked ones (`at` through them) sort by their names all the same.
+        const order = (p) => p.at.join("\u0000");
+        return [...out.values()].sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0));
     }
 
     function statusOf(p) {
         if (!p.linked) return null;
-        const c = checked.get(p.name);
+        const c = checked.get(p.key);
         return c && c.hash === p.hash ? c : { status: "unchecked" };
     }
+
+    // The parts a part's update takes in: it and the ones under it.
+    const under = (all, key) => all.filter((p) => p.linked && (p.key === key || p.key.startsWith(`${key}/`)));
 
     const LABEL = { unchecked: "unchecked", up_to_date: "up to date", changed: "changed", missing: "missing", unreadable: "unreadable" };
 
@@ -159,13 +186,15 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
         checkEl.disabled = !all.some((p) => p.linked);
         for (const p of all) {
             const li = document.createElement("li");
+            if (p.at.length > 1) { li.className = "nested"; li.style.paddingLeft = `${(p.at.length - 1) * 12}px`; }
             const st = statusOf(p);
-            const name = document.createElement("span"); name.className = "name"; name.textContent = p.name;
+            const name = document.createElement("span"); name.className = "name";
+            name.textContent = p.at.length > 1 ? p.at.join(" \u203a ") : p.name;
             const chip = document.createElement("span"); chip.className = `chip ${st ? st.status : "embedded"}`;
             chip.textContent = st ? LABEL[st.status] : "embedded";
             if (st?.message) chip.title = st.message;
             const path = document.createElement("span"); path.className = "path";
-            path.textContent = p.linked ? p.path : "no link: the copy is the document's own";
+            path.textContent = p.linked ? p.source : "no link: the copy is the document's own";
             path.title = path.textContent;
             const tools = document.createElement("span"); tools.className = "tools";
             const button = (label, title, fn, disabled = false) => {
@@ -175,12 +204,20 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
                 tools.append(b);
                 return b;
             };
-            if (p.linked) button("update", "take the changed file's new copy in", () => update([p.name]), st?.status !== "changed");
-            button("relink", "link this part to another file (or this one moved)", () => relink(p));
-            if (p.linked) button("break", "keep the copy and drop the link: the file is never read again", () => brk(p));
-            button("edit", "its bodies, configuration and parameters", () => edit(p));
-            button("remove", "take the part and its bodies out of the document", () => remove(p));
-            if (p.linked) {
+            const deep = p.linked && all.some((q) => q.key.startsWith(`${p.key}/`) && statusOf(q)?.status === "changed");
+            if (p.linked) button("update", p.nested ? "take the changed file's new copy into its host's copy" : "take the changed file's new copy in, and its parts' files", () => update([p.key]), st?.status !== "changed" && !deep);
+            if (p.nested) {
+                // Its host's file's to change: the buttons say so, and do nothing.
+                const host = p.at.slice(0, -1).join(" \u203a ");
+                const why = `${p.name} is a part inside ${host}: change it in ${host}'s file, then update ${p.at[0]}`;
+                for (const label of ["relink", "break", "edit"]) button(label, why, () => {}, true);
+            } else {
+                button("relink", "link this part to another file (or this one moved)", () => relink(p));
+                if (p.linked) button("break", "keep the copy and drop the link: the file is never read again", () => brk(p));
+                button("edit", "its bodies, configuration and parameters", () => edit(p));
+                button("remove", "take the part and its bodies out of the document", () => remove(p));
+            }
+            if (p.linked && !p.nested) {
                 const auto = document.createElement("label");
                 const box = document.createElement("input"); box.type = "checkbox"; box.checked = Boolean(p.auto);
                 box.addEventListener("change", () => run({ op: "relink", name: p.name, path: p.path, auto: box.checked }));
@@ -195,13 +232,40 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
 
     // ---- check and update
 
+    // The rows of `sources` against the document now, set as the parts' statuses. A part whose
+    // file has not moved but whose parts' files have been taken in (its copy newer than its
+    // file: a deep update of its top part would move nothing) reads up to date.
+    function restatus(sources) {
+        const rows = linkRows(wasm, doc(), sources);
+        let moves = null;
+        try { moves = deepUpdate(wasm, doc(), [{ sources }]).parts; } catch { moves = null; }
+        const out = [];
+        for (const r of rows) {
+            const key = rowKey(r);
+            let { status, message } = r;
+            if (status === "changed" && moves && !Object.hasOwn(moves, Array.isArray(r.at) && r.at.length ? r.at[0] : r.name) && !rows.some((q) => rowKey(q).startsWith(`${key}/`) && q.status === "changed")) {
+                status = "up_to_date";
+                message = "its copy holds its parts' newer files: nothing else changed in its own";
+            }
+            checked.set(key, { status, hash: r.hash, message });
+            out.push({ ...r, status, message });
+        }
+        return out;
+    }
+
+    // Every linked part's source read, by its key; a nested part's file may name more parts
+    // (an update finds them): `more` keys read as well.
+    async function readAll(more = []) {
+        const sources = {};
+        for (const k of [...parts().filter((p) => p.linked).map((p) => p.source), ...more]) if (!Object.hasOwn(sources, k)) sources[k] = await read(k);
+        return sources;
+    }
+
     async function check({ ask = true } = {}) {
         if (!hasFolder() && ask && !(await pickFolder()) && !remembered.size) return null;
-        const linked = parts().filter((p) => p.linked);
-        const sources = {};
-        for (const p of linked) sources[p.path] = await read(p.path);
-        const rows = linkRows(wasm, doc(), sources);
-        for (const r of rows) checked.set(r.name, { status: r.status, hash: r.hash, message: r.message, text: r.status === "changed" ? sources[r.path] : undefined, auto: r.auto_update });
+        const sources = await readAll();
+        read_ = sources;
+        const rows = restatus(sources);
         render();
         const count = (s) => rows.filter((r) => r.status === s).length;
         const bits = [["changed", "changed"], ["missing", "missing"], ["unreadable", "unreadable"]].filter(([s]) => count(s)).map(([s, w]) => `${count(s)} ${w}`);
@@ -209,23 +273,37 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
         return rows;
     }
 
-    async function update(names) {
-        const texts = {};
-        for (const n of names) {
-            const c = checked.get(n);
-            if (c?.text !== undefined) texts[n] = c.text;
+    // Parts `keys` updated deep (see the header), from the files the last check read, in one
+    // commit; `autoOnly`: only the parts set to update by themselves.
+    async function update(keys, { autoOnly = false } = {}) {
+        const all = parts();
+        const jobs = keys.map((k) => {
+            const sources = {};
+            for (const p of under(all, k)) if (typeof read_[p.source] === "string") sources[p.source] = read_[p.source];
+            return { sources };
+        });
+        let got = deepUpdate(wasm, doc(), jobs, autoOnly);
+        // A new file may hold parts not read yet: read them, and update again (a few rounds).
+        for (let round = 0; round < 4; round++) {
+            const want = got.rows.filter((r) => r.status === "missing" && !Object.hasOwn(read_, sourceOf(r))).map(sourceOf);
+            if (!want.length) break;
+            for (const k of want) read_[k] = await read(k);
+            if (!want.some((k) => typeof read_[k] === "string")) break;
+            for (const j of jobs) for (const k of want) if (typeof read_[k] === "string") j.sources[k] = read_[k];
+            got = deepUpdate(wasm, doc(), jobs, autoOnly);
         }
-        if (!Object.keys(texts).length) return false;
-        const ok = await run({ op: "part_update", parts: texts });
+        const names = Object.keys(got.parts).sort();
+        if (!names.length) {
+            const bad = got.rows.filter((r) => r.status === "unreadable" || r.status === "missing");
+            say(bad.length ? `nothing to update: ${bad.map((r) => `${rowKey(r)} ${r.status}${r.message ? ` (${r.message})` : ""}`).join("; ")}` : "nothing to update", bad.length > 0);
+            return false;
+        }
+        const ok = await run({ op: "part_update", parts: got.parts });
         if (ok !== false) {
-            // The copies are the files now: up to date, under their new hashes.
-            const rows = linkRows(wasm, doc());
-            for (const n of Object.keys(texts)) {
-                const r = rows.find((x) => x.name === n);
-                if (r) checked.set(n, { status: "up_to_date", hash: r.hash });
-            }
+            restatus(read_);
             render();
-            say(`updated ${plural(Object.keys(texts).length, "linked part")}: ${Object.keys(texts).join(", ")}`);
+            const moved = got.rows.filter((r) => r.updated).map(rowKey);
+            say(`updated ${plural(names.length, "linked part")}: ${(moved.length ? moved : names).join(", ")}`);
         }
         return ok;
     }
@@ -233,7 +311,7 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
     async function relink(p) {
         const picked = await pickFile();
         if (!picked) return;
-        try { partInfo(wasm, picked.text); } catch (e) { say(`relink: ${picked.name}: ${e.message}`, true); return; }
+        try { partInfo(wasm, picked.text, picked.path); } catch (e) { say(`relink: ${picked.name}: ${e.message}`, true); return; }
         if (!dirHandle && !folderFiles) remembered.set(picked.path, picked.text);
         const ok = await run({ op: "relink", name: p.name, path: picked.path, auto: Boolean(p.auto) });
         if (ok !== false) await check({ ask: false });
@@ -242,13 +320,13 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
     async function brk(p) {
         if (!window.confirm(`Break the link of ${p.name}? Its copy stays in the document, and ${p.path} is never read again.`)) return;
         await run({ op: "unlink", name: p.name });
-        checked.delete(p.name);
+        checked.delete(p.key);
     }
 
     async function remove(p) {
         if (!window.confirm(`Remove ${p.name} and its bodies from the document? What is made from them stays, unresolved.`)) return;
         await run({ op: "part_remove", name: p.name });
-        checked.delete(p.name);
+        checked.delete(p.key);
     }
 
     // ---- the part dialog
@@ -325,9 +403,12 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
         const picked = await pickFile();
         if (!picked) return;
         let info;
-        try { info = partInfo(wasm, picked.text); } catch (e) { say(`insert part: ${picked.name}: ${e.message}`, true); return; }
+        try { info = partInfo(wasm, picked.text, picked.path); } catch (e) { say(`insert part: ${picked.name}: ${e.message}`, true); return; }
         const chosen = await ask({ title: `Insert ${picked.name}`, ok: "insert", info, name: freeName(nameOf(picked.name)), path: picked.path, auto: false });
         if (!chosen) return;
+        if (chosen.path !== picked.path) {
+            try { partInfo(wasm, picked.text, chosen.path); } catch (e) { say(`insert part: ${picked.name}: ${e.message}`, true); return; }
+        }
         if (!dirHandle && !folderFiles) remembered.set(chosen.path, picked.text);
         const ok = await run({ op: "part", name: chosen.name, path: chosen.path, auto: chosen.auto, text: picked.text, file: picked.name, bodies: chosen.bodies, configuration: chosen.configuration, params: chosen.params });
         if (ok !== false) {
@@ -357,7 +438,7 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
         if (on) listBox.scrollIntoView({ block: "nearest" });
     });
     checkEl.addEventListener("click", () => check());
-    updateAllEl.addEventListener("click", () => update(parts().filter((p) => statusOf(p)?.status === "changed").map((p) => p.name)));
+    updateAllEl.addEventListener("click", () => update(parts().filter((p) => statusOf(p)?.status === "changed").map((p) => p.key)));
     folderEl.addEventListener("click", async () => { if (await pickFolder()) await check({ ask: false }); });
 
     panel.refresh = () => render();
@@ -373,9 +454,12 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
         }
         noteEl.textContent = "";
         const rows = await check({ ask: false });
-        const auto = (rows ?? []).filter((r) => r.status === "changed" && r.auto_update).map((r) => r.name);
-        if (auto.length) await update(auto);
+        const auto = (rows ?? []).filter((r) => r.status === "changed" && r.auto_update).map(rowKey);
+        if (auto.length) await update(auto, { autoOnly: true });
     };
+    panel.provide = (texts) => { for (const [k, v] of Object.entries(texts ?? {})) remembered.set(k, v); };
+    panel.check = () => check({ ask: false });
+    panel.update = (keys) => update(keys);
     // A check clears the note.
     checkEl.addEventListener("click", () => { noteEl.textContent = ""; });
     render();
