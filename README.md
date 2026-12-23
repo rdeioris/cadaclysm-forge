@@ -26,6 +26,19 @@ is updated by itself when the document opens. Opening a document never reads a p
 own: the copy kept in the document is what builds until you update it. Link paths are relative
 to the **parts folder**, the document's own folder, which the list asks for once.
 
+A part can also be a **CAD file**: STEP, IGES, SAT, `.3dm`, Parasolid (`.x_t`, `.x_b`) or `.brep`.
+It is converted when you pick it, in the background, with its progress shown and a cancel. Its
+bodies come in at their true size, whatever unit the file is in (a `.brep` names none and is read
+as millimetres), under the file's own names and in its colours, one colour a body. They are exact
+bodies like any other. The document keeps the converted copy and the link to the CAD file, so
+check, update, relink, break, edit and remove work as they do for a document; there are no
+parameters or configurations to set. When the file changes, an update matches its bodies to the
+ones you already have by name, place and shape, so a cut or a fillet on one stays on it. A body no
+longer in the file is an error on that body alone. Open surfaces are marked `(surface)` and left
+unticked where the file has solids too. Mesh files (STL, OBJ, ...) and files with no body are
+refused. A large file says what it will cost before it goes in: a converted copy takes its size
+twice in the saved document, and one over 100 MB is refused.
+
 The forge is open source under the Apache License 2.0. It runs on the cadaclysm web
 package, the kernel and its 3D view compiled to WebAssembly. That package is the
 closed-source part. `npm run setup` fetches it from the
@@ -295,6 +308,20 @@ the worker as its op.
   (`cadaclysm_blacksmith_document_check_links_from` with no sources). It compares each part's
   copy hash with the one it last checked, so a part that changed since its check shows
   "unchecked" again.
+- A CAD file's component is its conversion (`forge-cad.js`): a part document written as text,
+  a `solid.body` or `sheet.body` node and a `part.body` for each body, in the file's unit, which
+  the derive scales to the document's. A `cad` node in it carries what the page needs later: the
+  digest of the file's bytes, and each body's key, name, box and face count. The digest decides
+  whether the file changed, never the conversion, so a newer kernel that writes a body slightly
+  differently does not make every part read as changed. `matchKeys` gives a new version's bodies
+  the keys of the old ones.
+- The conversion runs in a worker of its own (`forge-cad-worker.js`), one per file; a cancel
+  terminates it. The kernel hands bodies over in the file's unit without naming it, so the unit
+  is read off the file's header (`declaredUnit`); `test/forge-cad.mjs` holds that against the
+  kernel's own conversion to metres.
+- Before a large op or load the page and the worker ask the kernel for the memory in one piece
+  (`forge-memory.js`): its allocator grows 64 KB at a time, and a browser's cost of a growth
+  rises with the memory there is.
 - Files are read in the browser: Chromium keeps a `showDirectoryPicker` handle for the
   session and reads it fresh on every check; other browsers take the folder through
   `<input webkitdirectory>`.

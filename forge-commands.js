@@ -269,6 +269,7 @@ import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge
 import { heldFields, heldSlots, fieldLabel, cornerRadius, roundMisfit, roundedRectPieces } from "./forge-constraints.js";
 import { UNITS } from "./forge-model.js";
 import { partOps } from "./forge-links.js";
+import { reserveForOp } from "./forge-memory.js";
 
 /// How close the pieces of a curve must meet (the page's `LOOP_TOLERANCE`).
 const LOOP_TOLERANCE = 1e-3;
@@ -5438,7 +5439,9 @@ export function command(kernel, model, doc, cmd, env) {
         if (d.op === "upgrade_sketches" && !ops.length) return { changed: [], op: batch, skipped: d.skipped };
         let changed;
         try {
-            changed = JSON.parse(call(kernel, "cadaclysm_blacksmith_document_apply", doc, JSON.stringify(batch), undefined));
+            const text = JSON.stringify(batch);
+            reserveForOp(kernel, text.length);
+            changed = JSON.parse(call(kernel, "cadaclysm_blacksmith_document_apply", doc, text, undefined));
         } catch (e) {
             // A node of an item this command wrote is refused: that item is a stand-in.
             const m = /^i(0|[1-9][0-9]*)(?:_[^:\s]*)?: /.exec(e.message);

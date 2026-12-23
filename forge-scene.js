@@ -53,7 +53,8 @@
 //     pick({ req, id, what, indices })          answer `{ kind: "picked", req, refs }` (or
 //                                               `{ kind: "picked", req, error }`), once the
 //                                               replica is evaluated (`documentPickRefs`: face
-//                                               indices are the B-rep's)
+//                                               indices are the B-rep's); `what` "blend": `refs`
+//                                               is `blendOf` of face `indices[0]`
 //     exportFile({ req, format, ids, names, looks, text, tolerance })
 //                                               posts exported or exportFailed; ids with no kept
 //                                               body are skipped (all of them: exportFailed);
@@ -136,6 +137,7 @@ import { createItemSync } from "./forge-items.js";
 import { Model, UNITS, openDocument, helperId } from "./forge-model.js";
 import { commandBatch } from "./forge-commands.js";
 import { evalAll } from "./forge-exprs.js";
+import { reserveForOp } from "./forge-memory.js";
 import { documentPickRefs, faceFrames, bodyNode, docPicks } from "./forge-picks.js";
 
 export const THROTTLE_MS = 40;
@@ -246,20 +248,18 @@ export function massOf(kernel, solid) {
 // nothing to read; read by onTurned, a sketch's face pick and the trim's count) and, for a
 // plane, the frame a sketch on it takes (`frames`, twelve numbers a face -- origin, x, y, z
 // -- NaN where none: `framesOf(planes)` gives them, the document's own `frame.on_face`),
-// each face's round radius and chamfer distance, the edge list (`edgeList`: fillet edge
+// the edge list (`edgeList`: fillet edge
 // picks), the box round the edges' control points (the overlay's dimension box), the bounds
 // (centre, radius: the kernel's mesh at MESH_TOLERANCE, the edges' box for a body of edges
 // alone) and the closure. `refs` the solid's `faceRefs`, when the caller has them.
 export function bodyTable(kernel, solid, { refs = faceRefs(kernel, solid), framesOf = null } = {}) {
     const n = refs.length / 8;
-    const faceKinds = new Int32Array(n), rounds = new Float32Array(n), chamfers = new Float32Array(n);
+    const faceKinds = new Int32Array(n);
     const frames = new Float64Array(12 * n).fill(NaN);
     const planes = [];
     for (let f = 0; f < n; f++) {
         faceKinds[f] = refs[8 * f];
         if (faceKinds[f] === 0) planes.push(f);
-        rounds[f] = kernel.cadaclysm_blacksmith_face_round_radius(solid, f);
-        chamfers[f] = kernel.cadaclysm_blacksmith_face_chamfer_distance(solid, f);
     }
     if (framesOf && planes.length) framesOf(planes).forEach((frame, k) => { if (frame) frames.set(frame, 12 * planes[k]); });
     const beziers = kernel.cadaclysm_blacksmith_edge_beziers(solid, EDGE_TOLERANCE);
@@ -275,11 +275,16 @@ export function bodyTable(kernel, solid, { refs = faceRefs(kernel, solid), frame
     const diagonal = Math.hypot(h[0] - l[0], h[1] - l[1], h[2] - l[2]);
     const bounds = diagonal < 1e-12 ? { centre: l.slice(), radius: 1 } : { centre: [0, 1, 2].map((k) => (l[k] + h[k]) / 2), radius: diagonal / 2 };
     return {
-        faceKinds, frames, rounds, chamfers, edges: edgeList(kernel, solid), pmi: pmiOf(kernel, solid),
+        faceKinds, frames, edges: edgeList(kernel, solid), pmi: pmiOf(kernel, solid),
         box: curves ? { lo, hi } : null, edgeOnly: n === 0 && curves,
         bounds, closure: closureOf(kernel.cadaclysm_blacksmith_manifold(solid)),
     };
 }
+
+// `[radius, distance]` of the round and of the chamfer face `face` belongs to, 0 where it is
+// none. For one face when a tool needs it, never for all of a body's: the kernel lays the whole
+// solid out for each, a tenth of a second a face on a read-in part of a hundred.
+export const blendOf = (kernel, solid, face) => [kernel.cadaclysm_blacksmith_face_round_radius(solid, face), kernel.cadaclysm_blacksmith_face_chamfer_distance(solid, face)];
 
 // The PMI a solid carries -- datums, dimensions, geometric tolerances, notes -- as the
 // kernel's `cadaclysm_blacksmith_pmi_items` lists them (`Scene.pmi()`'s JSON: kind, type,
@@ -404,6 +409,7 @@ export function createForgeScene({ wasm, post, now = () => performance.now(), ho
             if (m.kind === "dropRedo") { dragOp = null; dropRedo(wasm, doc); return; }
             if (m.kind === "skip") { wasm.cadaclysm_blacksmith_document_set_skip(doc, JSON.stringify(m.nodes ?? [])); stale = true; return; }
             const op = typeof m.op === "string" ? m.op : JSON.stringify(m.op);
+            if (m.kind === "op") reserveForOp(wasm, op.length);
             const changed = m.kind === "op" ? wasm.cadaclysm_blacksmith_document_apply(doc, op, m.message ?? undefined)
                 : m.kind === "preview" ? wasm.cadaclysm_blacksmith_document_preview(doc, op)
                 : m.kind === "endPreview" ? wasm.cadaclysm_blacksmith_document_end_preview(doc)
@@ -434,7 +440,9 @@ export function createForgeScene({ wasm, post, now = () => performance.now(), ho
     function answerPick({ req, id, what, indices }) {
         try {
             if (doc === null) throw new Error("no document is open");
-            const refs = documentPickRefs(wasm, doc, nodeOf(id), what, indices ?? []);
+            const solid = what === "blend" ? bodies.get(id)?.solid : undefined;
+            if (what === "blend" && solid === undefined) throw new Error(`#${id} is not built`);
+            const refs = what === "blend" ? blendOf(wasm, solid, indices[0]) : documentPickRefs(wasm, doc, nodeOf(id), what, indices ?? []);
             post({ kind: "picked", req, refs });
         } catch (error) {
             if (isTrap(error)) { fault(error, null); return; }

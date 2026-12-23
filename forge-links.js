@@ -16,6 +16,16 @@
 // A body key is the part's `part.body` name or, in a part with none (a forge file), a
 // visible body item's head id (`i3`). Keys are read with `.`, so they must be names.
 //
+// # CAD files
+//
+// A part may be a CAD file (STEP, IGES, SAT, .3dm, Parasolid, .brep). What is embedded is then its
+// conversion (forge-cad.js), a part document as any other -- its own `part.body` keys, no
+// parameters, no configurations -- which says inside itself what file it is of. The page
+// converts it in a worker and hands the text in; its link names the CAD file, which the kernel
+// cannot read as a source: a CAD part's row is judged by the page, the file's digest against
+// the one in the copy (forge-links-panel.js), and only the conversion of a changed file is ever
+// handed to the kernel as that source.
+//
 // # Nested parts
 //
 // A part file may hold linked parts of its own (its `components`, each with its link): the
@@ -42,6 +52,10 @@
 //                                     `path`, includes itself at any depth; else null
 //   componentInfo(kernel, doc, key)   `partInfo` of linked part `key`'s embedded copy (the
 //                                     list's edit, with no file at hand); `a/b` a nested one
+//   hasCad(kernel)                    the package reads CAD files
+//   cadCopies(kernel, doc)            Map row key -> the CadInfo (forge-cad.js) of every copy, at
+//                                     any depth, that is a CAD file's conversion. Reads the whole
+//                                     document: keep what it says by the copies' hashes
 //   linkRows(kernel, doc, sources?)   `check_links_from`'s rows (sources `{ path: text|null }`,
 //                                     nested rows' by their `resolved`; none: every row
 //                                     `missing`, which is how the page lists the links without
@@ -66,13 +80,22 @@
 //                                     takes nodes out as the forge's delete does (the items
 //                                     they are, their readers made stand-ins). `part` refuses a
 //                                     file that includes itself (with `d.kernel`); `part_update`
-//                                     takes a file's text or a copy (`deepUpdate`'s); relink,
+//                                     takes a file's text or a copy (`deepUpdate`'s), and in
+//                                     `bodies: { name: keys }` the keys a CAD part's new copy
+//                                     has: the derive reads those of the part's bodies, and one
+//                                     gone from the file fails alone. `part`'s bodies may give a
+//                                     `colour` (`#rrggbb`), and `cad: true` is a conversion,
+//                                     which links nothing (no cycle to look for). relink,
 //                                     unlink, edit and remove refuse a nested key
 //   deriveId(c), bodyId(c, key)       the node ids
+
+import { cadOf } from "./forge-cad.js";
+import { reserveForLoad, reserveForOp } from "./forge-memory.js";
 
 const K = "cadaclysm_blacksmith_";
 
 export const hasLinks = (kernel) => typeof kernel?.[K + "document_check_links_from"] === "function";
+export const hasCad = (kernel) => hasLinks(kernel) && typeof kernel?.[K + "open_file"] === "function" && typeof kernel?.[K + "document_solid_body"] === "function";
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const isKey = (s) => typeof s === "string" && IDENT.test(s);
@@ -148,7 +171,7 @@ export function componentInfo(kernel, doc, key) {
     if (!st || typeof st !== "object") throw new Error(`no part \`${key}\``);
     const scratch = call(kernel, "document_new", st.units ?? "mm");
     try {
-        const apply = (op) => call(kernel, "document_apply", scratch, JSON.stringify(op), undefined);
+        const apply = (op) => { const text = JSON.stringify(op); reserveForOp(kernel, text.length); return call(kernel, "document_apply", scratch, text, undefined); };
         for (const [n, v] of Object.entries(st.params ?? {})) apply({ op: "param", name: n, value: v });
         for (const [n, c] of Object.entries(st.components ?? {})) apply({ op: "component", name: n, document: c.document, ...(c.link ? { link: c.link } : {}) });
         for (const node of st.nodes ?? []) apply({ op: "add", node });
@@ -204,11 +227,27 @@ export function linkRows(kernel, doc, sources = {}) {
     return JSON.parse(call(kernel, "document_check_links_from", doc, JSON.stringify(sources)));
 }
 
+/// The CAD conversions the document holds (see the header).
+export function cadCopies(kernel, doc) {
+    const out = new Map();
+    const walk = (components, at) => {
+        for (const [n, c] of Object.entries(components ?? {})) {
+            const key = at ? `${at}/${n}` : n;
+            const cad = cadOf(c?.document);
+            if (cad) out.set(key, cad);
+            walk(c?.document?.components, key);
+        }
+    };
+    walk(JSON.parse(call(kernel, "document_save", doc)).components, "");
+    return out;
+}
+
 /// The deep update on a scratch copy of `doc` (see the header). A job's sources not handed in
 /// read as missing, and those parts are left as they are.
 export function deepUpdate(kernel, doc, jobs, autoOnly = false) {
     const text = call(kernel, "document_save", doc);
     const was = JSON.parse(text).components ?? {};
+    reserveForLoad(kernel, text.length);
     const scratch = call(kernel, "document_load", text);
     try {
         const rows = [];
@@ -218,13 +257,62 @@ export function deepUpdate(kernel, doc, jobs, autoOnly = false) {
             const got = JSON.parse(call(kernel, "document_update_links_deep_from", scratch, JSON.stringify(sources), null, autoOnly, true, "update links"));
             rows.push(...(got.links ?? []));
         }
-        const now = JSON.parse(call(kernel, "document_save", scratch)).components ?? {};
-        const parts = {};
-        for (const [n, c] of Object.entries(now)) if (was[n] && was[n].hash !== c.hash) parts[n] = c.document;
+        const after = call(kernel, "document_save", scratch);
+        const now = JSON.parse(after).components ?? {};
+        const moved = Object.keys(now).filter((n) => was[n] && was[n].hash !== now[n].hash);
+        const texts = moved.length ? copyTexts(after) : new Map();
+        const parts = Object.fromEntries(moved.map((n) => [n, texts.get(n)]));
         return { parts, rows };
     } finally {
         call(kernel, "document_free", scratch);
     }
+}
+
+// Each component's copy in a saved document as the kernel wrote it, name -> text. Never through
+// JSON.parse and back: a -0.0 comes back as 0, and a nested part's hash no longer holds.
+function copyTexts(text) {
+    const marks = /["{}[\]]/g;
+    // Past the string at `i`.
+    const pastString = (i) => {
+        for (let j = i + 1; ; j++) {
+            j = text.indexOf('"', j);
+            let back = 0;
+            while (text[j - 1 - back] === "\\") back++;
+            if (back % 2 === 0) return j + 1;
+        }
+    };
+    // Past the value at `i`.
+    const past = (i) => {
+        if (text[i] === '"') return pastString(i);
+        if (text[i] !== "{" && text[i] !== "[") { while (!/[,}\]\s]/.test(text[i])) i++; return i; }
+        let depth = 0;
+        for (marks.lastIndex = i; ;) {
+            const m = marks.exec(text);
+            if (m[0] === '"') marks.lastIndex = pastString(m.index);
+            else if (m[0] === "{" || m[0] === "[") depth++;
+            else if (--depth === 0) return m.index + 1;
+        }
+    };
+    const space = (i) => { while (/\s/.test(text[i])) i++; return i; };
+    // The object at `i`: key -> [from, to] of its value.
+    const members = (i) => {
+        const out = new Map();
+        for (i = space(i + 1); text[i] === '"'; i = space(i)) {
+            const e = pastString(i), key = JSON.parse(text.slice(i, e));
+            const from = space(space(e) + 1), to = past(from);
+            out.set(key, [from, to]);
+            i = space(to);
+            if (text[i] === ",") i++;
+        }
+        return out;
+    };
+    const out = new Map(), components = members(space(0)).get("components");
+    if (!components) return out;
+    for (const [n, [from]] of members(components[0])) {
+        const document = members(from).get("document");
+        if (document) out.set(n, text.slice(...document));
+    }
+    return out;
 }
 
 /// The document's component names, in name order.
@@ -272,8 +360,8 @@ function deriveFields(cmd) {
     return out;
 }
 
-function bodyNode(c, key, label) {
-    return { id: bodyId(c, key), kind: "value", name: `${c} ${label ?? key}`, value: `=${deriveId(c)}.bodies.${key}`, meta: { show: true } };
+function bodyNode(c, key, { name, colour } = {}) {
+    return { id: bodyId(c, key), kind: "value", name: `${c} ${name ?? key}`, value: `=${deriveId(c)}.bodies.${key}`, meta: { show: true, ...(typeof colour === "string" ? { colour } : {}) } };
 }
 
 function keysOf(op, bodies) {
@@ -283,8 +371,8 @@ function keysOf(op, bodies) {
     return keys;
 }
 
-// The labels of a command's bodies: `[{ key, name }]` or keys.
-const labelsOf = (bodies) => new Map((bodies ?? []).map((b) => (typeof b === "string" ? [b, b] : [b.key, b.name ?? b.key])));
+// The labels (and colours) of a command's bodies: `[{ key, name, colour? }]` or keys.
+const labelsOf = (bodies) => new Map((bodies ?? []).map((b) => (typeof b === "string" ? [b, { name: b }] : [b.key, { name: b.name ?? b.key, colour: b.colour }])));
 
 /// The ops of a part command on draft `d` (see the header); false for another command.
 export function partOps(d, cmd, drop) {
@@ -295,7 +383,7 @@ export function partOps(d, cmd, drop) {
             checkName(op, c);
             if (d.has(deriveId(c))) fail(`part: there is a part \`${c}\` already`);
             if (typeof cmd.text !== "string") fail("part: no part file");
-            const self = d.kernel && typeof cmd.path === "string" ? cycleOf(d.kernel, cmd.text, cmd.path) : null;
+            const self = !cmd.cad && d.kernel && typeof cmd.path === "string" ? cycleOf(d.kernel, cmd.text, cmd.path) : null;
             if (self) fail(`part: the part includes itself: ${self}`);
             const keys = keysOf(op, cmd.bodies);
             const labels = labelsOf(cmd.bodies);
@@ -333,6 +421,15 @@ export function partOps(d, cmd, drop) {
                 const v = parts[c];
                 if (typeof v !== "string" && (v === null || typeof v !== "object" || Array.isArray(v))) fail(`part_update: no file for \`${c}\``);
                 d.raw({ op: "component", name: c, document: parts[c] });
+                const offered = cmd.bodies?.[c];
+                const derive = d.node(deriveId(c));
+                if (!Array.isArray(offered) || !derive) continue;
+                // The part's bodies as its nodes are, in the order they were read by; a body back in
+                // the file is read again.
+                const prefix = bodyId(c, "");
+                const had = [...new Set([...(Array.isArray(derive.bodies) ? derive.bodies : []), ...d.order.filter((id) => id.startsWith(prefix) && d.node(id)?.value === `=${deriveId(c)}.bodies.${id.slice(prefix.length)}`).map((id) => id.slice(prefix.length))])];
+                const keys = had.filter((k) => offered.includes(k));
+                if (JSON.stringify(keys) !== JSON.stringify(derive.bodies)) d.set(deriveId(c), { bodies: keys });
             }
             return true;
         }

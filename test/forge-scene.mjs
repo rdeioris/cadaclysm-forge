@@ -186,6 +186,32 @@ const ACCEPTED = {
     assert.deepStrictEqual(picked[1].refs, documentPickRefs(wasm, page.doc, "i3", "faces", [0]));
     assert.ok(/i99/.test(picked[2].error) && !picked[2].refs, picked[2].error);
 
+    // A pick of a "blend": the round's radius or the chamfer's distance of the one face asked
+    // for, and none of any face when a body is built (a tenth of a second each on a large one).
+    {
+        let asked = 0;
+        const count = (name) => (...a) => { asked++; return wasm[name](...a); };
+        const names = ["cadaclysm_blacksmith_face_round_radius", "cadaclysm_blacksmith_face_chamfer_distance"];
+        const counting = new Proxy(wasm, { get: (t, k) => (names.includes(k) ? count(k) : t[k]) });
+        const b = await pair(null, { wasm: counting });
+        await b.run(BOX, { op: "fillet", id: 2, source: 1, radius: 2, style: "round" }, { op: "set", id: 2, edges: [0] },
+            { ...BOX, id: 3 }, { op: "fillet", id: 4, source: 3, radius: 3, style: "chamfer" }, { op: "set", id: 4, edges: [0] });
+        assert.strictEqual(asked, 0, "building a body asks no face's blend");
+        const all = async (id) => {
+            b.posted.length = 0;
+            for (let f = 0; f < 7; f++) b.s.pick({ req: f, id, what: "blend", indices: [f] });
+            await b.s.drain();
+            return of(b.posted, "picked").map((m) => m.refs.map((x) => +x.toFixed(6)));
+        };
+        const rounds = await all(2), bevels = await all(4);
+        assert.deepStrictEqual([rounds.filter(([r, d]) => r === 2 && d === 0).length, rounds.filter(([r]) => r === 0).length], [1, 6], JSON.stringify(rounds));
+        assert.deepStrictEqual([bevels.filter(([r, d]) => r === 0 && d === 3).length, bevels.filter(([, d]) => d === 0).length], [1, 6], JSON.stringify(bevels));
+        b.posted.length = 0;
+        b.s.pick({ req: 9, id: 99, what: "blend", indices: [0] });
+        await b.s.drain();
+        assert.match(of(b.posted, "picked")[0].error, /#99 is not built/);
+    }
+
     // Undo: the join is gone (freed, and forgotten); redo makes it again, a new version.
     posted.length = 0;
     page.undo(); s.undo(); await s.drain();

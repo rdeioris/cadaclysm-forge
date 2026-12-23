@@ -313,6 +313,7 @@
     #links-list label { color: var(--muted); }
     #part-dialog { background: var(--raised); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 12px; width: min(460px, 90vw); }
     #part-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+    #part-dialog [hidden] { display: none; }
     #part-form { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
     #part-form p { margin: 0; color: var(--muted); }
     #part-form label { display: flex; gap: 6px; align-items: center; }
@@ -321,7 +322,14 @@
     #part-form fieldset:disabled label, #part-form label.off { opacity: .5; }
     #part-form fieldset input:not([type]) { max-width: 10em; }
     #part-error { color: var(--error) !important; }
-    #part-error:empty { display: none; }
+    #part-error:empty, #part-note:empty { display: none; }
+    #part-ticks { display: flex; gap: 6px; }
+    #cad-dialog { background: var(--raised); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 12px; width: min(420px, 90vw); font-size: 13px; }
+    #cad-dialog::backdrop { background: rgba(0, 0, 0, .5); }
+    #cad-dialog p { margin: 0 0 8px; overflow-wrap: anywhere; }
+    #cad-dialog progress { width: 100%; accent-color: var(--accent); }
+    #cad-dialog div { display: flex; justify-content: flex-end; margin-top: 8px; }
+    #cad-dialog button { background: var(--raised); color: inherit; border: 1px solid var(--edge); border-radius: 0; padding: 2px 10px; font: inherit; }
     #part-tools { display: flex; gap: 6px; justify-content: flex-end; }
     #part-dialog button { background: var(--raised); color: inherit; border: 1px solid var(--edge); border-radius: 0; padding: 2px 10px; font: inherit; }
     #text-file { background: var(--raised); color: var(--fg); border: 1px solid var(--edge); border-radius: 0; padding: 12px; width: min(720px, 90vw); }
@@ -555,7 +563,7 @@
         </div>
         <div class="group" id="parts-group" hidden>
             <div>
-                <button id="part-insert" title="another document's bodies, linked to its file: picked from a file, its bodies, configuration and parameters chosen; updated when the file changes"><svg class="g"><use href="#i-part"/></svg>insert part</button>
+                <button id="part-insert" title="another document's bodies or a CAD file's (STEP, IGES, SAT, .3dm, Parasolid, .brep), linked to the file: its bodies chosen, and a document's configuration and parameters; updated when the file changes"><svg class="g"><use href="#i-part"/></svg>insert part</button>
                 <button id="links-show" aria-pressed="false" title="the linked parts: whether each file changed, update, relink, break, edit, remove"><svg class="g"><use href="#i-link"/></svg>links</button>
             </div>
             <span>parts</span>
@@ -804,8 +812,10 @@
 <dialog id="part-dialog">
     <form method="dialog" id="part-form">
         <p id="part-title"></p>
+        <p id="part-note"></p>
         <label>name <input id="part-name" spellcheck="false" autocomplete="off"></label>
         <label>file <input id="part-path" spellcheck="false" autocomplete="off" title="relative to the parts folder (the document's folder)"></label>
+        <div id="part-ticks" hidden><button type="button" id="part-all">all</button> <button type="button" id="part-none">none</button></div>
         <fieldset id="part-bodies"><legend>bodies</legend></fieldset>
         <label id="part-config-row">configuration <select id="part-config"></select></label>
         <fieldset id="part-params"><legend>parameters (blank: the part's own)</legend></fieldset>
@@ -817,7 +827,12 @@
         </div>
     </form>
 </dialog>
-<input type="file" id="part-file" accept=".json,.blacksmith,application/json" hidden>
+<dialog id="cad-dialog">
+    <p id="cad-text" role="status"></p>
+    <progress id="cad-progress"></progress>
+    <div><button type="button" id="cad-cancel">cancel</button></div>
+</dialog>
+<input type="file" id="part-file" accept=".json,.blacksmith,application/json,.step,.stp,.iges,.igs,.sat,.3dm,.x_t,.x_b,.xmt_txt,.xmt_bin,.brep,.brp" hidden>
 <input type="file" id="part-folder" webkitdirectory hidden>
 <dialog id="text-file">
     <p id="text-file-title"></p>

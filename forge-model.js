@@ -116,6 +116,7 @@
 //   isBodyKind / isMadeKind / isQuickKind(kind), label(kind), CURVE_KINDS, COUNTERS, UNITS
 
 import { degreesToRadians } from "./forge-exprs.js";
+import { reserveForLoad } from "./forge-memory.js";
 
 /// The units of every forge document.
 export const UNITS = "mm";
@@ -456,6 +457,7 @@ export function openDocument(kernel, text) {
     const load = kernel?.cadaclysm_blacksmith_document_load;
     if (typeof load !== "function") throw new Error("the kernel has no `cadaclysm_blacksmith_document_load`");
     if (typeof lit.version === "number" && lit.version < RADIANS_VERSION) text = JSON.stringify(anglesToRadians(lit));
+    reserveForLoad(kernel, text.length);
     try {
         return load(text);
     } catch (e) {

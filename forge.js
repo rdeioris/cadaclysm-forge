@@ -39,7 +39,7 @@ const cadaclysm = () => cadaclysmLine ??= (() => {
 import { Model, UNITS, isQuickKind, openDocument as openText, metaOp } from "./forge-model.js";
 import { parseTyped, badName, references, renameIn, evalOn, evalAll, overridesFor, readsGeometry, geometryOf, toShown, fromShown, namesIn } from "./forge-exprs.js";
 import { command as commandOn, commandOps, pageItems, itemsAfter, sketchFillet as kernelFillet, trimmedCurves, isDirectKey, sketchesToUpgrade, copiesToUpgrade, configsOf } from "./forge-commands.js";
-import { docPicks } from "./forge-picks.js";
+import { bodyNode, docPicks } from "./forge-picks.js";
 import { LOOP_TOLERANCE, curveBeziers, polygonPoints as kernelPolygonPoints, chainOf, closingSide, detectLoops, trimPieces } from "./forge-sketch.js";
 import * as sk from "./forge-constraints.js";
 import { V, Q, parseEdges, closureText } from "./forge-curves.js";
@@ -1144,7 +1144,8 @@ function readStatuses() {
     let out = false;
     for (const c of curves) {
         if (isImage(c) || c.local) continue;
-        const st = byNode.get(`i${c.id}`);
+        // A held body no command has touched yet has no head of its own: its node's own status.
+        const st = byNode.get(`i${c.id}`) ?? (isBody(c) ? byNode.get(bodyNode(model, c.id)) : undefined);
         if (isBody(c)) {
             const want = st?.key ?? null;
             if (want !== (c.wantKey ?? null)) { c.wantKey = want; c.jobAt = now; }
@@ -1445,12 +1446,11 @@ const DIMS = {
 // Whether the face a `face` item took is on a cylinder, a cone, a sphere or a torus -- its
 // solid's patch record says (kind 1 to 4) -- so extruding it presses the solid rather than
 // raising a prism.
-// The radius of the round the face a `face` item took belongs to -- the kernel said, as
-// its solid was drawn (`rounds`) -- or 0 where it is no round (then a press or a prism,
-// as its kind).
-const roundOf = (face) => face?.kind === "face" ? byId(face.parts?.[0])?.gpu?.rounds?.[face.face] ?? 0 : 0;
-// The distance of the chamfer the face belongs to, read the same way, or 0.
-const chamferOf = (face) => face?.kind === "face" ? byId(face.parts?.[0])?.gpu?.chamfers?.[face.face] ?? 0 : 0;
+// `[radius, distance]` of the round and of the chamfer that face `index` of body `id` belongs
+// to, asked of the worker (forge-scene.js `blendOf`): 0 where it is none (then a press or a
+// prism, as its kind).
+const blendAt = async (id, index) => await refsOf(id, "blend", [index]) ?? [0, 0];
+const blendOf = async (face) => face?.kind === "face" && byId(face.parts?.[0]) ? blendAt(face.parts[0], face.face) : [0, 0];
 const onTurned = (face) => {
     const kind = byId(face?.parts?.[0])?.gpu?.faceKinds?.[face.face];
     return face?.kind === "face" && kind >= 1 && kind <= 4;
@@ -1798,7 +1798,7 @@ async function newBodyNow(kind, cancelAt) {
             const sheets = selectedCurves().filter((c) => c.kind === "surface" || c.kind === "trim" || c.kind === "face");
             // A curved face is pressed, and a chamfer's bevel cut again: neither raises a
             // prism to join or cut.
-            if (sheets.length === 1 && !sweepable() && !onTurned(sheets[0]) && chamferOf(sheets[0]) <= 0) {
+            if (sheets.length === 1 && !sweepable() && !onTurned(sheets[0]) && (await blendOf(sheets[0]))[1] <= 0) {
                 extrudeOf = sheets[0];
                 const sketch = curves.find((c) => c.id === extrudeOf.plane && isSketch(c));
                 const onFace = sketch?.mode === "face" && sketch.face ? byId(sketch.face.body) : null;
@@ -1846,7 +1846,7 @@ async function newBodyNow(kind, cancelAt) {
             // A curved face has no prism: it is pressed, the surface a step out.
             // A round's face is made again at a radius, as a press-pull on a fillet
             // face does; another curved face is pressed.
-            const round = roundOf(t), bevel = chamferOf(t);
+            const [round, bevel] = await blendOf(t);
             if (round > 0) await run({ op: "refillet", id, from: t.id, radius: round });
             else if (bevel > 0) await run({ op: "rechamfer", id, from: t.id, radius: bevel });
             else await run({ op: onTurned(t) ? "press" : "prism", id, from: t.id, height: heightOf() });
@@ -7808,7 +7808,7 @@ function pickSolidFace(body, index, adding = false) {
 // as a `face` item and a `remove` over it, the edges sharp again.
 function removeAtFace(body, index) {
     return act(async () => {
-        const round = body.gpu?.rounds?.[index] ?? 0, bevel = body.gpu?.chamfers?.[index] ?? 0;
+        const [round, bevel] = isSolid(body) ? await blendAt(body.id, index) : [0, 0];
         if (!isSolid(body) || (round <= 0 && bevel <= 0)) { say("remove takes a fillet's or a chamfer's face -- click one of its rounds or bevels", true); return; }
         const faceId = nextId;
         bump(faceId);
@@ -11091,7 +11091,7 @@ function onWorkerMessage({ data }) {
     // had). A failure keeps the last table; the "no node" one has no key (null).
     const result = data.kind === "built"
         ? { key: data.key ?? null, error: null, version: data.version, bounds: data.table.bounds, closure: data.table.closure, ghostFaces: data.ghostFaces ?? 0,
-            gpu: { faceKinds: data.table.faceKinds, frames: data.table.frames, rounds: data.table.rounds, chamfers: data.table.chamfers, edges: data.table.edges,
+            gpu: { faceKinds: data.table.faceKinds, frames: data.table.frames, edges: data.table.edges,
                    box: data.table.box, edgeOnly: data.table.edgeOnly, faceRefs: data.refs, pmi: data.table.pmi ?? [] } }
         : { key: data.key ?? null, error: data.error, closure: null };
     const c = byId(data.id);

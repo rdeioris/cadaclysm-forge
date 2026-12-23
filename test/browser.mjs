@@ -12,7 +12,11 @@
 // a part file brought in, its body built and cut from a box, the linked-parts list showing
 // it, an update to the part file's new version moving the body and the cut (undone and
 // redone), and a STEP export of them; then a part holding a linked part of its own, its pin
-// listed under it, checked and updated deep (undone), and a part that includes itself refused. Then the Annotate check (on a package with PMI): a
+// listed under it, checked and updated deep (undone), and a part that includes itself refused.
+// Then the CAD part check (on a package that reads CAD files): an inch STEP file picked with
+// the Insert part button, converted in the worker behind the progress dialog, its bodies
+// ticked, in at its true size, cut from a box, checked, updated, undone, edited; a conversion
+// cancelled; a mesh file refused; one nested in a part file updated deep. Then the Annotate check (on a package with PMI): a
 // box's top face clicked, a datum and a flatness put on it with the dialog, kept through a cut
 // and an undo, and written to a STEP file as AP242.
 //
@@ -42,6 +46,7 @@
 //     node test/browser.mjs --no-references         # no Alt-click reference to a body check
 //     node test/browser.mjs --shots <dir>           # the references check also saves screenshots there
 //     node test/browser.mjs --no-links              # nor the linked-parts check
+//     node test/browser.mjs --no-cad                # nor the CAD part check
 //     node test/browser.mjs --no-annotate           # nor the Annotate (PMI) check
 //
 // Needs `npm run setup` first. Exits 1 on the first example that fails.
@@ -2731,6 +2736,185 @@ async function checkLinks(cdp, base, { webgl2, out }) {
     }
 }
 
+// ---- a CAD file as a linked part, by the button, its dialogs and the list --------------------
+async function checkCad(cdp, base, { webgl2, out }) {
+    const { send, evaluate, errors, close } = await openForge(cdp, base, "box-fillet", { webgl2 });
+    const settled = () => evaluate("window.__forgeTest.settled()");
+    try {
+        const { loadWasm } = await import("./package.mjs");
+        const wasm = await loadWasm();
+        const { hasCad, bodyId } = await import("../forge-links.js");
+        if (!hasCad(wasm)) {
+            console.log("ok - cad: skipped (this package reads no CAD files)");
+            return;
+        }
+        const { fileOf, INCH, MM } = await import("./cad-files.mjs");
+        const { convert } = await import("../forge-cad.js");
+        const b64 = (bytes) => Buffer.from(bytes).toString("base64");
+        const v1 = fileOf(wasm, "step", [{ size: [2, 1, 0.25], name: "Plate", colour: [1, 0, 0] }, { r: 0.25, at: [3, 0, 0], name: "Ball" }], INCH);
+        const v2 = fileOf(wasm, "step", [{ r: 0.25, at: [3, 0, 0], name: "Ball" }, { size: [2, 1, 0.5], name: "Plate", colour: [1, 0, 0] }], INCH);
+        const inch = 25.4 ** 3;
+        // The button, with the picker answering `bytes` as the file `name`.
+        const pick = (name, bytes) => evaluate(`(() => {
+            const data = Uint8Array.from(atob(${JSON.stringify(b64(bytes))}), (c) => c.charCodeAt(0));
+            window.showOpenFilePicker = async () => [{ getFile: async () => new File([data], ${JSON.stringify(name)}) }];
+            document.getElementById("part-insert").click();
+        })()`);
+        const isOpen = (id) => evaluate(`document.getElementById(${JSON.stringify(id)}).open`);
+        const click = (id) => evaluate(`document.getElementById(${JSON.stringify(id)}).click()`);
+        const message = () => evaluate(`document.getElementById("status").textContent`);
+        const near = (what, a, b) => { if (!(Math.abs(a - b) <= 1e-6 * Math.abs(b))) throw new Error(`${what}: ${a}, not ${b}`); };
+        const volumeOf = async (name) => {
+            const it = (await evaluate("window.__forgeTest.items()")).find((c) => c.name === name);
+            const f = it && (await evaluate("window.__forgeTest.figures()")).find((x) => x.id === it.id);
+            if (!f || f.error) throw new Error(`${name}: ${JSON.stringify(f ?? "no such body")}`);
+            return f.volume;
+        };
+        const row = (key) => evaluate(`(() => { const li = [...document.querySelectorAll("#links-list li")].find((x) => x.textContent.includes(${JSON.stringify(key)}));
+            return li && { chip: li.querySelector(".chip")?.textContent, path: li.querySelector(".path")?.textContent }; })()`);
+
+        // A face's round is asked of the worker when a tool needs it (never for every face of a
+        // part): remove armed and each face in sight clicked, a flat one is refused in words and
+        // a fillet's taken off.
+        {
+            const [left, top] = await evaluate(`(() => { const r = document.getElementById("overlay").getBoundingClientRect(); return [r.left, r.top]; })()`);
+            const clickAt = async ([x, y]) => { for (const [type, buttons] of [["mouseMoved", 0], ["mousePressed", 1], ["mouseReleased", 0]])
+                await send("Input.dispatchMouseEvent", { type, x: left + x, y: top + y, button: type === "mouseMoved" ? "none" : "left", buttons, clickCount: buttons || type === "mouseReleased" ? 1 : 0, pointerType: "mouse" }); };
+            const spots = await evaluate(`(async () => {
+                const r = document.getElementById("overlay").getBoundingClientRect(), found = {};
+                for (let j = 1; j < 60; j++) for (let i = 1; i < 60; i++) { const at = [r.width * i / 60, r.height * j / 60], hit = await window.__forgeTest.pick(1, ...at); if (hit) (found[hit.index] ??= []).push(at); }
+                return Object.values(found).map((l) => l[l.length >> 1]);
+            })()`);
+            if (spots.length < 2) throw new Error(`${spots.length} faces of the box in sight`);
+            await clickAt(spots[0]);
+            await until("the box selected", async () => (await evaluate("window.__forgeTest.selection()")).length === 1);
+            const removed = async () => (await evaluate("window.__forgeTest.items()")).some((c) => c.kind === "remove");
+            let flat = 0;
+            for (const at of spots) {
+                if (!await evaluate(`document.getElementById("remove").getAttribute("aria-pressed") === "true"`)) await click("remove");
+                await evaluate(`document.getElementById("status").textContent = ""`);
+                await clickAt(at);
+                await until("remove's answer", async () => await removed() || /remove takes a fillet's/.test(await message()));
+                if (await removed()) break;
+                flat++;
+            }
+            if (!await removed() || !flat) throw new Error(`remove on ${spots.length} faces: ${flat} flat, ${await removed() ? "a" : "no"} fillet taken off`);
+            await settled();
+            for (let i = 0; i < 4 && await removed(); i++) { await evaluate("window.__forgeTest.undo()"); await settled(); }
+        }
+
+        // Cancelled while it converts: nothing comes in, and the page is as it was.
+        const count = await evaluate("window.__forgeTest.headCount()");
+        await evaluate(`window.__cadStages = []; new MutationObserver(() => window.__cadStages.push(document.getElementById("cad-text").textContent)).observe(document.getElementById("cad-text"), { childList: true })`);
+        await pick("bracket.step", v1);
+        await until("the progress dialog", () => isOpen("cad-dialog"));
+        await click("cad-cancel");
+        await until("the cancel", async () => !(await isOpen("cad-dialog")));
+        await sleep(1500);
+        if (await isOpen("part-dialog") || await evaluate("window.__forgeTest.headCount()") !== count) throw new Error("a cancelled conversion went on");
+        // A mesh is refused by name, before any conversion.
+        await pick("scan.stl", new TextEncoder().encode("solid x\nendsolid x\n"));
+        await until("the mesh refused", async () => /scan\.stl.*is a mesh/.test(await message()));
+        if (await isOpen("cad-dialog") || await isOpen("part-dialog")) throw new Error("a mesh opened a dialog");
+        // A file that is not what its name says: the converter's own words.
+        await pick("broken.step", new TextEncoder().encode("not a step file"));
+        await until("the broken file refused", async () => /insert part: broken\.step: /.test(await message()));
+
+        // Picked, converted, its two bodies offered.
+        await evaluate("window.__cadStages.length = 0");
+        await pick("bracket.step", v1);
+        await until("the part dialog", () => isOpen("part-dialog"));
+        const stages = await evaluate("window.__cadStages");
+        if (!stages.some((s) => /converting body 2 of 2/.test(s))) throw new Error(`the progress said ${JSON.stringify(stages)}`);
+        const offered = await evaluate(`({ bodies: [...document.querySelectorAll("#part-bodies label")].map((l) => l.textContent.trim()), note: document.getElementById("part-note").textContent,
+            params: document.querySelectorAll("#part-params input").length, shown: ["part-params", "part-config-row"].filter((id) => document.getElementById(id).getClientRects().length),
+            name: document.getElementById("part-name").value })`);
+        if (offered.bodies.join() !== "Plate,Ball" || !/2 bodies; in inches/.test(offered.note) || offered.params || offered.shown.length || offered.name !== "bracket") throw new Error(`the dialog: ${JSON.stringify(offered)}`);
+        if (out) {
+            mkdirSync(out, { recursive: true });
+            const shot = await send("Page.captureScreenshot", { format: "png" });
+            writeFileSync(join(out, `cad-dialog${webgl2 ? "-webgl2" : ""}.png`), Buffer.from(shot.data, "base64"));
+        }
+        await evaluate(`document.querySelector("#part-dialog button[value=ok]").click()`);
+        await until("the part", async () => (await evaluate("window.__forgeTest.items()")).some((c) => c.name === "bracket Ball"));
+        await settled();
+        near("the inch plate in the mm document", await volumeOf("bracket Plate"), 0.5 * inch);
+        const items = await evaluate("window.__forgeTest.items()");
+        const plate = items.find((c) => c.name === "bracket Plate").id;
+        const box = await evaluate("window.__forgeTest.nextId()");
+        const run = async (cmd) => {
+            const ok = await evaluate(`Promise.resolve(window.__forgeTest.run(${JSON.stringify(cmd)}))`);
+            await settled();
+            if (ok === false) throw new Error(`${cmd.op} was refused: ${await message()}`);
+        };
+        await run({ op: "primitive", id: box, kind: "box", plane: "top", dims: [10, 10, 60] });
+        await run({ op: "cut", id: box + 1, parts: [plate, box] });
+        const cutVolume = async () => (await evaluate("window.__forgeTest.figures()")).find((f) => f.id === box + 1)?.volume;
+        const cut = await cutVolume();
+        if (!(cut > 0 && cut < 0.5 * inch - 1)) throw new Error(`the cut plate's volume ${cut}`);
+
+        // Checked: the same bytes are up to date, others changed; updated and undone.
+        const provide = (path, bytes) => evaluate(`window.__forgeTest.links.provide({ ${JSON.stringify(path)}: Uint8Array.from(atob(${JSON.stringify(b64(bytes))}), (c) => c.charCodeAt(0)) })`);
+        await evaluate("window.__forgeTest.links.check()");
+        if ((await row("bracket"))?.chip !== "up to date" || (await row("bracket")).path !== "bracket.step") throw new Error(`the file unchanged reads ${JSON.stringify(await row("bracket"))}`);
+        await provide("bracket.step", v2);
+        await evaluate("window.__forgeTest.links.check()");
+        if ((await row("bracket"))?.chip !== "changed") throw new Error(`the file changed reads ${JSON.stringify(await row("bracket"))}`);
+        if (await evaluate(`window.__forgeTest.links.update(["bracket"])`) === false) throw new Error(`the update was refused: ${await message()}`);
+        await settled();
+        near("the ball after the update", await volumeOf("bracket Ball"), 4 / 3 * Math.PI * 0.25 ** 3 * inch);
+        const moved = await cutVolume();
+        if (!(moved > cut + 1) || (await row("bracket")).chip !== "up to date") throw new Error(`the update: cut ${cut} -> ${moved}, ${JSON.stringify(await row("bracket"))}`);
+        await evaluate("window.__forgeTest.undo()"); await settled();
+        near("the cut after an undo", await cutVolume(), cut);
+        if ((await row("bracket")).chip === "up to date") throw new Error("the undone copy reads up to date");
+        await evaluate("window.__forgeTest.redo()"); await settled();
+
+        // Edited: the ball unticked goes.
+        await evaluate(`[...document.querySelectorAll("#links-list li")].find((x) => x.textContent.includes("bracket")).querySelectorAll("button").forEach((b) => { if (/^edit/.test(b.textContent)) b.click(); })`);
+        await until("the edit dialog", () => isOpen("part-dialog"));
+        await evaluate(`(() => { for (const b of document.querySelectorAll("#part-bodies input")) if (b.value === "Ball") b.checked = false; document.querySelector("#part-dialog button[value=ok]").click(); })()`);
+        await until("the ball gone", async () => !(await evaluate("window.__forgeTest.items()")).some((c) => c.name === "bracket Ball"));
+        await settled();
+
+        // Nested: a part file that holds the CAD file as a part of its own, updated deep.
+        const made = convert(wasm, v1, { name: "bracket.step", sha256: (await import("node:crypto")).createHash("sha256").update(v1).digest("hex") });
+        const { Model } = await import("../forge-model.js"), { command } = await import("../forge-commands.js");
+        const inner = wasm.cadaclysm_blacksmith_document_new("mm");
+        command(wasm, new Model(wasm, inner), inner, { op: "part", name: "bracket", path: "bracket.step", text: made.text, cad: true, bodies: ["Plate"] });
+        wasm.cadaclysm_blacksmith_document_apply(inner, JSON.stringify({ op: "add", node: { id: "b1", kind: "part.body", body: "plate", solids: [bodyId("bracket", "Plate")] } }), undefined);
+        await run({ op: "part", name: "host", path: "sub/host.json", text: wasm.cadaclysm_blacksmith_document_save(inner), bodies: ["plate"] });
+        near("the nested plate", await volumeOf("host plate"), 0.5 * inch);
+        // A part's bodies are out in the worker until it answers for them, and the page knows
+        // (with them, the host's plate, given a head by the same command).
+        const out0 = await evaluate(`(async () => { await window.__forgeTest.run(${JSON.stringify({ op: "part", name: "again", path: "again.step", text: made.text, cad: true, bodies: ["Plate", "Ball"] })}); return window.__forgeTest.pendingJobs(); })()`);
+        if (!(out0 >= 2)) throw new Error(`${out0} bodies out right after a part of 2 went in`);
+        await settled();
+        const unbuilt = (await evaluate("window.__forgeTest.bodies()")).filter((b) => b.faces === null);
+        if (unbuilt.length) throw new Error(`settled with ${unbuilt.map((b) => b.name).join(", ")} not built`);
+        await run({ op: "part_remove", name: "again" });
+        await provide("sub/bracket.step", v2);
+        await evaluate("window.__forgeTest.links.check()");
+        if ((await row("host \u203a bracket"))?.chip !== "changed") throw new Error(`the nested CAD file changed reads ${JSON.stringify(await row("host \u203a bracket"))}`);
+        if (await evaluate(`window.__forgeTest.links.update(["host/bracket"])`) === false) throw new Error(`the nested update was refused: ${await message()}`);
+        await settled();
+        near("the nested plate updated", await volumeOf("host plate"), inch);
+        if ((await row("host \u203a bracket")).chip !== "up to date") throw new Error(`after the nested update: ${JSON.stringify(await row("host \u203a bracket"))}`);
+
+        const step = await evaluate(`window.__forgeTest.exportBase64("step")`);
+        if (!/MANIFOLD_SOLID_BREP/.test(Buffer.from(step?.base64 ?? "", "base64").toString("latin1"))) throw new Error("the STEP export holds no solid");
+        if (out) {
+            const shot = await send("Page.captureScreenshot", { format: "png" });
+            writeFileSync(join(out, `cad${webgl2 ? "-webgl2" : ""}.png`), Buffer.from(shot.data, "base64"));
+        }
+        if (errors.length) throw new Error(`the page logged errors:\n  ${errors.join("\n  ")}`);
+        console.log(`ok - cad: an inch STEP file picked, converted in the worker (${stages.length} steps shown), in at its true size (${(0.5 * inch).toFixed(1)} mm3) and cut (${cut.toFixed(1)}), `
+            + `checked, updated (${moved.toFixed(1)}), undone, redone, edited; a conversion cancelled; a mesh and a broken file refused; one nested in a part updated deep`);
+    } finally {
+        await close();
+    }
+}
+
 // ---- Annotate: PMI on a face, by the button, a click and the dialog ----------------------
 // A box alone on the Solid tab, Annotate pressed, its top clicked in Top: a datum, then a
 // flatness, each added with the dialog's button. The items stay on the box through a cut, one
@@ -3093,6 +3277,14 @@ async function main() {
             } catch (e) {
                 failed++;
                 console.error(`not ok - links: ${e.message}`);
+            }
+        }
+        if (!failed && !flag("--no-cad")) {
+            try {
+                await checkCad(cdp, `http://127.0.0.1:${port}`, { webgl2: flag("--webgl2"), out });
+            } catch (e) {
+                failed++;
+                console.error(`not ok - cad: ${e.message}`);
             }
         }
         if (!failed && !flag("--no-annotate")) {
