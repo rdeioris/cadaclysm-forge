@@ -38,7 +38,8 @@ longer in the file is an error on that body alone. Open surfaces are marked `(su
 unticked where the file has solids too. Mesh files (STL, OBJ, ...) and files with no body are
 refused. The insert is one step in the timeline, holding the bodies and nothing of the file's own
 history. A large file says what it will cost before it goes in: a converted copy takes its size
-twice in the saved document, and one over 150 MB is refused.
+twice in the saved document, and one over 150 MB is refused. On a kernel after 0.17.1 the limit is
+500 MB, and a large document is saved compressed (below).
 
 The forge is open source under the Apache License 2.0. It runs on the cadaclysm web
 package, the kernel and its 3D view compiled to WebAssembly. That package is the
@@ -287,6 +288,9 @@ commits. Undo and redo are the document's own (`cadaclysm_blacksmith_document_un
 `_redo`), and the branch calls (`_branch_new`, `_branch_switch`, ...) keep alternatives.
 The saved file is the document's own JSON (`cadaclysm_blacksmith_document_save`) with the
 whole log, so the SDK's `Document` can open what the forge saved and re-evaluate it.
+A document of more than about 20 MB is saved as `.json.gz` where the kernel can
+(`cadaclysm_blacksmith_document_save_gzip`, after 0.17.1; `forge-file.js`): each large value is
+written once, and 0.17.1 does not open it. **load** takes either, by what the file holds.
 
 ### Linked parts
 
@@ -321,8 +325,11 @@ the worker as its op.
   is read off the file's header (`declaredUnit`); `test/forge-cad.mjs` holds that against the
   kernel's own conversion to metres.
 - Before a large op or load the page and the worker ask the kernel for the memory in one piece
-  (`forge-memory.js`): its allocator grows 64 KB at a time, and a browser's cost of a growth
-  rises with the memory there is.
+  (`forge-memory.js`): 0.17.1's allocator grows 64 KB at a time, and a browser's cost of a growth
+  rises with the memory there is. A later kernel does this itself.
+- The part's `component.derive` node keeps the same description of the CAD file (`meta.forge.cad`),
+  so the list never reads the whole document for it. The timeline of a large document is read
+  without the bodies too (`forge-history.js`).
 - Files are read in the browser: Chromium keeps a `showDirectoryPicker` handle for the
   session and reads it fresh on every check; other browsers take the folder through
   `<input webkitdirectory>`.

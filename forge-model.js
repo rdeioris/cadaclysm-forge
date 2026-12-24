@@ -94,7 +94,8 @@
 //                                forge meta `meta` (this one's when not given), read off
 //                                nothing: what a command's draft leaves, listed without
 //                                applying it (forge-commands.js's `itemsAfter`)
-//   openDocument(kernel, text)   a document handle off a file's text: a cadaclysm-blacksmith
+//   openDocument(kernel, text)   a document handle off a file's text (or a compressed file's
+//                                bytes, forge-file.js): a cadaclysm-blacksmith
 //                                document, else refused as not one (naming the format it
 //                                gives); one the kernel cannot load (a 0.14 forge file's
 //                                `forge.*` nodes) refused in the kernel's words. A file of
@@ -116,6 +117,7 @@
 //   isBodyKind / isMadeKind / isQuickKind(kind), label(kind), CURVE_KINDS, COUNTERS, UNITS
 
 import { degreesToRadians } from "./forge-exprs.js";
+import { hasGzip } from "./forge-file.js";
 import { reserveForLoad } from "./forge-memory.js";
 
 /// The units of every forge document.
@@ -446,6 +448,11 @@ export class Model {
 /// A document handle off a file's text (see the header). The caller frees it.
 export function openDocument(kernel, text) {
     const NOT = "not a cadaclysm-blacksmith document";
+    if (typeof text !== "string") {
+        // Compressed (forge-file.js): the kernel's own writing, angles in radians.
+        if (!hasGzip(kernel)) throw new Error("the document is compressed, and this kernel is too old to open it");
+        try { return kernel.cadaclysm_blacksmith_document_load(text); } catch (e) { throw new Error(String(e?.message ?? e).replace(/^document_load: /, "")); }
+    }
     let lit;
     try {
         lit = JSON.parse(text);

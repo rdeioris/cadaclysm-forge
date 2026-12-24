@@ -164,9 +164,12 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
     // Those of the document's copies now: the whole document is read only for a copy not seen yet.
     function knowCopies() {
         const rows = linkRows(wasm, doc()).filter((r) => cadFormat(sourceOf(r)) && !copies.has(r.hash));
-        if (!rows.length) return;
+        // A top part's node says it (parts inserted before that did not: read in the copy).
+        for (const r of rows) { const cad = isNested(r) ? null : partOf(model(), r.name)?.cad; if (cad) copies.set(r.hash, cad); }
+        const left = rows.filter((r) => !copies.has(r.hash));
+        if (!left.length) return;
         const found = cadCopies(wasm, doc());
-        for (const r of rows) copies.set(r.hash, found.get(rowKey(r)) ?? null);
+        for (const r of left) copies.set(r.hash, found.get(rowKey(r)) ?? null);
     }
 
     // A CAD file's conversion, `{ text, info }`, or null when cancelled; refused (Error) for a
@@ -418,7 +421,7 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
             return false;
         }
         const before = Object.fromEntries(Object.keys(tops).map((n) => [n, copies.get(all.find((p) => p.key === n)?.hash)]));
-        const ok = await run({ op: "part_update", parts: taken, bodies: Object.fromEntries(Object.entries(tops).map(([n, m]) => [n, m.info.bodies.map((b) => b.key)])) });
+        const ok = await run({ op: "part_update", parts: taken, bodies: Object.fromEntries(Object.entries(tops).map(([n, m]) => [n, m.info.bodies.map((b) => b.key)])), infos: Object.fromEntries(Object.entries(tops).map(([n, m]) => [n, m.info])) });
         if (ok !== false) {
             for (const r of linkRows(wasm, doc())) if (!isNested(r) && Object.hasOwn(tops, r.name)) copies.set(r.hash, tops[r.name].info);
             restatus(read_);
@@ -559,7 +562,7 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
                 info = offerOf(made.info);
                 const open = made.info.bodies.filter((b) => b.sheet).length;
                 note = [`${plural(made.info.bodies.length, "body", "bodies")}${surfacesOf(open, made.info.bodies.length)}`,
-                    made.info.declared ? `in ${made.info.units}` : "the file names no unit: read as millimetres", sizeWords(text.length)].filter(Boolean).join("; ");
+                    made.info.declared ? `in ${made.info.units}` : "the file names no unit: read as millimetres", sizeWords(text.length, wasm)].filter(Boolean).join("; ");
             } else info = partInfo(wasm, text, picked.path);
         } catch (e) { say(`insert part: ${picked.name}: ${e.message}`, true); return; }
         const chosen = await ask({ title: `Insert ${picked.name}`, ok: "insert", info, name: freeName(nameOf(picked.name)), path: picked.path, auto: false, note, cad });
@@ -573,7 +576,7 @@ export function createLinksPanel({ wasm, doc, model, run, say }) {
             say(`inserting ${chosen.name}\u2026`);
             await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
         }
-        const ok = await run({ op: "part", name: chosen.name, path: chosen.path, auto: chosen.auto, text, ...(cad ? { cad: true } : {}), file: picked.name, bodies: chosen.bodies, configuration: chosen.configuration, params: chosen.params });
+        const ok = await run({ op: "part", name: chosen.name, path: chosen.path, auto: chosen.auto, text, ...(cad ? { cad: true, info: made.info } : {}), file: picked.name, bodies: chosen.bodies, configuration: chosen.configuration, params: chosen.params });
         if (ok !== false) {
             const r = linkRows(wasm, doc()).find((x) => x.name === chosen.name);
             if (r && made) copies.set(r.hash, made.info);

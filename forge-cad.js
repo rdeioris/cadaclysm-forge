@@ -40,8 +40,9 @@
 //                                 `report(stage, i, n)` stages "open", "bodies", "write"
 //   matchKeys(bodies, was)        sets each body's `key`; returns the retired keys
 //   cadOf(document)               the CadInfo of a component's state (its `document`), or null
-//   sizeWords(chars)              what a converted part of that size costs, or null under `LARGE`
-//   LARGE, MOST_TEXT              characters: warned about from, refused from
+//   sizeWords(chars, kernel)      what a converted part of that size costs, or null under `LARGE`
+//   LARGE, mostText(kernel)       characters: warned about from, refused from (more on a kernel
+//                                 that saves compressed)
 //   bodiesOnly(text)              a conversion's units and nodes as a component takes them, in a
 //                                 `Raw`: the file it is written as (`format`, `commits`, ...) is
 //                                 what a nested part's update needs, and nothing an insert does;
@@ -54,6 +55,8 @@
 //   opOutline(op)                 `op` as JSON with null for each: what a replay of the op's
 //                                 adds and removes reads (forge-model.js); undefined for an op
 //                                 with none
+
+import { hasGzip } from "./forge-file.js";
 
 const K = "cadaclysm_blacksmith_";
 const VERSION = 1;
@@ -71,15 +74,20 @@ export const ACCEPT = Object.keys(CAD).map((e) => `.${e}`);
 /// its undo holds the page for a minute and its saved document did not open in ten.
 export const LARGE = 10e6;
 export const MOST_TEXT = 150e6;
+/// On a kernel that saves a document compressed, each body once: what one string holds (537e6
+/// characters), with room for the insert's own nodes.
+export const MOST_TEXT_GZIP = 500e6;
+export const mostText = (kernel) => (hasGzip(kernel) ? MOST_TEXT_GZIP : MOST_TEXT);
 
 /// What a converted part of `chars` characters costs, in words; null when it is not large.
-/// Measured in Chrome: 0.12 s of a still page a megabyte, twice the text in the saved file
-/// (the part and the undo step that brought it), 16 bytes of memory a character, in the page
-/// and in its worker.
-export function sizeWords(chars) {
+/// Measured in Chrome, in the page and in its worker. On 0.17.1: 0.12 s of a still page a
+/// megabyte, twice the text in the saved file (the part and the undo step that brought it), 16
+/// bytes of memory a character. On a kernel that saves compressed (448 MB of text: 30 s, an 89 MB
+/// file, 1.2 GB): 0.07 s, a fifth of the text, 2.7 bytes.
+export function sizeWords(chars, kernel) {
     if (chars < LARGE) return null;
-    const mb = chars / 1e6;
-    return `a large part: the saved document grows by about ${Math.round(2 * mb)} MB, the page stands still for about ${Math.max(1, Math.round(0.12 * mb))} s while it goes in (and again when the document is opened), and it takes about ${(2 * 16 * mb / 1000).toFixed(1)} GB of memory`;
+    const mb = chars / 1e6, [file, still, bytes] = hasGzip(kernel) ? [0.2, 0.07, 2.7] : [2, 0.12, 16];
+    return `a large part: the saved document grows by about ${Math.round(file * mb)} MB, the page stands still for about ${Math.max(1, Math.round(still * mb))} s while it goes in (and again when the document is opened), and it takes about ${(2 * bytes * mb / 1000).toFixed(1)} GB of memory`;
 }
 
 // ---- the bodies in an op
@@ -351,6 +359,7 @@ export function convert(kernel, bytes, { name, sha256: sha, was = null, report =
     if (mesh) throw new Error(`a .${mesh} file is a mesh: it has no exact bodies to bring in as a part`);
     if (!format) throw new Error("not a CAD file the forge reads (STEP, IGES, SAT, .3dm, Parasolid, .brep)");
     if (typeof kernel[`${K}open_file`] !== "function") throw new Error("this kernel package reads no CAD files");
+    const most = mostText(kernel);
     report("open", 0, 1);
     const metres = declaredUnit(bytes, name);
     const unit = unitOf(metres ?? 0.001);
@@ -378,7 +387,7 @@ export function convert(kernel, bytes, { name, sha256: sha, was = null, report =
         try { json = kernel[`${K}document_solid_body`](s); } catch (e) { throw new Error(`body ${i + 1}${label ? ` (${label})` : ""}: ${String(e?.message ?? e).replace(/^document_solid_body: /, "")}`); }
         kernel[`${K}solid_free`](s);
         size += json.length;
-        if (size > MOST_TEXT) throw new Error(`the file is too large to keep in a document: its bodies come to more than ${Math.round(MOST_TEXT / 1e6)} MB${i + 1 < solids.length ? ` (${i + 1} of ${solids.length} read)` : ""}`);
+        if (size > most) throw new Error(`the file is too large to keep in a document: its bodies come to more than ${Math.round(most / 1e6)} MB${i + 1 < solids.length ? ` (${i + 1} of ${solids.length} read)` : ""}`);
         texts.push(json);
         bodies.push(describe(json, label, unit.scale !== 1 ? 1 : mm));
     }

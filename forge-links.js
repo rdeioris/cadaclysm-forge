@@ -167,7 +167,7 @@ export function partInfo(kernel, text, path) {
 /// state built again in a scratch document, its parameters, its own parts (with their links)
 /// and its nodes added in order. `key` `a/b` is part `b` inside part `a`.
 export function componentInfo(kernel, doc, key) {
-    const saved = JSON.parse(call(kernel, "document_save", doc));
+    const saved = JSON.parse(call(kernel, "document_save_state", doc));
     let st = saved;
     for (const n of String(key).split("/")) st = st?.components?.[n]?.document;
     if (!st || typeof st !== "object") throw new Error(`no part \`${key}\``);
@@ -240,14 +240,14 @@ export function cadCopies(kernel, doc) {
             walk(c?.document?.components, key);
         }
     };
-    walk(JSON.parse(call(kernel, "document_save", doc)).components, "");
+    walk(JSON.parse(call(kernel, "document_save_state", doc)).components, "");
     return out;
 }
 
 /// The deep update on a scratch copy of `doc` (see the header). A job's sources not handed in
 /// read as missing, and those parts are left as they are.
 export function deepUpdate(kernel, doc, jobs, autoOnly = false) {
-    const text = call(kernel, "document_save", doc);
+    const text = call(kernel, "document_save_state", doc);
     const was = JSON.parse(text).components ?? {};
     reserveForLoad(kernel, text.length);
     const scratch = call(kernel, "document_load", text);
@@ -259,7 +259,7 @@ export function deepUpdate(kernel, doc, jobs, autoOnly = false) {
             const got = JSON.parse(call(kernel, "document_update_links_deep_from", scratch, JSON.stringify(sources), null, autoOnly, true, "update links"));
             rows.push(...(got.links ?? []));
         }
-        const after = call(kernel, "document_save", scratch);
+        const after = call(kernel, "document_save_state", scratch);
         const now = JSON.parse(after).components ?? {};
         const moved = Object.keys(now).filter((n) => was[n] && was[n].hash !== now[n].hash);
         const texts = moved.length ? copyTexts(after) : new Map();
@@ -319,7 +319,7 @@ function copyTexts(text) {
 
 /// The document's component names, in name order.
 export function components(kernel, doc) {
-    const saved = JSON.parse(call(kernel, "document_save", doc));
+    const saved = JSON.parse(call(kernel, "document_save_state", doc));
     return Object.keys(saved.components ?? {}).sort();
 }
 
@@ -333,6 +333,7 @@ export function partOf(model, name) {
         configuration: typeof derive.configuration === "string" ? derive.configuration : null,
         params: derive.params && typeof derive.params === "object" ? { ...derive.params } : {},
         file: derive.meta?.forge?.file ?? null,
+        cad: Array.isArray(derive.meta?.forge?.cad?.bodies) ? derive.meta.forge.cad : null,
     };
 }
 
@@ -391,7 +392,7 @@ export function partOps(d, cmd, drop) {
             const labels = labelsOf(cmd.bodies);
             const link = typeof cmd.path === "string" && cmd.path ? { path: cmd.path, ...(cmd.auto ? { auto_update: true } : {}) } : undefined;
             d.raw({ op: "component", name: c, document: (cmd.cad && bodiesOnly(cmd.text)) || cmd.text, ...(link ? { link } : {}) });
-            d.add({ id: deriveId(c), kind: "component.derive", component: c, bodies: keys, ...deriveFields(cmd), meta: { forge: { kind: "part", file: cmd.file ?? cmd.path ?? null } } });
+            d.add({ id: deriveId(c), kind: "component.derive", component: c, bodies: keys, ...deriveFields(cmd), meta: { forge: { kind: "part", file: cmd.file ?? cmd.path ?? null, ...(cmd.info ? { cad: cmd.info } : {}) } } });
             for (const k of keys) d.add(bodyNode(c, k, labels.get(k)));
             return true;
         }
@@ -425,7 +426,14 @@ export function partOps(d, cmd, drop) {
                 d.raw({ op: "component", name: c, document: (typeof v === "string" && cmd.bodies?.[c] && bodiesOnly(v)) || v });
                 const offered = cmd.bodies?.[c];
                 const derive = d.node(deriveId(c));
-                if (!Array.isArray(offered) || !derive) continue;
+                if (!derive) continue;
+                // What the node says of the copy goes with the copy.
+                const forge = derive.meta?.forge, info = cmd.infos?.[c];
+                if (forge && (info || forge.cad)) {
+                    const { cad, ...rest } = forge;
+                    d.set(deriveId(c), { meta: { ...derive.meta, forge: info ? { ...rest, cad: info } : rest } });
+                }
+                if (!Array.isArray(offered)) continue;
                 // The part's bodies as its nodes are, in the order they were read by; a body back in
                 // the file is read again.
                 const prefix = bodyId(c, "");

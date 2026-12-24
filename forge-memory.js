@@ -12,6 +12,8 @@
 //   reserveForOp(kernel, chars)   before `document_apply` of an op of `chars` characters
 //   reserveForLoad(kernel, chars) before `document_load` of a file of `chars` characters
 
+import { hasGzip } from "./forge-file.js";
+
 const MB = 1048576;
 /// The most asked for at once: the kernel takes no single piece of 2 GB or more.
 export const MOST = 1800 * MB;
@@ -27,5 +29,6 @@ export function reserve(kernel, bytes) {
     return true;
 }
 
-export const reserveForOp = (kernel, chars) => (chars < MB ? false : reserve(kernel, chars * OP));
-export const reserveForLoad = (kernel, chars) => (chars < MB ? false : reserve(kernel, chars * LOAD));
+// A kernel after 0.17.1 grows its memory by the piece itself.
+export const reserveForOp = (kernel, chars) => (chars < MB || hasGzip(kernel) ? false : reserve(kernel, chars * OP));
+export const reserveForLoad = (kernel, chars) => (chars < MB || hasGzip(kernel) ? false : reserve(kernel, chars * LOAD));

@@ -3498,6 +3498,10 @@ function rewriteCopies(d) {
     for (;;) {
         const sources = [...d.written].filter((n) => !d.copied.has(n));
         if (!sources.length) return;
+        // With no copier in the document, no reader is one: each question is a walk over every node,
+        // and a large part's first command writes (adopts) thousands of items.
+        const copier = (it) => COPIERS.includes(it?.kind);
+        if (!d.model.items().some(copier) && !sources.some((n) => copier(d.item(n)))) { for (const n of sources) d.copied.add(n); continue; }
         const targets = new Set();
         let faces = false;
         for (const n of sources) {

@@ -47,6 +47,8 @@ import { boxCentre, composeMove, turnOf, eulerOf, rotate } from "./forge-move.js
 import { typedBytes, createWantedSender } from "./forge-wanted.js";
 import { faceColoursOver } from "./forge-items.js";
 import { opOutline } from "./forge-cad.js";
+import { readHistory } from "./forge-history.js";
+import { fileOf, highestId, isGzip, nameFor, readFile, charsOf, willGzip } from "./forge-file.js";
 import { attachViewer } from "./pkg/viewer-client.js";
 import { VIEW_ID, dropRedo, itemOfNode, createQuarantine, hasPmi } from "./forge-scene.js";
 import { createLinksPanel } from "./forge-links-panel.js";
@@ -328,7 +330,7 @@ let doc = null;                // the page's replica, a wasm DOCUMENTS handle on
 let model = null;              // its nodes mirrored (forge-model.js), kept by every change's changed set
 let historyAt = null;          // the document revision the history (`syncHistory`) was read at
 let baseItems = new Map();     // id -> the item as the document holds it (no preview), at the last sync
-let history = [];              // the commits on the line the head is on, the root left out (`commitInfo`)
+let history = [];              // the commits on the line the head is on, the root left out (forge-history.js)
 let head = 0;                  // how many of them the document stands after
 let headCommit = null;         // the commit the document stands at
 let resets = 0;                // how many times an undo, a redo, a rollback or a load remade the items
@@ -907,6 +909,7 @@ function commit(cmd, { here = false } = {}) {
         return false;
     }
     if (!out.op.ops.length) { afterChange(); return true; }   // nothing written: no commit
+    docChars += out.text.length;
     toWorker({ kind: "op", op: out.text, outline: opOutline(out.op) });
     committed(cmd);
     return true;
@@ -1171,26 +1174,7 @@ function syncHistory() {
     const rev = wasm.cadaclysm_blacksmith_document_revision(doc);
     if (rev === historyAt) return;
     historyAt = rev;
-    const info = JSON.parse(wasm.cadaclysm_blacksmith_document_branch_list(doc));
-    const line = JSON.parse(wasm.cadaclysm_blacksmith_document_log(doc, info.branch ?? undefined)).reverse();
-    const commits = line.filter((row) => row.parents.length);
-    history = commits.map(commitInfo);
-    head = commits.findIndex((row) => row.id === info.head) + 1;
-    headCommit = info.head;
-}
-// A commit as the timeline reads it: the forge command it was (its message, `forge: <op>`),
-// the items it made, the items whose nodes it changed, and the items it took out.
-function commitInfo(row) {
-    const op = /^forge: (\S+)/.exec(row.message ?? "")?.[1] ?? "";
-    const top = (id) => { const m = /^i(\d+)$/.exec(id ?? ""); return m ? Number(m[1]) : null; };
-    const ops = row.ops?.length === 1 && row.ops[0].op === "batch" ? row.ops[0].ops : row.ops ?? [];
-    const added = [], touched = new Set(), removed = [];
-    for (const o of ops) {
-        if (o.op === "add") { const id = top(o.node?.id); if (id !== null) added.push(id); else if (itemOfNode(o.node?.id) !== null) touched.add(itemOfNode(o.node.id)); }
-        else if (o.op === "remove") { const id = top(o.id); if (id !== null) removed.push(id); else if (itemOfNode(o.id) !== null) touched.add(itemOfNode(o.id)); }
-        else if (itemOfNode(o.id) !== null) touched.add(itemOfNode(o.id));
-    }
-    return { id: row.id, op, added, touched: [...touched].filter((id) => !added.includes(id)), removed };
+    ({ history, head, headCommit } = readHistory(wasm, doc, willGzip(wasm, docChars)));
 }
 // After the document changed: the history, the items and the keys read again, and
 // everything that shows them told. `reset` (an undo, a redo, a rollback, a switch, a load):
@@ -1461,7 +1445,7 @@ const onTurned = (face) => {
 const isSheet = (c) => c?.kind === "surface" || c?.kind === "extrusion" || (c?.kind === "revolution" && c.sheet !== false) || c?.kind === "trim" || c?.kind === "face" || (c?.kind === "sweep" && c.sheet) || (c?.kind === "loft" && c.sheet) || (isHeld(c) && c.sheet) || ((c?.kind === "instance" || c?.kind === "mirror") && sheetSource(c));
 const isSketch = (c) => c?.kind === "sketch";
 // A reference image on a plane: drawn under the sketch to trace over, no geometry, and
-// not saved with the document (`documentJson` leaves it out).
+// not saved with the document (`documentFile` leaves it out).
 const isImage = (c) => c?.kind === "image";
 const isCurve = (c) => c !== null && c !== undefined && !isBody(c) && !isSketch(c) && !isImage(c) && !isHeldProfile(c) && !isPattern(c) && !isSketchPattern(c);
 // Whether an item shows in the views: not hidden itself, and not on a hidden sketch (a
@@ -3368,6 +3352,14 @@ function selectRange(id) {
 // The rows are rebuilt from the list whole -- a handful of curves, never more than a
 // panel's worth, and a diff would be more code than it saves. A row being renamed keeps
 // its input: `renderList` is not called while one is open.
+// Bodies answered one by one on a long list are drawn together, at most once a second: every
+// draw makes all its rows again.
+const LONG_LIST = 300;
+let listTimer = null;
+function renderListSoon() {
+    if (curves.length < LONG_LIST) { renderList(); return; }
+    listTimer ??= setTimeout(() => { listTimer = null; renderList(); }, 1000);
+}
 let renaming = null;   // the id of the curve whose row holds a text input, or null
 const folded = new Set();   // the browser's folded groups, by key
 const chainSeen = new Set();   // bodies whose chain has been folded once, so a reopened one stays open
@@ -3437,7 +3429,9 @@ function renderList() {
     // body opens the chains above it.
     // A face taken off a solid leaves the solid as it is: it consumes nothing, and a
     // chain built on it starts at the face, not at the solid the face came from.
-    const consumerOf = (id) => bodies.find((b) => b.kind !== "face" && (b.parts?.includes(id) || b.from === id || b.to?.from === id || b.via?.some((v) => v.from === id))) ?? null;
+    const consumers = new Map();   // the first body that reads each
+    for (const b of bodies) if (b.kind !== "face") for (const id of [...(b.parts ?? []), b.from, b.to?.from, ...(b.via ?? []).map((v) => v.from)]) if (id !== undefined && !consumers.has(id)) consumers.set(id, b);
+    const consumerOf = (id) => consumers.get(id) ?? null;
     const inputsOf = (b) => b.kind === "face" ? [] : [...(b.parts ?? []), ...(b.from !== undefined ? [b.from] : []), ...(b.to?.from !== undefined ? [b.to.from] : []), ...(b.via ?? []).filter((v) => v.from !== undefined).map((v) => v.from)].map(byId).filter((c) => c && isBody(c));
     for (const c of curves) if (isSelected(c) && isCopy(c)) folded.delete(`sketch-pattern:${c.pattern}`);
     for (const c of curves) if (isSelected(c)) {
@@ -3463,10 +3457,10 @@ function renderList() {
     const groups = curves.filter(isPattern);
     const instancesOf = (g) => bodies.filter((b) => b.kind === "instance" && b.pattern === g.id);
     const grouped = (b) => b.kind === "instance" && groups.some((g) => g.id === b.pattern);
-    const tips = bodies.filter((b) => !consumerOf(b.id) && !grouped(b));
+    const tips = bodies.filter((b) => !consumerOf(b.id) && !grouped(b)), isTip = new Set(tips);
     for (const c of curves) if (isSelected(c) && c.kind === "instance") { folded.delete("bodies"); folded.delete(`pattern:${c.pattern}`); }
     rows.push(folder("bodies", "Bodies", 0, [...tips, ...groups], [...tips, ...groups, ...groups.flatMap(instancesOf)]));
-    if (!folded.has("bodies")) for (const b of curves.filter((c) => tips.includes(c) || isPattern(c))) {
+    if (!folded.has("bodies")) for (const b of curves.filter((c) => isTip.has(c) || isPattern(c))) {
         if (isPattern(b)) {
             const insts = instancesOf(b), S = b.sources?.length ?? 0, key = `pattern:${b.id}`;
             const P = b.type === "mirror" ? 2 : b.type === "rectangular" ? (b.count1 ?? 1) * (b.count2 ?? 1) : b.count;
@@ -10928,9 +10922,12 @@ let progress = null;         // the latest word from the worker on the body it i
 // The quarantine (`createQuarantine`) leaves out the nodes the kernel trapped on.
 const quarantine = createQuarantine();
 let reopens = 0;   // `opFailed` evaluations answered by a reopen, with no change in between
-function openWorkerReplica() {
+// About how many characters of text the document holds, its history with it: the file it was
+// opened from and every commit since.
+let docChars = 0;
+function openWorkerReplica(file) {
     if (!worker || doc === null) return;
-    worker.postMessage({ kind: "open", text: wasm.cadaclysm_blacksmith_document_save(doc), skip: quarantine.nodes() });
+    worker.postMessage({ kind: "open", text: file ?? fileOf(wasm, doc, docChars), skip: quarantine.nodes() });
     if (previewOp !== null) worker.postMessage({ kind: "preview", op: previewOp });
 }
 // A body's build failed for a reason of the page's: the error shown, the body answered for.
@@ -11110,7 +11107,7 @@ function onWorkerMessage({ data }) {
         statusCurve = c.id;
         say(`${c.name}: ${c.error}`, true);
     }
-    if (before !== `${c.error === null}|${closureText(c.closure)}`) renderList();
+    if (before !== `${c.error === null}|${closureText(c.closure)}`) renderListSoon();
     // A sketch on one of its faces moves with it, and what is on that sketch follows.
     schedule();
     // What waits for this answer wakes after the cascade it causes is marked (the sketch that
@@ -11545,20 +11542,17 @@ function syncModifyButtons() {
 // session's and never in it. Loading replaces the document whole: every view looks at
 // its origin plane, nothing is selected, and the worker opens the same text, so both replicas
 // start from the same bytes.
-function documentJson() {
+// A large document is saved compressed where the kernel can (forge-file.js).
+function documentFile(compressed = willGzip(wasm, docChars)) {
     flushPending();
-    return wasm.cadaclysm_blacksmith_document_save(doc);
+    return fileOf(wasm, doc, compressed ? docChars : 0);
 }
 // The first item id no commit of the file `text` has used: an id is never used again (ids
 // are unique, stable, never reused), not even one an undone line or another branch holds, so
 // an undo, a redo or a switch never lowers `nextId`. Read off the file as it was opened: every
 // node id `i<n>` (and its helpers `i<n>_<role>`) any commit names; and past the document's own
 // next id (its `forge` meta).
-function idsAfter(text, m) {
-    let top = 0;
-    for (const x of text.matchAll(/"i(\d+)(?:_[^"]*)?"/g)) top = Math.max(top, +x[1]);
-    return Math.max(top + 1, m.forgeMeta().nextId);
-}
+const idsAfter = (top, m) => Math.max(top + 1, m.forgeMeta().nextId);
 // A file opened (`openDocument`: a blacksmith document, or refused in the kernel's words -- a
 // forge file of 0.14, whose `forge.*` nodes no kernel has now, among them), in place of the
 // document the page holds.
@@ -11568,6 +11562,8 @@ function loadDocument(text, { upgrade = true } = {}) {
     // `upgrade: false` opens it as it is.
     return act(async () => {
         const opened = openText(wasm, text);   // throws for what is no document
+        let top;
+        try { top = await highestId(text); } catch (error) { wasm.cadaclysm_blacksmith_document_free(opened); throw error; }
         let mirror;
         try { mirror = new Model(wasm, opened); } catch (error) { wasm.cadaclysm_blacksmith_document_free(opened); throw error; }
         pendingRun = null;
@@ -11584,12 +11580,13 @@ function loadDocument(text, { upgrade = true } = {}) {
         selection = []; selected = null;
         chainSeen.clear();
         curves = [];
-        nextId = idsAfter(text, model);   // another document: past every id it ever gave (the sync bumps past what stands)
+        docChars = charsOf(text);
+        nextId = idsAfter(top, model);   // another document: past every id it ever gave (the sync bumps past what stands)
         bodyResults.clear();
         progress = null;
         quarantine.clear();   // another document: nothing of it has crashed yet
         undoOrder.reset();
-        openWorkerReplica();
+        openWorkerReplica(isGzip(text) ? text : undefined);
         afterChange({ reset: true });
         // a count another client changed (Correction 5): the copies it now makes take new ids,
         // `nextId` on: `run`'s `reserve` bumps `nextId` past `copies`, so nothing else takes
@@ -11611,7 +11608,7 @@ function loadDocument(text, { upgrade = true } = {}) {
 // no dialog can open at all -- the page in a sandboxed cross-origin frame, as an artifact
 // is, which forbids the pickers and swallows downloads -- the document goes through a
 // text box: copied out on a save, pasted in on a load.
-const PICKER = { types: [{ description: "forge document", accept: { "application/json": [".json"] } }] };
+const PICKER = { types: [{ description: "forge document", accept: { "application/json": [".json"], "application/gzip": [".gz"] } }] };
 let fileHandle = null;
 // The name the document was last opened or saved as: what the next save offers.
 let fileName = "forge.json";
@@ -11703,24 +11700,35 @@ glbEl.addEventListener("click", () => exportAs("glb", "model/gltf-binary", ".glt
 objEl.addEventListener("click", () => exportAs("obj", "model/obj", "OBJ"));
 stepEl.addEventListener("click", () => exportAs("step", "model/step", "STEP"));
 async function saveDocument() {
-    const text = await userAct(() => documentJson());   // in the order's turn: a pending run's commit is a command
-    if (framed) { textFile("save", text); return; }
+    // In the order's turn: a pending run's commit is a command.
+    const compressed = !framed && willGzip(wasm, docChars);   // what is copied out is text
+    const made = async () => {
+        if (compressed) { say("saving\u2026"); await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0))); }
+        return userAct(() => documentFile(compressed));
+    };
     try {
+        if (framed) {
+            textFile("save", await made());
+            return;
+        }
+        const offered = nameFor(compressed, fileName);
+        // The name first, the file after: a browser opens its dialog only soon after the click.
         if (window.showSaveFilePicker) {
             // Asked every time: the last name offered, in the last file's folder.
-            const handle = await window.showSaveFilePicker({ suggestedName: fileName, ...(fileHandle ? { startIn: fileHandle } : {}), ...PICKER });
+            const handle = await window.showSaveFilePicker({ suggestedName: offered, ...(fileHandle ? { startIn: fileHandle } : {}), ...PICKER });
+            const file = await made();
             const stream = await handle.createWritable();
-            await stream.write(text);
+            await stream.write(file);
             await stream.close();
             fileHandle = handle;
             fileName = handle.name;
             say(`${handle.name}: ${curves.length} item${curves.length === 1 ? "" : "s"} saved`);
             return;
         }
-        const asked = window.prompt("Save the document as", fileName);
+        const asked = window.prompt("Save the document as", offered);
         if (asked === null || !asked.trim()) return;   // cancelled
         const name = savedName(asked);
-        const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+        const url = URL.createObjectURL(new Blob([await made()], { type: compressed ? "application/gzip" : "application/json" }));
         const a = document.createElement("a");
         a.href = url; a.download = name; a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);   // Firefox starts the download after `click` returns
@@ -11745,7 +11753,7 @@ async function openDocument() {
             });
             if (!file) return;
         }
-        await loadDocument(await file.text());
+        await loadDocument(await readFile(file));
         fileName = file.name;
         say(`${file.name}: ${curves.length} item${curves.length === 1 ? "" : "s"}`);
     } catch (error) {
@@ -11956,8 +11964,8 @@ function installTestHook() {
         branches: () => JSON.parse(wasm.cadaclysm_blacksmith_document_branch_list(doc)),
         // The document switched to a branch or a commit id, on both replicas (`switchBranch`).
         switchBranch: (to) => switchBranch(to),
-        // The save, as Ctrl+S takes it (`documentJson`, in the order's turn).
-        save: () => userAct(() => documentJson()),
+        // The save, as Ctrl+S takes it (`documentFile`, in the order's turn).
+        save: () => userAct(() => documentFile()),
         // Whether a drag's frame or a pending run is previewed on both replicas now.
         previewing: () => previewOp !== null,
         // The pending run's command (a typed field's, a merged set's), not committed by asking.
@@ -11971,6 +11979,7 @@ function installTestHook() {
         // The worker replica's save text, once everything sent to it is applied.
         workerSave: () => testOp("save"),
         // The page replica's save text as it stands: no pending run committed for it.
+        docChars: () => docChars,
         pageSave: () => wasm.cadaclysm_blacksmith_document_save(doc),
         // The selected body's gizmo in the first pane showing it, in the page's CSS pixels:
         // its centre, its arrows' tips (a drag of one moves the body along the axis), its arcs'
@@ -12017,5 +12026,5 @@ function installTestHook() {
 const openParam = new URLSearchParams(location.search).get("open");
 if (openParam) {
     // Once the first View is up, as the page opened it before the View moved to its worker.
-    Promise.all([fetch(openParam).then((r) => r.text()), firstView]).then(([text]) => loadDocument(text)).catch((e) => { console.error("open:", e); say(`load: ${e?.message ?? e}`, true); });
+    Promise.all([fetch(openParam).then((r) => r.blob()).then(readFile), firstView]).then(([text]) => loadDocument(text)).catch((e) => { console.error("open:", e); say(`load: ${e?.message ?? e}`, true); });
 }
