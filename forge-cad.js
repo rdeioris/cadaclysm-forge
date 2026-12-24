@@ -42,6 +42,18 @@
 //   cadOf(document)               the CadInfo of a component's state (its `document`), or null
 //   sizeWords(chars)              what a converted part of that size costs, or null under `LARGE`
 //   LARGE, MOST_TEXT              characters: warned about from, refused from
+//   bodiesOnly(text)              a conversion's units and nodes as a component takes them, in a
+//                                 `Raw`: the file it is written as (`format`, `commits`, ...) is
+//                                 what a nested part's update needs, and nothing an insert does;
+//                                 as a file it costs the kernel three more copies. null for a
+//                                 text that is no conversion
+//   Raw                           JSON text carried in an op as it is: never parsed here (a
+//                                 -0.0 would come back 0). `JSON.stringify` writes it as a
+//                                 string, which the kernel reads too; `opText` as the JSON it is
+//   opText(op)                    `op` as JSON with its `Raw`s in place
+//   opOutline(op)                 `op` as JSON with null for each: what a replay of the op's
+//                                 adds and removes reads (forge-model.js); undefined for an op
+//                                 with none
 
 const K = "cadaclysm_blacksmith_";
 const VERSION = 1;
@@ -54,9 +66,11 @@ export const cadFormat = (name) => { const e = extOf(name); return e !== undefin
 export const meshFormat = (name) => { const e = extOf(name); return e !== undefined && MESH.has(e) ? e : undefined; };
 export const ACCEPT = Object.keys(CAD).map((e) => `.${e}`);
 
-/// A converted part of this many characters is warned about; of `MOST_TEXT`, refused.
+/// A converted part of this many characters is warned about; of `MOST_TEXT`, refused:
+/// one of 147 MB goes in, is undone, saved (295 MB) and opened again; one of 249 MB goes in, but
+/// its undo holds the page for a minute and its saved document did not open in ten.
 export const LARGE = 10e6;
-export const MOST_TEXT = 100e6;
+export const MOST_TEXT = 150e6;
 
 /// What a converted part of `chars` characters costs, in words; null when it is not large.
 /// Measured in Chrome: 0.12 s of a still page a megabyte, twice the text in the saved file
@@ -66,6 +80,33 @@ export function sizeWords(chars) {
     if (chars < LARGE) return null;
     const mb = chars / 1e6;
     return `a large part: the saved document grows by about ${Math.round(2 * mb)} MB, the page stands still for about ${Math.max(1, Math.round(0.12 * mb))} s while it goes in (and again when the document is opened), and it takes about ${(2 * 16 * mb / 1000).toFixed(1)} GB of memory`;
+}
+
+// ---- the bodies in an op
+
+export class Raw {
+    constructor(text) { this.text = text; }
+    toJSON() { return this.text; }
+}
+
+const HEAD = '{"format":"cadaclysm-blacksmith","version":7,', TAIL = ',"commits":[{"id":"c0","parents":[],"ops":[],"inverses":[]}]';
+
+export function bodiesOnly(text) {
+    const end = text.lastIndexOf(TAIL);
+    return text.startsWith(HEAD) && end > 0 ? new Raw(`{${text.slice(HEAD.length, end)}}`) : null;
+}
+
+export function opOutline(op) {
+    let raws = 0;
+    const text = JSON.stringify(op, function (key, value) { return this[key] instanceof Raw ? (raws++, null) : value; });
+    return raws ? text : undefined;
+}
+
+export function opText(op) {
+    const raws = [], mark = `raw ${Math.random()} `;
+    const text = JSON.stringify(op, function (key, value) { return this[key] instanceof Raw ? `${mark}${raws.push(this[key].text) - 1}` : value; });
+    if (!raws.length) return text;
+    return text.split(`"${mark}`).map((s, i) => (i ? raws[i - 1] + s.slice(s.indexOf('"') + 1) : s)).join("");
 }
 
 // ---- units
@@ -349,7 +390,7 @@ export function convert(kernel, bytes, { name, sha256: sha, was = null, report =
         nodes.push(`{"id":"b${i + 1}","kind":"${b.sheet ? "sheet.body" : "solid.body"}","name":${JSON.stringify(b.label)},"body":${texts[i]}}`);
         nodes.push(JSON.stringify({ id: `k${i + 1}`, kind: "part.body", body: b.key, solids: [`b${i + 1}`] }));
     });
-    const text = `{"format":"cadaclysm-blacksmith","version":7,"units":"${unit.units}","params":{},"nodes":[\n${nodes.join(",\n")}\n],"commits":[{"id":"c0","parents":[],"ops":[],"inverses":[]}],"branches":{"main":"c0"},"branch":"main","head":"c0"}\n`;
+    const text = `${HEAD}"units":"${unit.units}","params":{},"nodes":[\n${nodes.join(",\n")}\n]${TAIL},"branches":{"main":"c0"},"branch":"main","head":"c0"}\n`;
     return { text, info };
 }
 

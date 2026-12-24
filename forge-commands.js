@@ -269,6 +269,7 @@ import { references, renameIn, evalAll, overridesFor, geometryOf } from "./forge
 import { heldFields, heldSlots, fieldLabel, cornerRadius, roundMisfit, roundedRectPieces } from "./forge-constraints.js";
 import { UNITS } from "./forge-model.js";
 import { partOps } from "./forge-links.js";
+import { opText, Raw } from "./forge-cad.js";
 import { reserveForOp } from "./forge-memory.js";
 
 /// How close the pieces of a curve must meet (the page's `LOOP_TOLERANCE`).
@@ -720,7 +721,7 @@ export class Draft {
     /// An op that is no node's (a linked part's `component` or `link` op, forge-links.js),
     /// recorded as it is.
     raw(op) {
-        this.ops.push(clone(op));
+        this.ops.push(Object.fromEntries(Object.entries(op).map(([k, v]) => [k, v instanceof Raw ? v : clone(v)])));
     }
 
     /// Node `id` as `node`, whose kind differs: removed, and added again at its place.
@@ -5437,9 +5438,9 @@ export function command(kernel, model, doc, cmd, env) {
         }
         // an upgrade with nothing to write: no commit
         if (d.op === "upgrade_sketches" && !ops.length) return { changed: [], op: batch, skipped: d.skipped };
-        let changed;
+        let changed, text;
         try {
-            const text = JSON.stringify(batch);
+            text = opText(batch);
             reserveForOp(kernel, text.length);
             changed = JSON.parse(call(kernel, "cadaclysm_blacksmith_document_apply", doc, text, undefined));
         } catch (e) {
@@ -5454,7 +5455,7 @@ export function command(kernel, model, doc, cmd, env) {
         }
         model.refresh(changed, batch);
         // A sketch copy's curves of a kind not copied (`copySketch`).
-        return d.skipped === undefined ? { changed, op: batch } : { changed, op: batch, skipped: d.skipped };
+        return d.skipped === undefined ? { changed, op: batch, text } : { changed, op: batch, text, skipped: d.skipped };
     }
 }
 

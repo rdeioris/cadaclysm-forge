@@ -36,8 +36,9 @@ parameters or configurations to set. When the file changes, an update matches it
 ones you already have by name, place and shape, so a cut or a fillet on one stays on it. A body no
 longer in the file is an error on that body alone. Open surfaces are marked `(surface)` and left
 unticked where the file has solids too. Mesh files (STL, OBJ, ...) and files with no body are
-refused. A large file says what it will cost before it goes in: a converted copy takes its size
-twice in the saved document, and one over 100 MB is refused.
+refused. The insert is one step in the timeline, holding the bodies and nothing of the file's own
+history. A large file says what it will cost before it goes in: a converted copy takes its size
+twice in the saved document, and one over 150 MB is refused.
 
 The forge is open source under the Apache License 2.0. It runs on the cadaclysm web
 package, the kernel and its 3D view compiled to WebAssembly. That package is the

@@ -16,7 +16,7 @@ import { fileOf as write, METRE, MM, INCH } from "./cad-files.mjs";
 import { Model, openDocument } from "../forge-model.js";
 import { command, pageItems } from "../forge-commands.js";
 import { hasLinks, hasCad, linkRows, rowKey, partOf, cadCopies, deepUpdate, bodyId, deriveId, components, partInfo } from "../forge-links.js";
-import { cadFormat, meshFormat, declaredUnit, unitOf, sha256, sha256Slow, convert, matchKeys, sizeWords, cadOf, LARGE } from "../forge-cad.js";
+import { cadFormat, meshFormat, declaredUnit, unitOf, sha256, sha256Slow, convert, matchKeys, sizeWords, cadOf, LARGE, Raw, bodiesOnly, opText, opOutline } from "../forge-cad.js";
 import { reserve, reserveForOp } from "../forge-memory.js";
 
 const wasm = await loadWasm();
@@ -123,6 +123,29 @@ assert.equal(m1.info.units, "millimetres");
     const stages = [];
     convert(wasm, v1, { name: "bracket.step", report: (s, i, n) => stages.push(`${s} ${i}/${n}`) });
     assert.deepStrictEqual(stages, ["open 0/1", "bodies 0/3", "bodies 1/3", "bodies 2/3", "write 0/1"]);
+}
+
+// ---- the insert is a step holding the bodies alone, not a document with a history of its own
+{
+    const raw = bodiesOnly(m1.text), whole = JSON.parse(m1.text);
+    assert.deepStrictEqual(JSON.parse(raw.text), { units: whole.units, params: {}, nodes: whole.nodes });
+    assert.equal(bodiesOnly('{"format":"cadaclysm-blacksmith","version":7}'), null);
+    const op = { op: "batch", ops: [{ op: "component", name: "a", document: new Raw('{"x":-0.0,"s":"$& \\" raw"}') }, { op: "component", name: "b", document: new Raw("[1]") }], message: 'say "raw"' };
+    assert.equal(opText(op), '{"op":"batch","ops":[{"op":"component","name":"a","document":{"x":-0.0,"s":"$& \\" raw"}},{"op":"component","name":"b","document":[1]}],"message":"say \\"raw\\""}');
+    assert.deepStrictEqual(JSON.parse(opOutline(op)).ops.map((o) => o.document), [null, null]);
+    assert.equal(opOutline({ op: "batch", ops: [] }), undefined);
+    const one = over(k("document_new", "mm")), two = k("document_new", "mm");
+    const out = insertOf(one, "bracket", "bracket.step", m1);
+    assert.ok(!/"commits"|"format":"cadaclysm/.test(out.text) && out.text.includes('"document":{"units":"mm"'), out.text.slice(0, 200));
+    // The part is the one the file itself makes.
+    k("document_apply", two, JSON.stringify({ op: "component", name: "bracket", document: m1.text }), undefined);
+    const hash = (d) => JSON.parse(k("document_save", d)).components.bracket.hash;
+    assert.equal(hash(one.doc), hash(two));
+    // An update is the same: the new version's bodies alone.
+    const next = convertOf(fileOf("step", [{ ...three[0], size: [41, 30, 5] }]), "bracket.step", m1.info);
+    const up = one.run({ op: "part_update", parts: { bracket: next.text }, bodies: { bracket: next.info.bodies.map((b) => b.key) } });
+    assert.ok(!/"commits"|"format":"cadaclysm/.test(up.text) && up.text.includes('"document":{"units":"mm"'), up.text.slice(0, 200));
+    for (const d of [one.doc, two]) k("document_free", d);
 }
 
 // ---- true size: every format, inch and metre files in the mm document

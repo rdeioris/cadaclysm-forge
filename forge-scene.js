@@ -418,7 +418,7 @@ export function createForgeScene({ wasm, post, now = () => performance.now(), ho
                 : m.kind === "switch" ? wasm.cadaclysm_blacksmith_document_branch_switch(doc, String(m.branch))
                 : null;
             if (changed === null) throw new Error(`unknown change \`${m.kind}\``);
-            model.refresh(changed, m.kind === "op" || m.kind === "preview" ? JSON.parse(op) : undefined);
+            model.refresh(changed, m.kind === "op" || m.kind === "preview" ? JSON.parse(m.outline ?? op) : undefined);
             // A drag's frame lasts until the next change of any kind takes it back.
             dragOp = m.kind === "preview" ? op : null;
             if (lists(changed)) stale = true;

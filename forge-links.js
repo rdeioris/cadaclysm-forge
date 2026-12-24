@@ -24,7 +24,9 @@
 // converts it in a worker and hands the text in; its link names the CAD file, which the kernel
 // cannot read as a source: a CAD part's row is judged by the page, the file's digest against
 // the one in the copy (forge-links-panel.js), and only the conversion of a changed file is ever
-// handed to the kernel as that source.
+// handed to the kernel as that source. A CAD file has no history to keep: its insert (and a top
+// part's update) is one step holding the bodies alone (`bodiesOnly`), not the file they are
+// written as.
 //
 // # Nested parts
 //
@@ -89,7 +91,7 @@
 //                                     unlink, edit and remove refuse a nested key
 //   deriveId(c), bodyId(c, key)       the node ids
 
-import { cadOf } from "./forge-cad.js";
+import { bodiesOnly, cadOf } from "./forge-cad.js";
 import { reserveForLoad, reserveForOp } from "./forge-memory.js";
 
 const K = "cadaclysm_blacksmith_";
@@ -388,7 +390,7 @@ export function partOps(d, cmd, drop) {
             const keys = keysOf(op, cmd.bodies);
             const labels = labelsOf(cmd.bodies);
             const link = typeof cmd.path === "string" && cmd.path ? { path: cmd.path, ...(cmd.auto ? { auto_update: true } : {}) } : undefined;
-            d.raw({ op: "component", name: c, document: cmd.text, ...(link ? { link } : {}) });
+            d.raw({ op: "component", name: c, document: (cmd.cad && bodiesOnly(cmd.text)) || cmd.text, ...(link ? { link } : {}) });
             d.add({ id: deriveId(c), kind: "component.derive", component: c, bodies: keys, ...deriveFields(cmd), meta: { forge: { kind: "part", file: cmd.file ?? cmd.path ?? null } } });
             for (const k of keys) d.add(bodyNode(c, k, labels.get(k)));
             return true;
@@ -420,7 +422,7 @@ export function partOps(d, cmd, drop) {
                 topOnly(op, c);
                 const v = parts[c];
                 if (typeof v !== "string" && (v === null || typeof v !== "object" || Array.isArray(v))) fail(`part_update: no file for \`${c}\``);
-                d.raw({ op: "component", name: c, document: parts[c] });
+                d.raw({ op: "component", name: c, document: (typeof v === "string" && cmd.bodies?.[c] && bodiesOnly(v)) || v });
                 const offered = cmd.bodies?.[c];
                 const derive = d.node(deriveId(c));
                 if (!Array.isArray(offered) || !derive) continue;

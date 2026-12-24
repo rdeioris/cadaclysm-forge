@@ -46,6 +46,7 @@ import { V, Q, parseEdges, closureText } from "./forge-curves.js";
 import { boxCentre, composeMove, turnOf, eulerOf, rotate } from "./forge-move.js";
 import { typedBytes, createWantedSender } from "./forge-wanted.js";
 import { faceColoursOver } from "./forge-items.js";
+import { opOutline } from "./forge-cad.js";
 import { attachViewer } from "./pkg/viewer-client.js";
 import { VIEW_ID, dropRedo, itemOfNode, createQuarantine, hasPmi } from "./forge-scene.js";
 import { createLinksPanel } from "./forge-links-panel.js";
@@ -906,7 +907,7 @@ function commit(cmd, { here = false } = {}) {
         return false;
     }
     if (!out.op.ops.length) { afterChange(); return true; }   // nothing written: no commit
-    toWorker({ kind: "op", op: JSON.stringify(out.op) });
+    toWorker({ kind: "op", op: out.text, outline: opOutline(out.op) });
     committed(cmd);
     return true;
 }
