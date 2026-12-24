@@ -211,6 +211,20 @@ The pins (`test/fixtures/forge-pins.json`) hold the 0.17.1 figures.
   `0d39355a52` again. Closed and with nothing found by the kernel's check, on both; neither
   kernel can measure it ("face 4 is the likeliest reversed"), as 0.14 could not.
 
+## The kernel after 0.17.1
+
+The site runs the forge on a newer kernel than the package's 0.17.1; the replay passes on both.
+
+- **A shell opened at a face a round wall runs into builds.** `every-command.json` "Shell 1" from
+  step 21 on: 0.17.1 refuses it as too thick, the newer kernel builds it, as the 0.14 layer did, to
+  the recorded faces, edges, closure, area, volume and bounds; its vertices are 68, not 32
+  (`allow: "either"`, `keys: ["vertices"]`).
+- **A swept wall's shell has one edge less, and its press no stray face.** `forge-kinds-sweeps.json`
+  steps 141 and 167 ("Shell 1"): 9 edges, not 10, the bounds the same. Step 174 ("Press Pull 1"):
+  5 faces and 5 edges, not 6 and 6, and the box ends at x 40, not 44.30, which the missing face
+  reached (`box`). None of the three measures on either kernel ("the faces do not all point
+  outward"), as 0.14 could not.
+
 ## Kernel follow-ups
 
 - **A trim's split direction.** On a kernel whose `sheet.split_by_curve` takes `along`

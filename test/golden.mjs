@@ -110,7 +110,8 @@ const near = (a, b) => a === b || Math.abs(a - b) <= 1e-6 * Math.max(Math.abs(a)
 // The differences ACCEPTED.md lists, by sequence: from step `from` on (to `to`, when
 // given), body `body` may differ as `allow` says -- "builds" (it builds where the 0.14 layer
 // failed; `as`, when given, is what it builds as), "placed" (only where it is: its counts, closure, area and volume still hold),
-// "fails" (it fails where the 0.14 layer built: the 0.15 kernel refuses it, the 0.14 layer
+// "either" (it fails, or builds with its counts but `keys`, closure, area, volume and bounds: the
+// kernels the forge runs on differ), "fails" (it fails where the 0.14 layer built: the 0.15 kernel refuses it, the 0.14 layer
 // on the 0.15 package too) or "kernel" (its `keys` differ: the 0.15, 0.16 or 0.17 kernel answers
 // otherwise, the 0.14 layer on the 0.15 package the same; `mass` lets it measure where the
 // recording could not) or "differs" (its `keys` differ:
@@ -132,7 +133,8 @@ const ACCEPTED = {
         { from: 19, body: "Cut 1", allow: "kernel", keys: ["vertices"] },
         { from: 58, body: "Cut 1 copy", allow: "kernel", keys: ["vertices"] },
         { from: 20, to: 20, body: "Shell 1", allow: "kernel", keys: ["vertices"] },
-        { from: 21, body: "Shell 1", allow: "fails" },
+        // The kernel after 0.17.1 builds it (an opened face is no wall), as the 0.14 layer did.
+        { from: 21, body: "Shell 1", allow: "either", keys: ["vertices"] },
         // A version-1 file's items are not loaded.
         { step: 63, allow: "unsupported" },
     ],
@@ -207,6 +209,11 @@ const ACCEPTED = {
         { from: 115, to: 115, body: "Shell 1", allow: "kernel", keys: ["edges", "vertices"] },
         { from: 118, to: 118, body: "Fillet 1", allow: "builds", as: { kind: "solid", faces: 8, edges: 18, vertices: 12, closed: true } },
         { from: 148, to: 148, body: "Press Pull 1", allow: "kernel", keys: ["edges", "vertices"] },
+        // The kernel after 0.17.1: a swept wall's shell has one edge less, and the press of its
+        // curved wall lacks a face that stood 4.3 mm out of it. None of them measures, then or now.
+        { from: 141, to: 141, body: "Shell 1", allow: "kernel", keys: ["edges"] },
+        { from: 167, to: 167, body: "Shell 1", allow: "kernel", keys: ["edges"] },
+        { from: 174, to: 174, body: "Press Pull 1", allow: "kernel", keys: ["faces", "edges"], box: [28.470589125974435, -2, 58.33910041798349, 40, 2, 91.93944788044281] },
     ],
     // The 0.16 kernel: two spline prisms' common closes along the curve where their walls
     // meet, and measures (key "mass": the 0.15 recording could not); so does its fillet. The
@@ -260,14 +267,14 @@ function differences(got, want, allow = () => undefined, lacking = []) {
         const g = got[name];
         if (!g) continue;
         const a = allow(name), ok = a?.allow;
-        const free = (k) => (ok === "kernel" || ok === "differs") && a.keys.includes(k);
+        const free = (k) => (ok === "kernel" || ok === "differs" || ok === "either") && a.keys.includes(k);
         if (w.error !== undefined) {
             if (ok !== "builds") check(g.error !== undefined, `${name} must fail (${w.error}), it builds`);
             else for (const [k, v] of Object.entries(a.as ?? {})) check(g[k] === v, `${name}: ${k} ${g[k]} != ${v}`);
             continue;
         }
         if (g.error !== undefined) {
-            if (ok !== "fails") out.push(`${name} must build, it fails: ${g.error}`);
+            if (ok !== "fails" && ok !== "either") out.push(`${name} must build, it fails: ${g.error}`);
             continue;
         }
         if (ok === "fails") { out.push(`${name} must fail (the 0.15 kernel), it builds`); continue; }
@@ -278,6 +285,7 @@ function differences(got, want, allow = () => undefined, lacking = []) {
         check(g.bounds.length === w.bounds.length, `${name}: bounds`);
         // Freed, a box still holds to the tolerance it is read to.
         const close = free("bounds") ? (x, y) => Math.abs(x - y) <= 0.01 : near;
+        if (a?.box && g.bounds.every((v, i) => close(v, a.box[i]))) continue;
         g.bounds.forEach((v, i) => check(close(v, w.bounds[i]), `${name}: bounds[${i}] ${v} != ${w.bounds[i]}`));
     }
     return out;
